@@ -1,0 +1,189 @@
+pub mod bluetooth;
+pub mod corsair;
+pub mod hyperx;
+pub mod logitech;
+pub mod razer;
+pub mod sony;
+pub mod steelseries;
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use crate::hid_util::enumerate_hid_devices;
+use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
+
+/// Normalize a device name so wired USB and 2.4 GHz wireless dongle interfaces of the
+/// same physical hardware (e.g. Razer Viper V3 Pro `00C0` + `00C1`) merge cleanly into one card.
+fn normalize_device_name(name: &str) -> String {
+    let mut s = name.trim().to_ascii_lowercase();
+    for suffix in [
+        " hyperpolling wireless dongle",
+        " wireless dongle",
+        " wireless receiver",
+        " dongle",
+        " receiver",
+        " (wired)",
+        " (wireless)",
+        " wired",
+        " usb",
+    ] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim().to_string();
+        }
+    }
+    s
+}
+
+fn device_priority(d: &DeviceBattery) -> (u8, u8, u8, u8) {
+    let awake = u8::from(!d.is_sleeping());
+    let active_charge = u8::from(matches!(
+        d.status,
+        ChargeStatus::Charging | ChargeStatus::Full
+    ));
+    let has_pct = u8::from(d.percent.is_some());
+    let wired = u8::from(d.connection == ConnectionType::Usb);
+    (awake, active_charge, has_pct, wired)
+}
+
+/// Merge duplicate physical devices (e.g. wireless dongle in Sleep + same mouse plugged in via USB Charging).
+fn deduplicate_physical_devices(devices: Vec<DeviceBattery>) -> Vec<DeviceBattery> {
+    let mut best_by_key: HashMap<(DeviceKind, String), DeviceBattery> = HashMap::new();
+    for dev in devices {
+        let key = (dev.kind, normalize_device_name(&dev.name));
+        match best_by_key.get_mut(&key) {
+            Some(existing) => {
+                if device_priority(&dev) > device_priority(existing) {
+                    // Carry over known percentage if the higher-priority entry temporarily lacks one
+                    let mut winner = dev;
+                    if winner.percent.is_none() {
+                        winner.percent = existing.percent;
+                    }
+                    *existing = winner;
+                } else if existing.percent.is_none() && dev.percent.is_some() {
+                    existing.percent = dev.percent;
+                }
+            }
+            None => {
+                best_by_key.insert(key, dev);
+            }
+        }
+    }
+    best_by_key.into_values().collect()
+}
+
+/// Stateful poller that merges all providers, deduplicates by ContainerId and physical device identity,
+/// and preserves last known battery percentage for temporarily sleeping wireless devices.
+pub struct DevicePoller {
+    last_known: HashMap<(DeviceKind, String), DeviceBattery>,
+}
+
+impl DevicePoller {
+    pub fn new() -> Self {
+        Self {
+            last_known: HashMap::new(),
+        }
+    }
+
+    pub fn poll_all(&mut self) -> Vec<DeviceBattery> {
+        let hid_devices = enumerate_hid_devices();
+
+        let mut devices = Vec::new();
+        // Specific HID hardware providers first (richer telemetry: charging state, DualSense BT report, etc.)
+        devices.extend(razer::poll_razer(&hid_devices));
+        devices.extend(steelseries::poll_steelseries(&hid_devices));
+        devices.extend(corsair::poll_corsair(&hid_devices));
+        devices.extend(hyperx::poll_hyperx(&hid_devices));
+        devices.extend(sony::poll_sony(&hid_devices));
+        devices.extend(logitech::poll_logitech(&hid_devices));
+
+        let hid_containers: HashSet<String> = devices
+            .iter()
+            .filter_map(|d| d.container_id.as_ref().map(|c| c.to_ascii_lowercase()))
+            .collect();
+
+        // General Bluetooth PnP + BLE GATT devices, skipping duplicates already handled by HID (e.g. DualSense)
+        for bt in bluetooth::poll_bluetooth() {
+            let dup_container = bt
+                .container_id
+                .as_ref()
+                .map(|c| hid_containers.contains(&c.to_ascii_lowercase()))
+                .unwrap_or(false);
+            if dup_container {
+                if let Some(bt_pct) = bt.percent
+                    && let Some(existing) = devices.iter_mut().find(|d| {
+                        d.container_id.as_deref().map(|x| x.to_ascii_lowercase())
+                            == bt.container_id.as_deref().map(|x| x.to_ascii_lowercase())
+                    })
+                    && existing.percent.is_none()
+                {
+                    existing.percent = Some(bt_pct);
+                }
+                continue;
+            }
+            devices.push(bt);
+        }
+
+        // Deduplicate wired USB + 2.4 GHz wireless dongle pairs belonging to the same physical device
+        devices = deduplicate_physical_devices(devices);
+
+        // Apply sleeping cache retention keyed by physical device so cable plug/unplug transitions stay seamless
+        for dev in &mut devices {
+            let key = (dev.kind, normalize_device_name(&dev.name));
+            if dev.percent.is_some() {
+                self.last_known.insert(key, dev.clone());
+            } else if dev.status == ChargeStatus::Sleeping
+                && let Some(prev) = self.last_known.get(&key)
+                && prev.last_seen.elapsed() < Duration::from_secs(6 * 3600)
+            {
+                dev.percent = prev.percent;
+            }
+        }
+
+        // Sort deterministically: Mouse -> Headset -> Gamepad -> Keyboard -> Speaker -> Phone -> Bluetooth, then by name
+        devices.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
+        devices
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn deduplicates_wired_charging_and_sleeping_dongle() {
+        let dongle = DeviceBattery {
+            id: "razer:00c1".into(),
+            name: "Razer Viper V3 Pro".into(),
+            kind: DeviceKind::Mouse,
+            connection: ConnectionType::Wireless24G,
+            percent: None,
+            status: ChargeStatus::Sleeping,
+            container_id: None,
+            last_seen: Instant::now(),
+        };
+        let usb = DeviceBattery {
+            id: "razer:00c0".into(),
+            name: "Razer Viper V3 Pro".into(),
+            kind: DeviceKind::Mouse,
+            connection: ConnectionType::Usb,
+            percent: Some(6),
+            status: ChargeStatus::Charging,
+            container_id: None,
+            last_seen: Instant::now(),
+        };
+        let merged = deduplicate_physical_devices(vec![dongle, usb]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].connection, ConnectionType::Usb);
+        assert_eq!(merged[0].status, ChargeStatus::Charging);
+        assert_eq!(merged[0].percent, Some(6));
+    }
+
+    #[test]
+    fn normalizes_dongle_suffixes() {
+        assert_eq!(
+            normalize_device_name("Razer Viper V2 Pro Wireless Dongle"),
+            normalize_device_name("Razer Viper V2 Pro")
+        );
+    }
+}

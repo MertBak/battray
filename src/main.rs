@@ -1,0 +1,647 @@
+#![windows_subsystem = "windows"]
+
+mod config;
+mod hid_util;
+mod i18n;
+mod icon;
+mod model;
+mod popup;
+mod providers;
+mod taskbar_bar;
+mod tray;
+
+use std::mem::zeroed;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, SYSTEMTIME, WPARAM,
+};
+use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DBT_DEVNODES_CHANGED, DefWindowProcW, DispatchMessageW,
+    EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, GetMessageW,
+    GetWindowLongPtrW, KillTimer, LoadIconW, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
+    TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_COMMAND, WM_DESTROY,
+    WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_MBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+};
+
+use config::{AppConfig, is_autostart_enabled, reset_config_file, set_autostart_enabled};
+use i18n::{LangPref, set_lang_pref};
+use model::DeviceBattery;
+use popup::{PopupWindow, WM_APP_POPUP_PIN_DEVICE, WM_APP_POPUP_REFRESH, WM_APP_POPUP_TOGGLE_BAR};
+use providers::DevicePoller;
+use taskbar_bar::{
+    TaskbarWidget, WM_APP_BAR_LEFT_CLICK, WM_APP_BAR_MIDDLE_CLICK, WM_APP_BAR_RIGHT_CLICK,
+};
+use tray::{
+    CMD_EXIT, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO,
+    CMD_LANG_EN, CMD_LANG_TR, CMD_REFRESH, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
+    CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_UNPIN,
+    TrayManager, WM_APP_TRAY_CALLBACK,
+};
+
+const WM_APP_POLL_DONE: u32 = 0x8000 + 2;
+const WM_APP_BAR_ZORDER: u32 = 0x8000 + 3;
+const TIMER_DEVCHANGE_DEBOUNCE: usize = 1;
+const TIMER_BAR_ANCHOR: usize = 2;
+const TIMER_BAR_SETTLE: usize = 3;
+const MAIN_CLASS_NAME: &str = "BatTrayHiddenHostClass";
+
+static HOST_HWND_GLOBAL: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "system" fn shell_win_event_proc(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    let raw = HOST_HWND_GLOBAL.load(Ordering::Relaxed);
+    if raw != 0 {
+        unsafe {
+            PostMessageW(raw as HWND, WM_APP_BAR_ZORDER, 0, 0);
+        }
+    }
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn local_time_hms() -> String {
+    unsafe {
+        let mut st: SYSTEMTIME = zeroed();
+        GetLocalTime(&mut st);
+        format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
+    }
+}
+
+struct PollControl {
+    interval_secs: u64,
+    refresh_now: bool,
+    stop: bool,
+    latest_devices: Vec<DeviceBattery>,
+    latest_time: String,
+}
+
+struct AppState {
+    config: AppConfig,
+    tray: TrayManager,
+    popup: Option<PopupWindow>,
+    bar: Option<TaskbarWidget>,
+    shared: Arc<(Mutex<PollControl>, Condvar)>,
+    wm_taskbar_created: u32,
+    last_poll_completed: Instant,
+}
+
+impl AppState {
+    fn trigger_refresh(&self) {
+        let (lock, cv) = &*self.shared;
+        if let Ok(mut ctrl) = lock.lock() {
+            ctrl.refresh_now = true;
+            cv.notify_all();
+        }
+    }
+
+    fn update_poll_interval(&mut self, secs: u64) {
+        self.config.poll_interval_secs = secs;
+        self.config.save();
+        let (lock, cv) = &*self.shared;
+        if let Ok(mut ctrl) = lock.lock() {
+            ctrl.interval_secs = secs;
+            cv.notify_all();
+        }
+    }
+
+    fn set_language(&mut self, pref: LangPref) {
+        self.config.language = pref;
+        set_lang_pref(pref);
+        self.config.save();
+        self.apply_latest_to_ui();
+    }
+
+    fn latest_all_devices(&self) -> (Vec<DeviceBattery>, String) {
+        let (lock, _) = &*self.shared;
+        match lock.lock() {
+            Ok(ctrl) => (ctrl.latest_devices.clone(), ctrl.latest_time.clone()),
+            Err(_) => (Vec::new(), String::from("--:--:--")),
+        }
+    }
+
+    fn apply_latest_to_ui(&mut self) {
+        let (all_devices, updated) = self.latest_all_devices();
+        let visible: Vec<DeviceBattery> = all_devices
+            .into_iter()
+            .filter(|d| !self.config.hidden_devices.contains(&d.id))
+            .collect();
+
+        self.tray.sync(&visible, &self.config);
+        if let Some(ref mut bar) = self.bar {
+            bar.set_enabled(self.config.show_taskbar_bar);
+            bar.update_devices(&visible);
+        }
+        if let Some(ref mut popup) = self.popup {
+            popup.update_data(
+                &visible,
+                self.config.pinned_device_id.as_deref(),
+                self.config.show_taskbar_bar,
+                &updated,
+            );
+        }
+    }
+}
+
+fn attach_cli_console() {
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+fn run_cli_version() {
+    attach_cli_console();
+    println!(
+        "BatTray {} (native Rust + Win32) — https://github.com/MertBak/battray",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn run_cli_help() {
+    attach_cli_console();
+    println!(
+        "BatTray {} — Ultra-lightweight Windows taskbar battery monitor",
+        env!("CARGO_PKG_VERSION")
+    );
+    println!();
+    println!("Usage:");
+    println!("  battray.exe                  Launch BatTray in the Windows taskbar");
+    println!(
+        "  battray.exe --probe          Scan connected wireless devices and print live battery telemetry"
+    );
+    println!("  battray.exe --reset-config   Reset %APPDATA%\\BatTray\\config.ini to defaults");
+    println!("  battray.exe --version, -V    Print version information");
+    println!("  battray.exe --help, -h       Show this help message");
+}
+
+fn run_cli_reset_config() {
+    attach_cli_console();
+    match reset_config_file() {
+        Some(path) => println!(
+            "BatTray configuration reset to defaults: {}",
+            path.display()
+        ),
+        None => println!("Unable to locate %APPDATA% to reset configuration."),
+    }
+}
+
+fn run_cli_probe() {
+    attach_cli_console();
+    let mut poller = DevicePoller::new();
+    let t0 = Instant::now();
+    let devs = poller.poll_all();
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!("BatTray probe ({:.1} ms) — {} device(s):", ms, devs.len());
+    for d in &devs {
+        let pct = d
+            .percent
+            .map(|p| format!("{}%", p))
+            .unwrap_or_else(|| "—".to_string());
+        println!(
+            "  [{:?}] {} ({}) -> {} | {:?} | id={}",
+            d.kind,
+            d.name,
+            d.connection.label(),
+            pct,
+            d.status,
+            d.id
+        );
+    }
+}
+
+fn main() {
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--version" | "-V" => {
+                run_cli_version();
+                return;
+            }
+            "--help" | "-h" => {
+                run_cli_help();
+                return;
+            }
+            "--reset-config" => {
+                run_cli_reset_config();
+                return;
+            }
+            "--probe" => {
+                run_cli_probe();
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
+    // Ensure single running instance
+    let mutex_name = to_wide("Local\\BatTray_SingleInstance_Mutex_v1");
+    let hmutex = unsafe { CreateMutexW(null(), 1, mutex_name.as_ptr()) };
+    if !hmutex.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            CloseHandle(hmutex);
+        }
+        return;
+    }
+
+    let config = AppConfig::load();
+    set_lang_pref(config.language);
+
+    let shared = Arc::new((
+        Mutex::new(PollControl {
+            interval_secs: config.poll_interval_secs,
+            refresh_now: true,
+            stop: false,
+            latest_devices: Vec::new(),
+            latest_time: String::from("--:--:--"),
+        }),
+        Condvar::new(),
+    ));
+
+    unsafe {
+        let hinst = GetModuleHandleW(null());
+        let class_w = to_wide(MAIN_CLASS_NAME);
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(host_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: LoadIconW(hinst, std::ptr::without_provenance::<u16>(1)),
+            hCursor: null_mut(),
+            hbrBackground: null_mut(),
+            lpszMenuName: null(),
+            lpszClassName: class_w.as_ptr(),
+        };
+        RegisterClassW(&wc);
+
+        let hwnd = CreateWindowExW(
+            0,
+            class_w.as_ptr(),
+            to_wide("BatTrayHost").as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            hinst,
+            null_mut(),
+        );
+        if hwnd.is_null() {
+            if !hmutex.is_null() {
+                CloseHandle(hmutex);
+            }
+            return;
+        }
+
+        let wm_taskbar_created = RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr());
+        let popup = PopupWindow::new(hwnd);
+        let bar = TaskbarWidget::new(hwnd, config.show_taskbar_bar);
+        let needs_fallback_hook = bar.as_ref().is_some_and(|b| !b.is_docked());
+
+        let mut tray = TrayManager::new(hwnd);
+        tray.sync(&[], &config);
+
+        let mut app = Box::new(AppState {
+            config,
+            tray,
+            popup,
+            bar,
+            shared: Arc::clone(&shared),
+            wm_taskbar_created,
+            last_poll_completed: Instant::now() - Duration::from_secs(60),
+        });
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *app as *mut AppState) as isize);
+        HOST_HWND_GLOBAL.store(hwnd as usize, Ordering::Relaxed);
+
+        // Only register a WinEvent hook if native Shell_TrayWnd docking fell back to topmost popup mode
+        let win_hook = if needs_fallback_hook {
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_CAPTUREEND,
+                null_mut(),
+                Some(shell_win_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        } else {
+            null_mut()
+        };
+
+        // Lightweight anchor check timer (handles tray width shifts, DPI/theme updates, Explorer restarts)
+        SetTimer(hwnd, TIMER_BAR_ANCHOR, 500, None);
+
+        // Background battery polling worker (0% CPU while sleeping on Condvar)
+        let worker_shared = Arc::clone(&shared);
+        let hwnd_raw = hwnd as usize;
+        let worker = thread::spawn(move || {
+            let mut poller = DevicePoller::new();
+            loop {
+                let devices = poller.poll_all();
+                let ts = local_time_hms();
+                {
+                    let (lock, _) = &*worker_shared;
+                    if let Ok(mut ctrl) = lock.lock() {
+                        if ctrl.stop {
+                            break;
+                        }
+                        ctrl.latest_devices = devices;
+                        ctrl.latest_time = ts;
+                        ctrl.refresh_now = false;
+                    }
+                }
+                PostMessageW(hwnd_raw as HWND, WM_APP_POLL_DONE, 0, 0);
+
+                let (lock, cv) = &*worker_shared;
+                let Ok(mut ctrl) = lock.lock() else { break };
+                let wait_dur = Duration::from_secs(ctrl.interval_secs.max(10));
+                let deadline = Instant::now() + wait_dur;
+                while !ctrl.stop && !ctrl.refresh_now {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    let (next, res) = cv.wait_timeout(ctrl, deadline - now).unwrap();
+                    ctrl = next;
+                    if res.timed_out() {
+                        break;
+                    }
+                }
+                if ctrl.stop {
+                    break;
+                }
+            }
+        });
+
+        let mut msg: MSG = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        KillTimer(hwnd, TIMER_BAR_ANCHOR);
+        KillTimer(hwnd, TIMER_BAR_SETTLE);
+        HOST_HWND_GLOBAL.store(0, Ordering::Relaxed);
+        if !win_hook.is_null() {
+            UnhookWinEvent(win_hook);
+        }
+
+        {
+            let (lock, cv) = &*shared;
+            if let Ok(mut ctrl) = lock.lock() {
+                ctrl.stop = true;
+                cv.notify_all();
+            }
+        }
+        let _ = worker.join();
+
+        if let Some(ref mut bar) = app.bar {
+            bar.hide();
+        }
+        app.tray.remove_all();
+        if !hmutex.is_null() {
+            CloseHandle(hmutex);
+        }
+    }
+}
+
+unsafe extern "system" fn host_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState };
+    if ptr.is_null() {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    let app = unsafe { &mut *ptr };
+
+    if msg == app.wm_taskbar_created && app.wm_taskbar_created != 0 {
+        let (all_devices, _) = app.latest_all_devices();
+        let visible: Vec<DeviceBattery> = all_devices
+            .into_iter()
+            .filter(|d| !app.config.hidden_devices.contains(&d.id))
+            .collect();
+        app.tray.rebuild_all(&visible, &app.config);
+        app.bar = TaskbarWidget::new(hwnd, app.config.show_taskbar_bar);
+        if let Some(ref mut bar) = app.bar {
+            bar.update_devices(&visible);
+        }
+        return 0;
+    }
+
+    match msg {
+        WM_APP_POLL_DONE => {
+            app.last_poll_completed = Instant::now();
+            app.apply_latest_to_ui();
+            0
+        }
+        WM_APP_BAR_ZORDER => {
+            if let Some(ref mut bar) = app.bar {
+                bar.reassert_zorder();
+            }
+            unsafe {
+                SetTimer(hwnd, TIMER_BAR_SETTLE, 45, None);
+            }
+            0
+        }
+        WM_APP_TRAY_CALLBACK => {
+            let ev = (lparam & 0xFFFF) as u32;
+            match ev {
+                WM_LBUTTONUP => {
+                    if let Some(ref mut popup) = app.popup {
+                        popup.toggle();
+                    }
+                    if app.last_poll_completed.elapsed() > Duration::from_secs(5) {
+                        app.trigger_refresh();
+                    }
+                }
+                WM_RBUTTONUP => {
+                    if let Some(ref mut popup) = app.popup {
+                        popup.hide();
+                    }
+                    let (all_devs, _) = app.latest_all_devices();
+                    app.tray.show_context_menu(&app.config, &all_devs);
+                }
+                WM_MBUTTONUP => app.trigger_refresh(),
+                _ => {}
+            }
+            0
+        }
+        WM_APP_BAR_LEFT_CLICK => {
+            if let Some(ref mut popup) = app.popup {
+                popup.toggle();
+            }
+            if app.last_poll_completed.elapsed() > Duration::from_secs(5) {
+                app.trigger_refresh();
+            }
+            0
+        }
+        WM_APP_BAR_RIGHT_CLICK => {
+            if let Some(ref mut popup) = app.popup {
+                popup.hide();
+            }
+            let (all_devs, _) = app.latest_all_devices();
+            app.tray.show_context_menu(&app.config, &all_devs);
+            0
+        }
+        WM_APP_BAR_MIDDLE_CLICK | WM_APP_POPUP_REFRESH => {
+            app.trigger_refresh();
+            0
+        }
+        WM_APP_POPUP_TOGGLE_BAR => {
+            app.config.show_taskbar_bar = !app.config.show_taskbar_bar;
+            app.config.save();
+            app.apply_latest_to_ui();
+            0
+        }
+        WM_APP_POPUP_PIN_DEVICE => {
+            if let Some(ref mut popup) = app.popup
+                && let Some(dev_id) = popup.take_clicked_pin_device_id()
+            {
+                if app.config.pinned_device_id.as_deref() == Some(dev_id.as_str()) {
+                    app.config.pinned_device_id = None;
+                } else {
+                    app.config.pinned_device_id = Some(dev_id);
+                }
+                app.config.save();
+                app.apply_latest_to_ui();
+            }
+            0
+        }
+        WM_COMMAND => {
+            let cmd = (wparam & 0xFFFF) as u32;
+            match cmd {
+                CMD_REFRESH => app.trigger_refresh(),
+                CMD_UNPIN => {
+                    app.config.pinned_device_id = None;
+                    app.config.save();
+                    app.apply_latest_to_ui();
+                }
+                CMD_TOGGLE_BAR => {
+                    app.config.show_taskbar_bar = !app.config.show_taskbar_bar;
+                    app.config.save();
+                    app.apply_latest_to_ui();
+                }
+                CMD_TOGGLE_MULTI => {
+                    app.config.multi_icon_mode = !app.config.multi_icon_mode;
+                    app.config.save();
+                    app.apply_latest_to_ui();
+                }
+                CMD_TOGGLE_NOTIFY => {
+                    app.config.low_battery_notify = !app.config.low_battery_notify;
+                    app.config.save();
+                }
+                CMD_INTERVAL_30 => app.update_poll_interval(30),
+                CMD_INTERVAL_60 => app.update_poll_interval(60),
+                CMD_INTERVAL_180 => app.update_poll_interval(180),
+                CMD_INTERVAL_300 => app.update_poll_interval(300),
+                CMD_LANG_AUTO => app.set_language(LangPref::Auto),
+                CMD_LANG_TR => app.set_language(LangPref::Tr),
+                CMD_LANG_EN => app.set_language(LangPref::En),
+                CMD_TOGGLE_AUTOSTART => {
+                    let next = !is_autostart_enabled();
+                    set_autostart_enabled(next);
+                }
+                CMD_TOGGLE_DEVICE_BASE..=CMD_TOGGLE_DEVICE_MAX => {
+                    let idx = (cmd - CMD_TOGGLE_DEVICE_BASE) as usize;
+                    let (all_devs, _) = app.latest_all_devices();
+                    if let Some(dev) = all_devs.get(idx) {
+                        if !app.config.hidden_devices.remove(&dev.id) {
+                            app.config.hidden_devices.insert(dev.id.clone());
+                        }
+                        app.config.save();
+                        app.apply_latest_to_ui();
+                    }
+                }
+                CMD_EXIT => unsafe {
+                    if let Some(ref mut bar) = app.bar {
+                        bar.hide();
+                    }
+                    app.tray.remove_all();
+                    PostQuitMessage(0);
+                },
+                _ => {}
+            }
+            0
+        }
+        WM_DEVICECHANGE => {
+            if wparam == DBT_DEVNODES_CHANGED as usize {
+                unsafe {
+                    SetTimer(hwnd, TIMER_DEVCHANGE_DEBOUNCE, 1500, None);
+                }
+            }
+            0
+        }
+        WM_POWERBROADCAST => {
+            if wparam == PBT_APMRESUMEAUTOMATIC as usize {
+                unsafe {
+                    SetTimer(hwnd, TIMER_DEVCHANGE_DEBOUNCE, 2000, None);
+                }
+            }
+            0
+        }
+        WM_TIMER => {
+            if wparam == TIMER_DEVCHANGE_DEBOUNCE {
+                unsafe {
+                    KillTimer(hwnd, TIMER_DEVCHANGE_DEBOUNCE);
+                }
+                app.trigger_refresh();
+            } else if wparam == TIMER_BAR_SETTLE {
+                unsafe {
+                    KillTimer(hwnd, TIMER_BAR_SETTLE);
+                }
+                if let Some(ref mut bar) = app.bar {
+                    bar.reassert_zorder();
+                }
+            } else if wparam == TIMER_BAR_ANCHOR {
+                let alive = app.bar.as_ref().is_some_and(|b| b.is_alive());
+                if !alive && app.config.show_taskbar_bar {
+                    app.bar = TaskbarWidget::new(hwnd, true);
+                    app.apply_latest_to_ui();
+                } else if let Some(ref mut bar) = app.bar {
+                    bar.tick_anchor();
+                }
+            }
+            0
+        }
+        WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
+            app.apply_latest_to_ui();
+            0
+        }
+        WM_DESTROY => unsafe {
+            PostQuitMessage(0);
+            0
+        },
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}

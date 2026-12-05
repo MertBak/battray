@@ -1,0 +1,42 @@
+# Contributing to BatTray
+
+Thank you for your interest in contributing to **BatTray**!
+
+## Architecture Overview
+
+BatTray is intentionally built with **zero runtime dependencies** beyond `windows-sys` to keep memory usage under 2 MB and binary size around ~340 KB.
+
+```
+src/
+├── main.rs            # Single-instance host window, CLI flags, PnP/Power watchers, polling worker
+├── config.rs          # Zero-dependency INI persistence + HKCU autostart + Windows theme detection
+├── i18n.rs            # Auto / English / Turkish localization
+├── hid_util.rs        # Win32 SetupAPI + hid.dll + Overlapped async HID I/O helpers
+├── icon.rs            # Pixel-perfect 32-bit ARGB dynamic tray icon renderer
+├── taskbar_bar.rs     # Native Shell_TrayWnd docked WS_CHILD | WS_EX_LAYERED taskbar widget
+├── popup.rs           # Native Windows 11 DWM rounded flyout card (double-buffered GDI)
+├── tray.rs            # Shell_NotifyIconW manager, native context menu, low-battery alerts
+└── providers/
+    ├── mod.rs         # Provider orchestration, physical device deduplication, sleep caching
+    ├── razer.rs       # Razer 90-byte HID feature report protocol (25+ wireless mice)
+    ├── steelseries.rs # SteelSeries Nova (Gen 1 & Gen 2) & Legacy Arctis HID status reports
+    ├── corsair.rs     # Corsair Void / Void Pro / Void Elite / HS70 wireless headsets
+    ├── hyperx.rs      # HyperX Cloud II Wireless & Cloud Alpha Wireless headsets
+    ├── sony.rs        # DualSense / DualSense Edge / DualShock 4 (USB & Bluetooth HID)
+    ├── logitech.rs    # Logitech HID++ 2.0 (Unified Battery / Status / Voltage)
+    └── bluetooth.rs   # Windows PnP DEVPKEY_Bluetooth_Battery + BLE GATT (0x180F/0x2A19)
+```
+
+## Adding a New Wireless Device Provider
+
+1. Create `src/providers/<vendor>.rs` exposing `pub fn poll_<vendor>(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery>`.
+2. Use `HidHandle::open_feature` (for `HidD_SetFeature`/`GetFeature`) or `HidHandle::open_rw_overlapped` (with short timeouts so polling never blocks).
+3. Include unit tests for raw report parsing so `cargo test` validates the protocol offline.
+4. Register your provider inside `src/providers/mod.rs`.
+5. Run checks before opening a PR:
+   ```powershell
+   cargo fmt --all
+   cargo clippy --all-targets -- -D warnings
+   cargo test
+   cargo build --release
+   ```

@@ -1,0 +1,1324 @@
+use std::mem::{size_of, zeroed};
+use std::ptr::{null, null_mut};
+
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows_sys::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, Arc, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
+    BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush,
+    DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
+    DeleteObject, DrawTextW, Ellipse, FW_SEMIBOLD, GetDC, GetMonitorInfoW, GetStockObject,
+    HOLLOW_BRUSH, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, MoveToEx,
+    PS_SOLID, ReleaseDC, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
+use windows_sys::Win32::UI::Shell::{
+    QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, FindWindowW, GW_CHILD,
+    GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetClassNameW, GetForegroundWindow,
+    GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+    HWND_TOP, HWND_TOPMOST, IDC_HAND, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW,
+    RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetCursor, SetParent, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, ULW_ALPHA,
+    UpdateLayeredWindow, WINDOWPOS, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP,
+    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+
+use crate::config::is_system_light_theme;
+use crate::icon::battery_bar_rgb;
+use crate::model::{DeviceBattery, DeviceKind};
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+pub const WM_APP_BAR_LEFT_CLICK: u32 = 0x8000 + 30;
+pub const WM_APP_BAR_RIGHT_CLICK: u32 = 0x8000 + 31;
+pub const WM_APP_BAR_MIDDLE_CLICK: u32 = 0x8000 + 32;
+
+const BAR_CLASS_NAME: &str = "BatTrayTaskbarWidgetClass";
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Premultiplied 32-bit BGRA software canvas for crisp per-pixel transparent rendering.
+struct Canvas {
+    w: i32,
+    h: i32,
+    /// BGRA bytes (premultiplied alpha)
+    buf: Vec<u8>,
+}
+
+impl Canvas {
+    fn new(w: i32, h: i32) -> Self {
+        Self {
+            w,
+            h,
+            buf: vec![0u8; (w * h * 4) as usize],
+        }
+    }
+
+    #[inline]
+    fn blend_px(&mut self, x: i32, y: i32, r: u8, g: u8, b: u8, a: u8) {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h || a == 0 {
+            return;
+        }
+        let off = ((y * self.w + x) * 4) as usize;
+        let sa = a as u32;
+        let inv = 255 - sa;
+
+        let sr = (r as u32 * sa + 127) / 255;
+        let sg = (g as u32 * sa + 127) / 255;
+        let sb = (b as u32 * sa + 127) / 255;
+
+        let db = self.buf[off] as u32;
+        let dg = self.buf[off + 1] as u32;
+        let dr = self.buf[off + 2] as u32;
+        let da = self.buf[off + 3] as u32;
+
+        self.buf[off] = (sb + (db * inv + 127) / 255).min(255) as u8;
+        self.buf[off + 1] = (sg + (dg * inv + 127) / 255).min(255) as u8;
+        self.buf[off + 2] = (sr + (dr * inv + 127) / 255).min(255) as u8;
+        self.buf[off + 3] = (sa + (da * inv + 127) / 255).min(255) as u8;
+    }
+
+    /// Anti-aliased rounded rectangle using signed distance field coverage.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_rounded_rect(
+        &mut self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        radius: f32,
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+    ) {
+        let half_w = (x1 - x0) * 0.5;
+        let half_h = (y1 - y0) * 0.5;
+        if half_w <= 0.0 || half_h <= 0.0 {
+            return;
+        }
+        let rad = radius.min(half_w).min(half_h);
+        let cx = x0 + half_w;
+        let cy = y0 + half_h;
+        let bx = half_w - rad;
+        let by = half_h - rad;
+
+        let min_x = (x0.floor() as i32 - 1).max(0);
+        let max_x = (x1.ceil() as i32 + 1).min(self.w - 1);
+        let min_y = (y0.floor() as i32 - 1).max(0);
+        let max_y = (y1.ceil() as i32 + 1).min(self.h - 1);
+
+        for py in min_y..=max_y {
+            for px in min_x..=max_x {
+                let dx = ((px as f32 + 0.5) - cx).abs() - bx;
+                let dy = ((py as f32 + 0.5) - cy).abs() - by;
+                let outside = (dx.max(0.0).hypot(dy.max(0.0))) + dx.max(dy).min(0.0) - rad;
+                let cov = (0.5 - outside).clamp(0.0, 1.0);
+                if cov > 0.004 {
+                    let pa = ((a as f32) * cov).round() as u8;
+                    self.blend_px(px, py, r, g, b, pa);
+                }
+            }
+        }
+    }
+
+    /// Anti-aliased 1px rounded outline stroke.
+    #[allow(clippy::too_many_arguments)]
+    fn stroke_rounded_rect(
+        &mut self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        radius: f32,
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+    ) {
+        let half_w = (x1 - x0) * 0.5;
+        let half_h = (y1 - y0) * 0.5;
+        if half_w <= 0.0 || half_h <= 0.0 {
+            return;
+        }
+        let rad = radius.min(half_w).min(half_h);
+        let cx = x0 + half_w;
+        let cy = y0 + half_h;
+        let bx = half_w - rad;
+        let by = half_h - rad;
+
+        let min_x = (x0.floor() as i32 - 1).max(0);
+        let max_x = (x1.ceil() as i32 + 1).min(self.w - 1);
+        let min_y = (y0.floor() as i32 - 1).max(0);
+        let max_y = (y1.ceil() as i32 + 1).min(self.h - 1);
+
+        for py in min_y..=max_y {
+            for px in min_x..=max_x {
+                let dx = ((px as f32 + 0.5) - cx).abs() - bx;
+                let dy = ((py as f32 + 0.5) - cy).abs() - by;
+                let sdf = (dx.max(0.0).hypot(dy.max(0.0))) + dx.max(dy).min(0.0) - rad;
+                let dist_to_edge = (sdf + 0.5).abs();
+                let cov = (1.0 - dist_to_edge).clamp(0.0, 1.0);
+                if cov > 0.004 {
+                    let pa = ((a as f32) * cov).round() as u8;
+                    self.blend_px(px, py, r, g, b, pa);
+                }
+            }
+        }
+    }
+
+    /// Composite a grayscale alpha coverage mask rendered by GDI (black bg, white fg)
+    /// onto our premultiplied RGBA canvas in the exact target color.
+    #[allow(clippy::too_many_arguments)]
+    fn blit_mask_rect(
+        &mut self,
+        mask_bgra: &[u8],
+        mask_w: i32,
+        mask_h: i32,
+        dst_x: i32,
+        dst_y: i32,
+        r: u8,
+        g: u8,
+        b: u8,
+        opacity: u8,
+    ) {
+        let op = opacity as u32;
+        for y in 0..mask_h {
+            for x in 0..mask_w {
+                let off = ((y * mask_w + x) * 4) as usize;
+                // Average luminance of white-on-black GDI output gives smooth alpha coverage
+                let lum = mask_bgra[off + 1] as u32;
+                if lum > 0 {
+                    let a = ((lum * op + 127) / 255) as u8;
+                    self.blend_px(dst_x + x, dst_y + y, r, g, b, a);
+                }
+            }
+        }
+    }
+}
+
+/// Render GDI drawing commands in white-on-black into a temporary top-down DIB and return BGRA bytes.
+/// Used to extract clean anti-aliased alpha masks for Segoe UI text and crisp 2x-supersampled vector icons!
+unsafe fn render_gdi_mask<F: FnOnce(*mut std::ffi::c_void, i32, i32)>(
+    w: i32,
+    h: i32,
+    draw: F,
+) -> Vec<u8> {
+    if w <= 0 || h <= 0 {
+        return Vec::new();
+    }
+    unsafe {
+        let screen_dc = GetDC(null_mut());
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let mut bmi: BITMAPINFO = zeroed();
+        bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        let mut bits: *mut std::ffi::c_void = null_mut();
+        let hbm = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        ReleaseDC(null_mut(), screen_dc);
+        if hbm.is_null() || bits.is_null() {
+            DeleteDC(mem_dc);
+            return Vec::new();
+        }
+
+        let old_bm = SelectObject(mem_dc, hbm);
+        let byte_len = (w * h * 4) as usize;
+        std::ptr::write_bytes(bits as *mut u8, 0, byte_len);
+        SetBkMode(mem_dc, TRANSPARENT as i32);
+
+        draw(mem_dc, w, h);
+
+        let out = std::slice::from_raw_parts(bits as *const u8, byte_len).to_vec();
+        SelectObject(mem_dc, old_bm);
+        DeleteObject(hbm);
+        DeleteDC(mem_dc);
+        out
+    }
+}
+
+/// Downsample a 2x-supersampled grayscale mask into a smooth 1x anti-aliased mask.
+fn downsample_2x(src: &[u8], w2: i32, h2: i32) -> Vec<u8> {
+    let w = w2 / 2;
+    let h = h2 / 2;
+    let mut dst = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = 0u32;
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let off = (((y * 2 + dy) * w2 + (x * 2 + dx)) * 4) as usize;
+                    sum += src[off + 1] as u32;
+                }
+            }
+            let avg = (sum / 4) as u8;
+            let doff = ((y * w + x) * 4) as usize;
+            dst[doff] = avg;
+            dst[doff + 1] = avg;
+            dst[doff + 2] = avg;
+            dst[doff + 3] = 255;
+        }
+    }
+    dst
+}
+
+/// Render a 2x-supersampled crisp vector device icon (Mouse / Headset / Gamepad / Bluetooth / etc.)
+fn render_icon_mask(icon_px: i32, kind: DeviceKind) -> Vec<u8> {
+    let w2 = icon_px * 2;
+    let h2 = icon_px * 2;
+    let raw2 = unsafe {
+        render_gdi_mask(w2, h2, |hdc, w, h| {
+            let cx = w / 2;
+            let cy = h / 2;
+            let s = |v: i32| ((v as f32) * (w as f32) / 36.0).round() as i32;
+            let white = 0x00FFFFFFu32;
+            let stroke = s(3).max(2);
+            let pen = CreatePen(PS_SOLID, stroke, white);
+            let fill = CreateSolidBrush(white);
+            let hollow = GetStockObject(HOLLOW_BRUSH);
+            let old_p = SelectObject(hdc, pen);
+            let old_b = SelectObject(hdc, hollow);
+
+            match kind {
+                DeviceKind::Mouse => {
+                    // Sleek wireless mouse silhouette + scroll wheel
+                    RoundRect(
+                        hdc,
+                        cx - s(9),
+                        cy - s(13),
+                        cx + s(9),
+                        cy + s(13),
+                        s(16),
+                        s(16),
+                    );
+                    MoveToEx(hdc, cx, cy - s(8), null_mut());
+                    LineTo(hdc, cx, cy - s(2));
+                }
+                DeviceKind::Headset => {
+                    // Top headband arc + rounded earcups
+                    Arc(
+                        hdc,
+                        cx - s(12),
+                        cy - s(12),
+                        cx + s(12),
+                        cy + s(10),
+                        cx + s(12),
+                        cy - s(1),
+                        cx - s(12),
+                        cy - s(1),
+                    );
+                    SelectObject(hdc, fill);
+                    RoundRect(
+                        hdc,
+                        cx - s(14),
+                        cy - s(1),
+                        cx - s(8),
+                        cy + s(11),
+                        s(5),
+                        s(5),
+                    );
+                    RoundRect(
+                        hdc,
+                        cx + s(8),
+                        cy - s(1),
+                        cx + s(14),
+                        cy + s(11),
+                        s(5),
+                        s(5),
+                    );
+                }
+                DeviceKind::Gamepad => {
+                    // Gamepad contour + D-pad + face buttons
+                    RoundRect(
+                        hdc,
+                        cx - s(14),
+                        cy - s(8),
+                        cx + s(14),
+                        cy + s(9),
+                        s(13),
+                        s(13),
+                    );
+                    MoveToEx(hdc, cx - s(10), cy, null_mut());
+                    LineTo(hdc, cx - s(3), cy);
+                    MoveToEx(hdc, cx - s(7), cy - s(3), null_mut());
+                    LineTo(hdc, cx - s(7), cy + s(4));
+                    SelectObject(hdc, fill);
+                    Ellipse(hdc, cx + s(3), cy - s(4), cx + s(8), cy + s(1));
+                    Ellipse(hdc, cx + s(7), cy + s(1), cx + s(12), cy + s(6));
+                }
+                DeviceKind::Keyboard => {
+                    RoundRect(
+                        hdc,
+                        cx - s(14),
+                        cy - s(8),
+                        cx + s(14),
+                        cy + s(8),
+                        s(5),
+                        s(5),
+                    );
+                    MoveToEx(hdc, cx - s(9), cy - s(2), null_mut());
+                    LineTo(hdc, cx + s(9), cy - s(2));
+                    MoveToEx(hdc, cx - s(6), cy + s(3), null_mut());
+                    LineTo(hdc, cx + s(6), cy + s(3));
+                }
+                DeviceKind::Speaker => {
+                    RoundRect(
+                        hdc,
+                        cx - s(9),
+                        cy - s(12),
+                        cx + s(9),
+                        cy + s(12),
+                        s(5),
+                        s(5),
+                    );
+                    Ellipse(hdc, cx - s(5), cy, cx + s(5), cy + s(9));
+                    SelectObject(hdc, fill);
+                    Ellipse(hdc, cx - s(2), cy - s(8), cx + s(2), cy - s(4));
+                }
+                DeviceKind::Phone => {
+                    RoundRect(
+                        hdc,
+                        cx - s(8),
+                        cy - s(13),
+                        cx + s(8),
+                        cy + s(13),
+                        s(5),
+                        s(5),
+                    );
+                    MoveToEx(hdc, cx - s(3), cy + s(9), null_mut());
+                    LineTo(hdc, cx + s(3), cy + s(9));
+                }
+                DeviceKind::Bluetooth => {
+                    MoveToEx(hdc, cx - s(6), cy - s(6), null_mut());
+                    LineTo(hdc, cx + s(6), cy + s(6));
+                    LineTo(hdc, cx, cy + s(12));
+                    LineTo(hdc, cx, cy - s(12));
+                    LineTo(hdc, cx + s(6), cy - s(6));
+                    LineTo(hdc, cx - s(6), cy + s(6));
+                }
+            }
+
+            SelectObject(hdc, old_p);
+            SelectObject(hdc, old_b);
+            DeleteObject(pen);
+            DeleteObject(fill);
+        })
+    };
+    downsample_2x(&raw2, w2, h2)
+}
+
+fn render_text_mask(w: i32, h: i32, font_px: i32, text: &str, centered: bool) -> Vec<u8> {
+    let face = to_wide("Segoe UI");
+    let text_w = to_wide(text);
+    unsafe {
+        render_gdi_mask(w, h, |hdc, cw, ch| {
+            let font = CreateFontW(
+                -font_px,
+                0,
+                0,
+                0,
+                FW_SEMIBOLD as i32,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                ANTIALIASED_QUALITY as u32,
+                0,
+                face.as_ptr(),
+            );
+            let old_f = SelectObject(hdc, font);
+            SetTextColor(hdc, 0x00FFFFFF);
+            let mut rc = RECT {
+                left: 0,
+                top: 0,
+                right: cw,
+                bottom: ch,
+            };
+            let align = if centered { DT_CENTER } else { DT_LEFT };
+            DrawTextW(
+                hdc,
+                text_w.as_ptr(),
+                (text_w.len() - 1) as i32,
+                &mut rc,
+                align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(hdc, old_f);
+            DeleteObject(font);
+        })
+    }
+}
+
+struct BarState {
+    owner_hwnd: HWND,
+    docked_parent: HWND,
+    devices: Vec<DeviceBattery>,
+    enabled: bool,
+    visible: bool,
+    intentionally_hiding: bool,
+    hovered_chip: Option<usize>,
+    tracking_mouse: bool,
+    chip_rects: Vec<RECT>,
+    last_w: i32,
+    last_h: i32,
+    last_x: i32,
+    last_y: i32,
+    last_light: bool,
+}
+
+pub struct TaskbarWidget {
+    pub hwnd: HWND,
+    state: Box<BarState>,
+}
+
+impl TaskbarWidget {
+    pub fn new(owner_hwnd: HWND, enabled: bool) -> Option<Self> {
+        unsafe {
+            let hinst = GetModuleHandleW(null());
+            let class_w = to_wide(BAR_CLASS_NAME);
+            let wc = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(bar_wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinst,
+                hIcon: null_mut(),
+                hCursor: LoadCursorW(null_mut(), IDC_HAND),
+                hbrBackground: null_mut(),
+                lpszMenuName: null(),
+                lpszClassName: class_w.as_ptr(),
+            };
+            RegisterClassW(&wc);
+
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                class_w.as_ptr(),
+                to_wide("BatTrayBar").as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+            if hwnd.is_null() {
+                return None;
+            }
+
+            let docked_parent = try_dock_into_taskbar(hwnd);
+
+            let mut state = Box::new(BarState {
+                owner_hwnd,
+                docked_parent,
+                devices: Vec::new(),
+                enabled,
+                visible: false,
+                intentionally_hiding: false,
+                hovered_chip: None,
+                tracking_mouse: false,
+                chip_rects: Vec::new(),
+                last_w: 0,
+                last_h: 0,
+                last_x: i32::MIN,
+                last_y: i32::MIN,
+                last_light: is_system_light_theme(),
+            });
+
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut BarState) as isize);
+
+            Some(Self { hwnd, state })
+        }
+    }
+
+    pub fn is_alive(&self) -> bool {
+        !self.hwnd.is_null() && unsafe { IsWindow(self.hwnd) != 0 }
+    }
+
+    pub fn is_docked(&self) -> bool {
+        !self.state.docked_parent.is_null()
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.state.enabled = enabled;
+        if !enabled {
+            self.hide();
+        } else {
+            self.redraw_and_anchor(true);
+        }
+    }
+
+    pub fn update_devices(&mut self, devices: &[DeviceBattery]) {
+        self.state.devices = devices.to_vec();
+        self.redraw_and_anchor(true);
+    }
+
+    pub fn tick_anchor(&mut self) {
+        if !self.state.enabled || !self.is_alive() {
+            return;
+        }
+        let light = is_system_light_theme();
+        let theme_changed = light != self.state.last_light;
+        self.redraw_and_anchor(theme_changed);
+    }
+
+    /// Ultra-fast Z-order guard triggered immediately by WinEvent hook.
+    pub fn reassert_zorder(&mut self) {
+        if !self.state.enabled || !self.is_alive() {
+            return;
+        }
+        if !self.state.docked_parent.is_null() {
+            unsafe {
+                if IsWindow(self.state.docked_parent) != 0
+                    && GetWindow(self.state.docked_parent, GW_CHILD) != self.hwnd
+                {
+                    SetWindowPos(
+                        self.hwnd,
+                        HWND_TOP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                    );
+                }
+            }
+            return;
+        }
+        let Some((tb_hwnd, tb_rc, _, _)) = find_taskbar_anchor() else {
+            self.hide();
+            return;
+        };
+        if is_fullscreen_active(tb_hwnd) || is_taskbar_hidden(tb_hwnd, &tb_rc) {
+            self.hide();
+            return;
+        }
+        if !self.state.visible {
+            self.redraw_and_anchor(false);
+            return;
+        }
+        if !is_window_above(self.hwnd, tb_hwnd) {
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                );
+            }
+        }
+    }
+
+    pub fn hide(&mut self) {
+        if self.state.visible && self.is_alive() {
+            self.state.intentionally_hiding = true;
+            self.state.visible = false;
+            unsafe {
+                ShowWindow(self.hwnd, SW_HIDE);
+            }
+            self.state.intentionally_hiding = false;
+        }
+    }
+
+    fn redraw_and_anchor(&mut self, force_redraw: bool) {
+        if !self.state.enabled || !self.is_alive() {
+            self.hide();
+            return;
+        }
+
+        let Some((tb_hwnd, tb_rc, tray_rc, dpi)) = find_taskbar_anchor() else {
+            self.hide();
+            return;
+        };
+
+        if self.state.docked_parent != tb_hwnd {
+            self.state.docked_parent = try_dock_into_taskbar(self.hwnd);
+        }
+
+        let is_docked = !self.state.docked_parent.is_null();
+
+        // When natively docked inside Shell_TrayWnd, DWM automatically handles fullscreen & auto-hide!
+        if !is_docked && (is_fullscreen_active(tb_hwnd) || is_taskbar_hidden(tb_hwnd, &tb_rc)) {
+            self.hide();
+            return;
+        }
+
+        let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
+        let tb_h = tb_rc.bottom - tb_rc.top;
+        let bar_h = (tb_h - scale(10)).clamp(scale(28), scale(40));
+
+        let count = self.state.devices.len().min(5);
+        let chip_gap = scale(6);
+        let pad_x = scale(2);
+        let bar_w = if count == 0 {
+            scale(74)
+        } else {
+            let sum_w: i32 = self
+                .state
+                .devices
+                .iter()
+                .take(count)
+                .map(|d| chip_width_for(d, dpi))
+                .sum();
+            pad_x * 2 + sum_w + ((count as i32 - 1).max(0)) * chip_gap
+        };
+
+        let anchor_right_screen =
+            if tray_rc.left > tb_rc.left + scale(60) && tray_rc.left < tb_rc.right {
+                tray_rc.left - scale(8)
+            } else {
+                tb_rc.right - scale(180)
+            };
+        let screen_x = (anchor_right_screen - bar_w).max(tb_rc.left + scale(8));
+        let screen_y = tb_rc.top + (tb_h - bar_h) / 2;
+
+        let (x, y) = if is_docked {
+            (screen_x - tb_rc.left, screen_y - tb_rc.top)
+        } else {
+            (screen_x, screen_y)
+        };
+
+        let light = is_system_light_theme();
+        let geom_changed = x != self.state.last_x
+            || y != self.state.last_y
+            || bar_w != self.state.last_w
+            || bar_h != self.state.last_h;
+        let was_visible = self.state.visible && unsafe { IsWindowVisible(self.hwnd) != 0 };
+
+        unsafe {
+            let need_show = !was_visible;
+            let need_z = if is_docked {
+                GetWindow(tb_hwnd, GW_CHILD) != self.hwnd
+            } else {
+                !is_window_above(self.hwnd, tb_hwnd)
+            };
+            if need_show || geom_changed || need_z {
+                let mut flags = SWP_NOACTIVATE;
+                if need_show {
+                    flags |= SWP_SHOWWINDOW;
+                }
+                if !geom_changed {
+                    flags |= SWP_NOMOVE | SWP_NOSIZE;
+                }
+                let insert_after = if is_docked { HWND_TOP } else { HWND_TOPMOST };
+                SetWindowPos(self.hwnd, insert_after, x, y, bar_w, bar_h, flags);
+            }
+            self.state.visible = true;
+        }
+
+        if force_redraw || geom_changed || !was_visible || light != self.state.last_light {
+            self.state.last_x = x;
+            self.state.last_y = y;
+            self.state.last_w = bar_w;
+            self.state.last_h = bar_h;
+            self.state.last_light = light;
+            paint_layered_bar(
+                self.hwnd,
+                &mut self.state,
+                x,
+                y,
+                bar_w,
+                bar_h,
+                dpi,
+                light,
+                is_docked,
+            );
+        }
+    }
+}
+
+impl Drop for TaskbarWidget {
+    fn drop(&mut self) {
+        if self.is_alive() {
+            unsafe {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                if !self.state.docked_parent.is_null() {
+                    SetParent(self.hwnd, null_mut());
+                }
+                DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+/// Embed our layered widget directly as a `WS_CHILD` of `Shell_TrayWnd` (same proven technique
+/// used by TrafficMonitor on Windows 11). Living inside `Shell_TrayWnd`'s own DWM Z-order band
+/// ensures the widget never disappears when Volume, Network, Notifications, or Start Menu open.
+fn try_dock_into_taskbar(hwnd: HWND) -> HWND {
+    unsafe {
+        let tb = FindWindowW(to_wide("Shell_TrayWnd").as_ptr(), null());
+        if tb.is_null() {
+            return null_mut();
+        }
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let child_style = (style & !WS_POPUP) | WS_CHILD | WS_CLIPSIBLINGS;
+        SetWindowLongW(hwnd, GWL_STYLE, child_style as i32);
+
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_TOPMOST) as i32);
+
+        let prev = SetParent(hwnd, tb);
+        if prev.is_null() {
+            SetWindowLongW(hwnd, GWL_STYLE, ((style & !WS_CHILD) | WS_POPUP) as i32);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, (ex | WS_EX_TOPMOST) as i32);
+            return null_mut();
+        }
+        tb
+    }
+}
+
+/// Returns true iff `upper` currently sits above `lower` in Windows Z-order.
+fn is_window_above(upper: HWND, lower: HWND) -> bool {
+    unsafe {
+        let mut cur = GetWindow(upper, GW_HWNDNEXT);
+        let mut steps = 0;
+        while !cur.is_null() && steps < 64 {
+            if cur == lower {
+                return true;
+            }
+            cur = GetWindow(cur, GW_HWNDNEXT);
+            steps += 1;
+        }
+        false
+    }
+}
+
+fn find_taskbar_anchor() -> Option<(HWND, RECT, RECT, u32)> {
+    unsafe {
+        let tb = FindWindowW(to_wide("Shell_TrayWnd").as_ptr(), null());
+        if tb.is_null() || IsWindowVisible(tb) == 0 {
+            return None;
+        }
+        let mut tb_rc: RECT = zeroed();
+        if GetWindowRect(tb, &mut tb_rc) == 0 {
+            return None;
+        }
+        if (tb_rc.right - tb_rc.left) <= 0 || (tb_rc.bottom - tb_rc.top) <= 0 {
+            return None;
+        }
+
+        let tray = FindWindowExW(tb, null_mut(), to_wide("TrayNotifyWnd").as_ptr(), null());
+        let mut tray_rc: RECT = zeroed();
+        if !tray.is_null() {
+            GetWindowRect(tray, &mut tray_rc);
+        }
+
+        let dpi = GetDpiForWindow(tb).max(96);
+        Some((tb, tb_rc, tray_rc, dpi))
+    }
+}
+
+fn is_taskbar_hidden(tb_hwnd: HWND, tb_rc: &RECT) -> bool {
+    unsafe {
+        let hmon = MonitorFromWindow(tb_hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(hmon, &mut mi) == 0 {
+            return false;
+        }
+        // Bottom auto-hidden taskbar slides almost completely below monitor bottom
+        tb_rc.top >= mi.rcMonitor.bottom - 4
+            || tb_rc.bottom <= mi.rcMonitor.top + 4
+            || tb_rc.left >= mi.rcMonitor.right - 4
+            || tb_rc.right <= mi.rcMonitor.left + 4
+    }
+}
+
+fn is_windows_shell_process(hwnd: HWND) -> bool {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return false;
+        }
+        let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if hproc.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(hproc, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(hproc);
+        if !ok || len == 0 {
+            return false;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        let exe = path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        matches!(
+            exe.as_str(),
+            "explorer.exe"
+                | "shellhost.exe"
+                | "shellexperiencehost.exe"
+                | "startmenuexperiencehost.exe"
+                | "searchhost.exe"
+                | "searchapp.exe"
+                | "widgets.exe"
+                | "textinputhost.exe"
+                | "lockapp.exe"
+                | "battray.exe"
+        )
+    }
+}
+
+fn is_fullscreen_active(tb_hwnd: HWND) -> bool {
+    unsafe {
+        // Only honor true exclusive D3D fullscreen / presentation mode — intentionally ignore
+        // QUNS_BUSY, which Windows 11 triggers falsely when Quick Settings (Volume/Network)
+        // or Notification Center shell flyouts are open.
+        let mut state = 0i32;
+        if SHQueryUserNotificationState(&mut state) == 0
+            && (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE)
+        {
+            return true;
+        }
+
+        // Catch borderless-fullscreen games/video players covering the taskbar's monitor,
+        // while never hiding for Windows 11 shell flyouts (Volume, Ethernet/Wi-Fi, Notifications, Start).
+        let fg = GetForegroundWindow();
+        if fg.is_null() || fg == tb_hwnd || IsWindowVisible(fg) == 0 {
+            return false;
+        }
+
+        let ex_style = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
+        if (ex_style & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) != 0 {
+            return false;
+        }
+
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(
+            fg,
+            DWMWA_CLOAKED as u32,
+            (&mut cloaked as *mut u32) as *mut _,
+            size_of::<u32>() as u32,
+        ) == 0
+            && cloaked != 0
+        {
+            return false;
+        }
+
+        if is_windows_shell_process(fg) {
+            return false;
+        }
+
+        let mut cls_buf = [0u16; 64];
+        let clen = GetClassNameW(fg, cls_buf.as_mut_ptr(), cls_buf.len() as i32);
+        if clen > 0 {
+            let cls = String::from_utf16_lossy(&cls_buf[..clen as usize]);
+            if matches!(
+                cls.as_str(),
+                "Progman"
+                    | "WorkerW"
+                    | "Shell_TrayWnd"
+                    | "Shell_SecondaryTrayWnd"
+                    | "NotifyIconOverflowWindow"
+                    | "TopLevelWindowForOverflowXamlIsland"
+                    | "Windows.UI.Core.CoreWindow"
+                    | "Xaml_WindowedPopupClass"
+                    | "ControlCenterWindow"
+                    | "BatTrayPopupWndClass"
+                    | "BatTrayTaskbarWidgetClass"
+            ) {
+                return false;
+            }
+        }
+
+        let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let tb_mon = MonitorFromWindow(tb_hwnd, MONITOR_DEFAULTTONEAREST);
+        if fg_mon != tb_mon {
+            return false;
+        }
+
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        let mut fg_rc: RECT = zeroed();
+        if GetMonitorInfoW(fg_mon, &mut mi) != 0 && GetWindowRect(fg, &mut fg_rc) != 0 {
+            let m = mi.rcMonitor;
+            return fg_rc.left <= m.left
+                && fg_rc.top <= m.top
+                && fg_rc.right >= m.right
+                && fg_rc.bottom >= m.bottom;
+        }
+        false
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_layered_bar(
+    hwnd: HWND,
+    state: &mut BarState,
+    win_x: i32,
+    win_y: i32,
+    w: i32,
+    h: i32,
+    dpi: u32,
+    light: bool,
+    is_docked: bool,
+) {
+    let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
+    let mut canvas = Canvas::new(w, h);
+    state.chip_rects.clear();
+
+    let count = state.devices.len().min(5);
+    let pad_x = s(2);
+    let chip_gap = s(6);
+    let radius = s(7) as f32;
+
+    if count == 0 {
+        let r = RECT {
+            left: pad_x,
+            top: s(1),
+            right: w - pad_x,
+            bottom: h - s(1),
+        };
+        state.chip_rects.push(r);
+        let hovered = state.hovered_chip == Some(0);
+        draw_chip_bg(&mut canvas, &r, radius, light, hovered);
+        let mask = render_text_mask(r.right - r.left, r.bottom - r.top, s(12), "BatTray", true);
+        let (tr, tg, tb) = if light { (45, 45, 55) } else { (220, 222, 230) };
+        canvas.blit_mask_rect(
+            &mask,
+            r.right - r.left,
+            r.bottom - r.top,
+            r.left,
+            r.top,
+            tr,
+            tg,
+            tb,
+            220,
+        );
+    } else {
+        let icon_sz = s(17).max(14);
+        let font_px = s(13).max(11);
+        let mut cursor_x = pad_x;
+
+        for (i, dev) in state.devices.iter().take(count).enumerate() {
+            let chip_w = chip_width_for(dev, dpi);
+            let r = RECT {
+                left: cursor_x,
+                top: s(1),
+                right: cursor_x + chip_w,
+                bottom: h - s(1),
+            };
+            cursor_x += chip_w + chip_gap;
+            state.chip_rects.push(r);
+
+            let hovered = state.hovered_chip == Some(i);
+            draw_chip_bg(&mut canvas, &r, radius, light, hovered);
+
+            let (br, bg_c, bb) = battery_bar_rgb(dev.percent, dev.status);
+
+            // Device vector icon on the left side of the chip
+            let icon_x = r.left + s(7);
+            let icon_y = r.top + (r.bottom - r.top - s(4) - icon_sz) / 2;
+            let icon_mask = render_icon_mask(icon_sz, dev.kind);
+            let (ir, ig, ib, ia) = if dev.is_charging() {
+                (56, 189, 248, 255)
+            } else if dev.is_sleeping() {
+                if light {
+                    (110, 115, 128, 200)
+                } else {
+                    (165, 170, 184, 200)
+                }
+            } else if matches!(dev.percent, Some(p) if p <= 20) {
+                (248, 113, 113, 255)
+            } else if light {
+                (28, 28, 34, 245)
+            } else {
+                (244, 244, 248, 245)
+            };
+            canvas.blit_mask_rect(&icon_mask, icon_sz, icon_sz, icon_x, icon_y, ir, ig, ib, ia);
+
+            // Live percentage text to the right of the icon
+            let label = match dev.percent {
+                Some(p) if dev.is_charging() => format!("⚡{}%", p),
+                Some(p) => format!("{}%", p),
+                None => "—".to_string(),
+            };
+            let txt_x = icon_x + icon_sz + s(5);
+            let txt_w = (r.right - s(6) - txt_x).max(s(22));
+            let txt_h = (r.bottom - r.top - s(5)).max(s(14));
+            let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, false);
+            let (tr, tg, tb, ta) = if dev.is_charging() {
+                if light {
+                    (2, 132, 199, 255)
+                } else {
+                    (125, 211, 252, 255)
+                }
+            } else if dev.is_sleeping() {
+                if light {
+                    (110, 115, 128, 210)
+                } else {
+                    (170, 175, 188, 210)
+                }
+            } else if matches!(dev.percent, Some(p) if p <= 20) {
+                if light {
+                    (220, 38, 38, 255)
+                } else {
+                    (252, 165, 165, 255)
+                }
+            } else if light {
+                (24, 24, 28, 255)
+            } else {
+                (248, 248, 252, 255)
+            };
+            canvas.blit_mask_rect(&txt_mask, txt_w, txt_h, txt_x, r.top + s(1), tr, tg, tb, ta);
+
+            // Crisp bottom battery level bar inside the chip
+            let bar_x0 = (r.left + s(7)) as f32;
+            let bar_x1 = (r.right - s(7)) as f32;
+            let bar_y1 = (r.bottom - s(3)) as f32;
+            let bar_y0 = bar_y1 - s(3).max(2) as f32;
+            let (tkr, tkg, tkb, tka) = if light {
+                (0, 0, 0, 38)
+            } else {
+                (255, 255, 255, 42)
+            };
+            canvas.fill_rounded_rect(bar_x0, bar_y0, bar_x1, bar_y1, 1.5, tkr, tkg, tkb, tka);
+            if let Some(p) = dev.percent {
+                let full_w = bar_x1 - bar_x0;
+                let fill_w = (full_w * (p as f32 / 100.0)).max(3.0).min(full_w);
+                canvas.fill_rounded_rect(
+                    bar_x0,
+                    bar_y0,
+                    bar_x0 + fill_w,
+                    bar_y1,
+                    1.5,
+                    br,
+                    bg_c,
+                    bb,
+                    245,
+                );
+            }
+        }
+    }
+
+    // Push premultiplied BGRA pixels to the OS via UpdateLayeredWindow (zero flicker, true per-pixel alpha!)
+    unsafe {
+        let screen_dc = GetDC(null_mut());
+        let mem_dc = CreateCompatibleDC(screen_dc);
+
+        let mut bmi: BITMAPINFO = zeroed();
+        bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        let mut bits: *mut std::ffi::c_void = null_mut();
+        let hbm = CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if !hbm.is_null() && !bits.is_null() {
+            std::ptr::copy_nonoverlapping(canvas.buf.as_ptr(), bits as *mut u8, canvas.buf.len());
+            let old_bm = SelectObject(mem_dc, hbm);
+
+            let dst_pt = POINT { x: win_x, y: win_y };
+            let src_pt = POINT { x: 0, y: 0 };
+            let sz = SIZE { cx: w, cy: h };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+
+            // For WS_CHILD layered windows, pass pptDst = NULL so UpdateLayeredWindow updates
+            // only the alpha surface while SetWindowPos owns the child's taskbar coordinates.
+            let ppt_dst = if is_docked {
+                null()
+            } else {
+                &dst_pt as *const POINT
+            };
+            let hdc_dst = if is_docked { null_mut() } else { screen_dc };
+
+            UpdateLayeredWindow(
+                hwnd, hdc_dst, ppt_dst, &sz, mem_dc, &src_pt, 0, &blend, ULW_ALPHA,
+            );
+
+            SelectObject(mem_dc, old_bm);
+            DeleteObject(hbm);
+        }
+
+        DeleteDC(mem_dc);
+        ReleaseDC(null_mut(), screen_dc);
+    }
+}
+
+fn chip_width_for(dev: &DeviceBattery, dpi: u32) -> i32 {
+    let base = match dev.percent {
+        Some(p) if p >= 100 => 78,
+        Some(p) if p >= 10 => 70,
+        Some(_) => 62,
+        None => 56,
+    };
+    let extra = if dev.is_charging() { 16 } else { 0 };
+    (((base + extra) as f32) * (dpi as f32) / 96.0).round() as i32
+}
+
+fn draw_chip_bg(canvas: &mut Canvas, r: &RECT, radius: f32, light: bool, hovered: bool) {
+    let (fr, fg, fb, fa) = match (light, hovered) {
+        (false, false) => (255, 255, 255, 16),
+        (false, true) => (255, 255, 255, 34),
+        (true, false) => (0, 0, 0, 12),
+        (true, true) => (0, 0, 0, 26),
+    };
+    let (br, bg, bb, ba) = if light {
+        (0, 0, 0, if hovered { 34 } else { 18 })
+    } else {
+        (255, 255, 255, if hovered { 42 } else { 22 })
+    };
+    canvas.fill_rounded_rect(
+        r.left as f32,
+        r.top as f32,
+        r.right as f32,
+        r.bottom as f32,
+        radius,
+        fr,
+        fg,
+        fb,
+        fa,
+    );
+    canvas.stroke_rounded_rect(
+        r.left as f32,
+        r.top as f32,
+        r.right as f32,
+        r.bottom as f32,
+        radius,
+        br,
+        bg,
+        bb,
+        ba,
+    );
+}
+
+unsafe extern "system" fn bar_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut BarState };
+    if ptr.is_null() {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    let state = unsafe { &mut *ptr };
+
+    match msg {
+        WM_WINDOWPOSCHANGING => {
+            if !state.intentionally_hiding && state.visible && lparam != 0 {
+                unsafe {
+                    let wp = &mut *(lparam as *mut WINDOWPOS);
+                    if (wp.flags & SWP_NOZORDER) == 0 {
+                        wp.hwndInsertAfter = if state.docked_parent.is_null() {
+                            HWND_TOPMOST
+                        } else {
+                            HWND_TOP
+                        };
+                    }
+                }
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            if !state.tracking_mouse {
+                state.tracking_mouse = true;
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe {
+                    TrackMouseEvent(&mut tme);
+                }
+            }
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let hit = state
+                .chip_rects
+                .iter()
+                .position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom);
+            unsafe {
+                SetCursor(LoadCursorW(null_mut(), IDC_HAND));
+            }
+            if hit != state.hovered_chip {
+                state.hovered_chip = hit;
+                let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
+                let x0 = state.last_x;
+                let y0 = state.last_y;
+                let w = state.last_w;
+                let h = state.last_h;
+                let light = state.last_light;
+                if w > 0 && h > 0 {
+                    let is_docked = !state.docked_parent.is_null();
+                    paint_layered_bar(hwnd, state, x0, y0, w, h, dpi, light, is_docked);
+                }
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            state.tracking_mouse = false;
+            if state.hovered_chip.is_some() {
+                state.hovered_chip = None;
+                let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
+                let x0 = state.last_x;
+                let y0 = state.last_y;
+                let w = state.last_w;
+                let h = state.last_h;
+                let light = state.last_light;
+                if w > 0 && h > 0 {
+                    let is_docked = !state.docked_parent.is_null();
+                    paint_layered_bar(hwnd, state, x0, y0, w, h, dpi, light, is_docked);
+                }
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            unsafe {
+                PostMessageW(state.owner_hwnd, WM_APP_BAR_LEFT_CLICK, 0, 0);
+            }
+            0
+        }
+        WM_RBUTTONUP => {
+            unsafe {
+                PostMessageW(state.owner_hwnd, WM_APP_BAR_RIGHT_CLICK, 0, 0);
+            }
+            0
+        }
+        WM_MBUTTONUP => {
+            unsafe {
+                PostMessageW(state.owner_hwnd, WM_APP_BAR_MIDDLE_CLICK, 0, 0);
+            }
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
