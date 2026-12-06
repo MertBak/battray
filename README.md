@@ -73,6 +73,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 
 ### Download & Run
 1. Download `battray.exe` from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or build from source below).
+   - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.
 3. Right-click the widget to adjust refresh interval (`180s` default), show/hide devices, switch language (`Auto / English / Türkçe`), toggle **Start with Windows**, or check for updates.
 
