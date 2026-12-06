@@ -9,13 +9,14 @@ mod popup;
 mod providers;
 mod taskbar_bar;
 mod tray;
+mod updater;
 
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, SYSTEMTIME, WPARAM,
@@ -39,7 +40,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use config::{AppConfig, is_autostart_enabled, reset_config_file, set_autostart_enabled};
-use i18n::{LangPref, set_lang_pref};
+use i18n::{LangPref, set_lang_pref, tr};
 use model::DeviceBattery;
 use popup::{PopupWindow, WM_APP_POPUP_PIN_DEVICE, WM_APP_POPUP_REFRESH, WM_APP_POPUP_TOGGLE_BAR};
 use providers::DevicePoller;
@@ -47,14 +48,18 @@ use taskbar_bar::{
     TaskbarWidget, WM_APP_BAR_LEFT_CLICK, WM_APP_BAR_MIDDLE_CLICK, WM_APP_BAR_RIGHT_CLICK,
 };
 use tray::{
-    CMD_EXIT, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO,
-    CMD_LANG_EN, CMD_LANG_TR, CMD_REFRESH, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
-    CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_UNPIN,
-    TrayManager, WM_APP_TRAY_CALLBACK,
+    CMD_CHECK_UPDATES, CMD_EXIT, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180,
+    CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_EN, CMD_LANG_TR, CMD_OPEN_UPDATE, CMD_REFRESH,
+    CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX,
+    CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
+use updater::{UpdateCheckResult, UpdateInfo, check_for_update, open_url_in_browser};
 
 const WM_APP_POLL_DONE: u32 = 0x8000 + 2;
 const WM_APP_BAR_ZORDER: u32 = 0x8000 + 3;
+const WM_APP_UPDATE_RESULT: u32 = 0x8000 + 4;
+const NIN_BALLOONUSERCLICK: u32 = 0x0405;
+const UPDATE_CHECK_INTERVAL_SECS: u64 = 86_400;
 const TIMER_DEVCHANGE_DEBOUNCE: usize = 1;
 const TIMER_BAR_ANCHOR: usize = 2;
 const TIMER_BAR_SETTLE: usize = 3;
@@ -91,6 +96,13 @@ fn local_time_hms() -> String {
     }
 }
 
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 struct PollControl {
     interval_secs: u64,
     refresh_now: bool,
@@ -105,11 +117,76 @@ struct AppState {
     popup: Option<PopupWindow>,
     bar: Option<TaskbarWidget>,
     shared: Arc<(Mutex<PollControl>, Condvar)>,
+    update_slot: Arc<Mutex<Option<(bool, UpdateCheckResult)>>>,
+    available_update: Option<UpdateInfo>,
+    update_checking: bool,
+    last_balloon_was_update: bool,
     wm_taskbar_created: u32,
     last_poll_completed: Instant,
 }
 
 impl AppState {
+    fn start_update_check(&mut self, hwnd: HWND, manual: bool, delay_secs: u64) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        let slot = Arc::clone(&self.update_slot);
+        let hwnd_raw = hwnd as usize;
+        thread::spawn(move || {
+            if delay_secs > 0 {
+                thread::sleep(Duration::from_secs(delay_secs));
+            }
+            let result = check_for_update();
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some((manual, result));
+            }
+            unsafe {
+                PostMessageW(hwnd_raw as HWND, WM_APP_UPDATE_RESULT, 0, 0);
+            }
+        });
+    }
+
+    fn handle_update_result(&mut self) {
+        self.update_checking = false;
+        let payload = self
+            .update_slot
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        let Some((manual, result)) = payload else {
+            return;
+        };
+
+        let s = tr();
+        match result {
+            UpdateCheckResult::UpdateAvailable(info) => {
+                self.config.last_update_check_unix = unix_now_secs();
+                self.config.save();
+                let title = format!("{} ({})", s.update_avail_title, info.tag);
+                self.available_update = Some(info);
+                self.last_balloon_was_update = true;
+                self.tray.show_info_balloon(&title, s.update_avail_body);
+            }
+            UpdateCheckResult::UpToDate { current, .. } => {
+                self.config.last_update_check_unix = unix_now_secs();
+                self.config.save();
+                self.available_update = None;
+                if manual {
+                    self.last_balloon_was_update = false;
+                    let body = format!("{} (v{}).", s.update_uptodate_body, current);
+                    self.tray.show_info_balloon(s.update_uptodate_title, &body);
+                }
+            }
+            UpdateCheckResult::Failed => {
+                if manual {
+                    self.last_balloon_was_update = false;
+                    self.tray
+                        .show_info_balloon(s.update_failed_title, s.update_failed_body);
+                }
+            }
+        }
+    }
     fn trigger_refresh(&self) {
         let (lock, cv) = &*self.shared;
         if let Ok(mut ctrl) = lock.lock() {
@@ -150,7 +227,9 @@ impl AppState {
             .filter(|d| !self.config.hidden_devices.contains(&d.id))
             .collect();
 
-        self.tray.sync(&visible, &self.config);
+        if self.tray.sync(&visible, &self.config) {
+            self.last_balloon_was_update = false;
+        }
         if let Some(ref mut bar) = self.bar {
             bar.set_enabled(self.config.show_taskbar_bar);
             bar.update_devices(&visible);
@@ -192,6 +271,7 @@ fn run_cli_help() {
     println!(
         "  battray.exe --probe          Scan connected wireless devices and print live battery telemetry"
     );
+    println!("  battray.exe --check-update   Check GitHub Releases for a newer BatTray version");
     println!("  battray.exe --reset-config   Reset %APPDATA%\\BatTray\\config.ini to defaults");
     println!("  battray.exe --version, -V    Print version information");
     println!("  battray.exe --help, -h       Show this help message");
@@ -205,6 +285,26 @@ fn run_cli_reset_config() {
             path.display()
         ),
         None => println!("Unable to locate %APPDATA% to reset configuration."),
+    }
+}
+
+fn run_cli_check_update() {
+    attach_cli_console();
+    match check_for_update() {
+        UpdateCheckResult::UpdateAvailable(info) => {
+            println!(
+                "Update available: BatTray {} (current: v{})",
+                info.tag,
+                updater::current_version()
+            );
+            println!("Download: {}", info.release_url);
+        }
+        UpdateCheckResult::UpToDate { current, latest } => {
+            println!("BatTray v{} is up to date (latest: v{}).", current, latest);
+        }
+        UpdateCheckResult::Failed => {
+            println!("Failed to check for updates (unable to reach GitHub).");
+        }
     }
 }
 
@@ -249,6 +349,10 @@ fn main() {
             }
             "--probe" => {
                 run_cli_probe();
+                return;
+            }
+            "--check-update" => {
+                run_cli_check_update();
                 return;
             }
             _ => {}
@@ -335,11 +439,28 @@ fn main() {
             popup,
             bar,
             shared: Arc::clone(&shared),
+            update_slot: Arc::new(Mutex::new(None)),
+            available_update: None,
+            update_checking: false,
+            last_balloon_was_update: false,
             wm_taskbar_created,
             last_poll_completed: Instant::now() - Duration::from_secs(60),
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *app as *mut AppState) as isize);
         HOST_HWND_GLOBAL.store(hwnd as usize, Ordering::Relaxed);
+
+        // Silent background update check on startup (at most once every 24 hours)
+        if app.config.auto_check_updates {
+            let now = unix_now_secs();
+            let last = app.config.last_update_check_unix;
+            let due = now == 0
+                || last == 0
+                || now.saturating_sub(last) >= UPDATE_CHECK_INTERVAL_SECS
+                || last > now.saturating_add(UPDATE_CHECK_INTERVAL_SECS);
+            if due {
+                app.start_update_check(hwnd, false, 6);
+            }
+        }
 
         // Only register a WinEvent hook if native Shell_TrayWnd docking fell back to topmost popup mode
         let win_hook = if needs_fallback_hook {
@@ -465,6 +586,10 @@ unsafe extern "system" fn host_wnd_proc(
             app.apply_latest_to_ui();
             0
         }
+        WM_APP_UPDATE_RESULT => {
+            app.handle_update_result();
+            0
+        }
         WM_APP_BAR_ZORDER => {
             if let Some(ref mut bar) = app.bar {
                 bar.reassert_zorder();
@@ -490,9 +615,21 @@ unsafe extern "system" fn host_wnd_proc(
                         popup.hide();
                     }
                     let (all_devs, _) = app.latest_all_devices();
-                    app.tray.show_context_menu(&app.config, &all_devs);
+                    app.tray.show_context_menu(
+                        &app.config,
+                        &all_devs,
+                        app.available_update.as_ref(),
+                        app.update_checking,
+                    );
                 }
                 WM_MBUTTONUP => app.trigger_refresh(),
+                NIN_BALLOONUSERCLICK => {
+                    if app.last_balloon_was_update
+                        && let Some(ref info) = app.available_update
+                    {
+                        open_url_in_browser(&info.release_url);
+                    }
+                }
                 _ => {}
             }
             0
@@ -511,7 +648,12 @@ unsafe extern "system" fn host_wnd_proc(
                 popup.hide();
             }
             let (all_devs, _) = app.latest_all_devices();
-            app.tray.show_context_menu(&app.config, &all_devs);
+            app.tray.show_context_menu(
+                &app.config,
+                &all_devs,
+                app.available_update.as_ref(),
+                app.update_checking,
+            );
             0
         }
         WM_APP_BAR_MIDDLE_CLICK | WM_APP_POPUP_REFRESH => {
@@ -542,6 +684,14 @@ unsafe extern "system" fn host_wnd_proc(
             let cmd = (wparam & 0xFFFF) as u32;
             match cmd {
                 CMD_REFRESH => app.trigger_refresh(),
+                CMD_OPEN_UPDATE => {
+                    if let Some(ref info) = app.available_update {
+                        open_url_in_browser(&info.release_url);
+                    }
+                }
+                CMD_CHECK_UPDATES => {
+                    app.start_update_check(hwnd, true, 0);
+                }
                 CMD_UNPIN => {
                     app.config.pinned_device_id = None;
                     app.config.save();

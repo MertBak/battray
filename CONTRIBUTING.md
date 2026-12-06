@@ -16,6 +16,7 @@ src/
 ├── taskbar_bar.rs     # Native Shell_TrayWnd docked WS_CHILD | WS_EX_LAYERED taskbar widget
 ├── popup.rs           # Native Windows 11 DWM rounded flyout card (double-buffered GDI)
 ├── tray.rs            # Shell_NotifyIconW manager, native context menu, low-battery alerts
+├── updater.rs         # Native WinHTTP GitHub Releases version check (zero extra crates)
 └── providers/
     ├── mod.rs         # Provider orchestration, physical device deduplication, sleep caching
     ├── razer.rs       # Razer 90-byte HID feature report protocol (25+ wireless mice)

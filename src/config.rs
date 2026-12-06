@@ -16,6 +16,8 @@ pub struct AppConfig {
     pub multi_icon_mode: bool,
     pub low_battery_notify: bool,
     pub low_battery_threshold: u8,
+    pub auto_check_updates: bool,
+    pub last_update_check_unix: u64,
     pub language: LangPref,
     pub pinned_device_id: Option<String>,
     pub hidden_devices: HashSet<String>,
@@ -29,6 +31,8 @@ impl Default for AppConfig {
             multi_icon_mode: false,
             low_battery_notify: true,
             low_battery_threshold: 20,
+            auto_check_updates: true,
+            last_update_check_unix: 0,
             language: LangPref::Auto,
             pinned_device_id: None,
             hidden_devices: HashSet::new(),
@@ -94,6 +98,14 @@ impl AppConfig {
                         cfg.low_battery_threshold = n;
                     }
                 }
+                "auto_check_updates" => {
+                    cfg.auto_check_updates = v == "1" || v.eq_ignore_ascii_case("true")
+                }
+                "last_update_check_unix" => {
+                    if let Ok(ts) = v.parse::<u64>() {
+                        cfg.last_update_check_unix = ts;
+                    }
+                }
                 "language" => {
                     cfg.language = LangPref::from_str(v);
                 }
@@ -140,6 +152,16 @@ impl AppConfig {
             "low_battery_threshold={}\n",
             self.low_battery_threshold
         ));
+        out.push_str(&format!(
+            "auto_check_updates={}\n",
+            if self.auto_check_updates { 1 } else { 0 }
+        ));
+        if self.last_update_check_unix > 0 {
+            out.push_str(&format!(
+                "last_update_check_unix={}\n",
+                self.last_update_check_unix
+            ));
+        }
         out.push_str(&format!("language={}\n", self.language.as_str()));
         if let Some(ref pinned) = self.pinned_device_id {
             out.push_str(&format!("pinned_device_id={}\n", pinned));

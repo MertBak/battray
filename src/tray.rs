@@ -5,8 +5,8 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, HICON, MF_CHECKED,
@@ -21,6 +21,7 @@ use crate::config::{
 use crate::i18n::{LangPref, format_percent, tr};
 use crate::icon::create_battery_icon;
 use crate::model::{ChargeStatus, DeviceBattery};
+use crate::updater::UpdateInfo;
 
 pub const WM_APP_TRAY_CALLBACK: u32 = 0x8000 + 1;
 
@@ -28,6 +29,8 @@ pub const CMD_REFRESH: u32 = 1001;
 pub const CMD_TOGGLE_BAR: u32 = 1002;
 pub const CMD_TOGGLE_MULTI: u32 = 1003;
 pub const CMD_TOGGLE_NOTIFY: u32 = 1004;
+pub const CMD_OPEN_UPDATE: u32 = 1010;
+pub const CMD_CHECK_UPDATES: u32 = 1022;
 pub const CMD_INTERVAL_30: u32 = 1030;
 pub const CMD_INTERVAL_60: u32 = 1060;
 pub const CMD_INTERVAL_180: u32 = 1180;
@@ -95,7 +98,7 @@ impl TrayManager {
         self.sync(devices, cfg);
     }
 
-    pub fn sync(&mut self, devices: &[DeviceBattery], cfg: &AppConfig) {
+    pub fn sync(&mut self, devices: &[DeviceBattery], cfg: &AppConfig) -> bool {
         let icon_sz = current_tray_icon_size();
         let light_tb = is_system_light_theme();
 
@@ -136,7 +139,7 @@ impl TrayManager {
             promote_unconfigured_tray_icons();
         }
 
-        self.check_low_battery_notifications(devices, cfg);
+        self.check_low_battery_notifications(devices, cfg)
     }
 
     fn upsert_icon(&mut self, uid: u32, new_hicon: HICON, tip: &str) {
@@ -178,15 +181,20 @@ impl TrayManager {
         }
     }
 
-    fn check_low_battery_notifications(&mut self, devices: &[DeviceBattery], cfg: &AppConfig) {
+    fn check_low_battery_notifications(
+        &mut self,
+        devices: &[DeviceBattery],
+        cfg: &AppConfig,
+    ) -> bool {
         if !cfg.low_battery_notify {
-            return;
+            return false;
         }
         let target_uid = self.icons.keys().min().copied();
         let Some(uid) = target_uid else {
-            return;
+            return false;
         };
         let s = tr();
+        let mut fired = false;
 
         for dev in devices {
             let Some(pct) = dev.percent else { continue };
@@ -201,7 +209,8 @@ impl TrayManager {
                         format_percent(pct),
                         s.low_batt_body_suffix
                     );
-                    self.show_balloon(uid, &title, &body);
+                    self.show_balloon(uid, &title, &body, NIIF_WARNING);
+                    fired = true;
                 }
             } else if pct > cfg.low_battery_threshold.saturating_add(5)
                 || dev.is_charging()
@@ -210,23 +219,36 @@ impl TrayManager {
                 self.notified_low.remove(&dev.id);
             }
         }
+        fired
     }
 
-    fn show_balloon(&self, uid: u32, title: &str, body: &str) {
+    pub fn show_info_balloon(&self, title: &str, body: &str) {
+        if let Some(uid) = self.icons.keys().min().copied() {
+            self.show_balloon(uid, title, body, NIIF_INFO);
+        }
+    }
+
+    fn show_balloon(&self, uid: u32, title: &str, body: &str, info_flags: u32) {
         unsafe {
             let mut nid: NOTIFYICONDATAW = zeroed();
             nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
             nid.hWnd = self.hwnd;
             nid.uID = uid;
             nid.uFlags = NIF_INFO;
-            nid.dwInfoFlags = NIIF_WARNING;
+            nid.dwInfoFlags = info_flags;
             copy_wide_into(&mut nid.szInfoTitle, title);
             copy_wide_into(&mut nid.szInfo, body);
             Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
     }
 
-    pub fn show_context_menu(&self, cfg: &AppConfig, all_devices: &[DeviceBattery]) {
+    pub fn show_context_menu(
+        &self,
+        cfg: &AppConfig,
+        all_devices: &[DeviceBattery],
+        available_update: Option<&UpdateInfo>,
+        checking_updates: bool,
+    ) {
         let s = tr();
         unsafe {
             let hmenu = CreatePopupMenu();
@@ -239,6 +261,12 @@ impl TrayManager {
                 let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
                 AppendMenuW(menu, flags, id as usize, w.as_ptr());
             };
+
+            if let Some(info) = available_update {
+                let label = format!("{} ({})", s.menu_update_available, info.tag);
+                add_item(hmenu, CMD_OPEN_UPDATE, &label, false);
+                AppendMenuW(hmenu, MF_SEPARATOR, 0, null_mut());
+            }
 
             add_item(hmenu, CMD_REFRESH, s.menu_refresh, false);
             if cfg.pinned_device_id.is_some() {
@@ -349,6 +377,12 @@ impl TrayManager {
                 s.menu_autostart,
                 is_autostart_enabled(),
             );
+            if checking_updates {
+                let w = to_wide(s.menu_checking_updates);
+                AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, w.as_ptr());
+            } else {
+                add_item(hmenu, CMD_CHECK_UPDATES, s.menu_check_updates, false);
+            }
 
             AppendMenuW(hmenu, MF_SEPARATOR, 0, null_mut());
             add_item(hmenu, CMD_EXIT, s.menu_exit, false);

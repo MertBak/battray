@@ -23,9 +23,9 @@
 
 Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-| Metric | BatTray v1.1.0 (Release) |
+| Metric | BatTray v1.2.0 (Release) |
 | :--- | :--- |
-| **Executable Size** | **~348 KB** (single standalone `.exe` with embedded multi-res icon) |
+| **Executable Size** | **~362 KB** (single standalone `.exe` with embedded multi-res icon) |
 | **Private RAM** | **~1.8 – 2.2 MB** (~7 GDI / ~8 USER handles) |
 | **Idle CPU** | **0.0%** (event-driven `Condvar` + Win32 message loop) |
 | **GPU / VRAM** | **0%** (pure CPU per-pixel layered GDI, zero D3D/WebView) |
@@ -40,6 +40,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 - **Smart Hybrid Polling**: Defaults to a battery-friendly **180-second** quiet interval (`30s / 60s / 180s / 300s`) paired with **instant event-driven refreshes** on USB/Bluetooth connect/disconnect (`WM_DEVICECHANGE`), sleep wake (`WM_POWERBROADCAST`), popup open, and middle-click.
 - **Seamless Wired/Wireless Deduplication & Sleep Caching**: Plugging a wireless mouse into USB to charge automatically merges the sleeping `2.4 GHz` dongle and active `USB · Charging` interface into a single entry, and preserves the last known percentage while a mouse sleeps instead of flashing `0%`.
 - **Per-Device Visibility & Language Switcher**: Right-click to show/hide individual devices, switch language (`Auto / English / Türkçe`) live, toggle low-battery alerts (≤ 20%), or enable **Start with Windows** (`HKCU\...\Run`, no admin rights required).
+- **Lightweight Update Notifications**: Built on Windows' native `winhttp.dll` (zero extra crates) — silently checks GitHub Releases at most once every 24 hours on startup (or on demand via **Check for Updates**) and lets you open new releases in one click.
 
 ---
 
@@ -82,6 +83,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 ### CLI Commands
 ```powershell
 .\battray.exe --probe          # Scan connected devices and print live battery & timing
+.\battray.exe --check-update   # Check GitHub Releases for a newer BatTray version
 .\battray.exe --version        # Print BatTray version
 .\battray.exe --reset-config   # Reset %APPDATA%\BatTray\config.ini to defaults
 .\battray.exe --help           # Show CLI usage

@@ -1,6 +1,6 @@
 [package]
 name = "battray"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["MertBak <https://github.com/MertBak>"]
 license = "MIT"
@@ -33,6 +33,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Devices_HumanInterfaceDevice",
     "Win32_Devices_Bluetooth",
     "Win32_Devices_Properties",
+    "Win32_Networking_WinHttp",
 ] }
 
 [profile.release]
