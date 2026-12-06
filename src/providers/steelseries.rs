@@ -232,14 +232,352 @@ fn poll_legacy(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
     Some((Some(pct), ChargeStatus::Discharging))
 }
 
+#[derive(Clone, Copy)]
+enum SsMouseProtocol {
+    /// Aerox 3/5/9 Wireless & Prime / Prime Mini Wireless:
+    /// `0xD2` (2.4 GHz) or `0x92` (USB wired) on `mi_03`; bit 7 = charging, `(val & 0x7F - 1) * 5%`
+    Quantum20 { cmd: u8 },
+    /// Rival 3 Wireless / Gen 2 (`mi_03`) & Rival 650 Wireless (`mi_00`):
+    /// `[0xAA, 0x01]`; level `0..=100` at data[0], charging flag at data[2]
+    RivalLegacy,
+}
+
+struct SsMouseSpec {
+    pid: u16,
+    name: &'static str,
+    endpoint: &'static str,
+    connection: ConnectionType,
+    proto: SsMouseProtocol,
+}
+
+const KNOWN_STEELSERIES_MICE: &[SsMouseSpec] = &[
+    // Aerox 3 Wireless
+    SsMouseSpec {
+        pid: 0x1838,
+        name: "SteelSeries Aerox 3 Wireless",
+        endpoint: "mi_03",
+        connection: ConnectionType::Wireless24G,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0xD2 },
+    },
+    SsMouseSpec {
+        pid: 0x183A,
+        name: "SteelSeries Aerox 3 Wireless",
+        endpoint: "mi_03",
+        connection: ConnectionType::Usb,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0x92 },
+    },
+    SsMouseSpec {
+        pid: 0x1878,
+        name: "SteelSeries Aerox 3 Wireless CS2",
+        endpoint: "mi_03",
+        connection: ConnectionType::Wireless24G,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0xD2 },
+    },
+    SsMouseSpec {
+        pid: 0x187A,
+        name: "SteelSeries Aerox 3 Wireless CS2",
+        endpoint: "mi_03",
+        connection: ConnectionType::Usb,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0x92 },
+    },
+    // Aerox 5 Wireless
+    SsMouseSpec {
+        pid: 0x1852,
+        name: "SteelSeries Aerox 5 Wireless",
+        endpoint: "mi_03",
+        connection: ConnectionType::Wireless24G,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0xD2 },
+    },
+    SsMouseSpec {
+        pid: 0x1854,
+        name: "SteelSeries Aerox 5 Wireless",
+        endpoint: "mi_03",
+        connection: ConnectionType::Usb,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0x92 },
+    },
+    SsMouseSpec {
+        pid: 0x185C,
+        name: "SteelSeries Aerox 5 Wireless Destiny 2",
+        endpoint: "mi_03",
+        connection: ConnectionType::Wireless24G,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0xD2 },
+    },
+    SsMouseSpec {
+        pid: 0x185E,
+        name: "SteelSeries Aerox 5 Wireless Destiny 2",
+        endpoint: "mi_03",
+        connection: ConnectionType::Usb,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0x92 },
+    },
+    SsMouseSpec {
+        pid: 0x1860,
+        name: "SteelSeries Aerox 5 Wireless Diablo IV",
+        endpoint: "mi_03",
+        connection: ConnectionType::Wireless24G,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0xD2 },
+    },
+    SsMouseSpec {
+        pid: 0x1862,
+        name: "SteelSeries Aerox 5 Wireless Diablo IV",
+        endpoint: "mi_03",
+        connection: ConnectionType::Usb,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0x92 },
+    },
+    // Aerox 9 Wireless
+    SsMouseSpec {
+        pid: 0x1858,
+        name: "SteelSeries Aerox 9 Wireless",
+        endpoint: "mi_03",
+        connection: ConnectionType::Wireless24G,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0xD2 },
+    },
+    SsMouseSpec {
+        pid: 0x185A,
+        name: "SteelSeries Aerox 9 Wireless",
+        endpoint: "mi_03",
+        connection: ConnectionType::Usb,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0x92 },
+    },
+    SsMouseSpec {
+        pid: 0x1874,
+        name: "SteelSeries Aerox 9 Wireless WoW",
+        endpoint: "mi_03",
+        connection: ConnectionType::Wireless24G,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0xD2 },
+    },
+    SsMouseSpec {
+        pid: 0x1876,
+        name: "SteelSeries Aerox 9 Wireless WoW",
+        endpoint: "mi_03",
+        connection: ConnectionType::Usb,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0x92 },
+    },
+    // Prime Wireless & Prime Mini Wireless
+    SsMouseSpec {
+        pid: 0x1840,
+        name: "SteelSeries Prime Wireless",
+        endpoint: "mi_03",
+        connection: ConnectionType::Wireless24G,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0xD2 },
+    },
+    SsMouseSpec {
+        pid: 0x1842,
+        name: "SteelSeries Prime Wireless",
+        endpoint: "mi_03",
+        connection: ConnectionType::Usb,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0x92 },
+    },
+    SsMouseSpec {
+        pid: 0x1848,
+        name: "SteelSeries Prime Mini Wireless",
+        endpoint: "mi_03",
+        connection: ConnectionType::Wireless24G,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0xD2 },
+    },
+    SsMouseSpec {
+        pid: 0x184A,
+        name: "SteelSeries Prime Mini Wireless",
+        endpoint: "mi_03",
+        connection: ConnectionType::Usb,
+        proto: SsMouseProtocol::Quantum20 { cmd: 0x92 },
+    },
+    // Rival 3 Wireless & Rival 650 Wireless
+    SsMouseSpec {
+        pid: 0x1830,
+        name: "SteelSeries Rival 3 Wireless",
+        endpoint: "mi_03",
+        connection: ConnectionType::Wireless24G,
+        proto: SsMouseProtocol::RivalLegacy,
+    },
+    SsMouseSpec {
+        pid: 0x1872,
+        name: "SteelSeries Rival 3 Wireless Gen 2",
+        endpoint: "mi_03",
+        connection: ConnectionType::Wireless24G,
+        proto: SsMouseProtocol::RivalLegacy,
+    },
+    SsMouseSpec {
+        pid: 0x1726,
+        name: "SteelSeries Rival 650 Wireless",
+        endpoint: "mi_00",
+        connection: ConnectionType::Wireless24G,
+        proto: SsMouseProtocol::RivalLegacy,
+    },
+    SsMouseSpec {
+        pid: 0x172B,
+        name: "SteelSeries Rival 650 Wireless",
+        endpoint: "mi_00",
+        connection: ConnectionType::Usb,
+        proto: SsMouseProtocol::RivalLegacy,
+    },
+];
+
+fn parse_quantum_mouse_packet(resp: &[u8], expected_cmd: u8) -> Option<(Option<u8>, ChargeStatus)> {
+    let raw_byte = if resp.len() >= 3 && resp[0] == 0x00 && resp[1] == expected_cmd {
+        resp[2]
+    } else if resp.len() >= 2 && resp[0] == expected_cmd {
+        resp[1]
+    } else {
+        return None;
+    };
+
+    let charging = (raw_byte & 0x80) != 0;
+    let step = raw_byte & 0x7F;
+    if step == 0 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    if step > 21 {
+        return None;
+    }
+
+    let pct = ((step - 1) * 5).min(100);
+    let status = if charging {
+        if pct >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(pct), status))
+}
+
+fn parse_rival_mouse_packet(resp: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
+    let (level, charging) = if resp.len() >= 4 && resp[0] == 0x00 {
+        (resp[1], resp[3] != 0)
+    } else if resp.len() >= 3 {
+        (resp[0], resp[2] != 0)
+    } else {
+        return None;
+    };
+
+    if level > 100 {
+        return None;
+    }
+    if level == 0 && !charging {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    let status = if charging {
+        if level >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(level), status))
+}
+
+fn poll_steelseries_mouse(
+    dev: &HidDeviceEntry,
+    proto: SsMouseProtocol,
+) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+
+    let out_len = dev.output_len as usize;
+    let in_len = dev.input_len as usize;
+    if out_len < 3 || in_len < 3 {
+        return None;
+    }
+
+    let mut req = vec![0u8; out_len];
+    match proto {
+        SsMouseProtocol::Quantum20 { cmd } => {
+            req[0] = 0x00;
+            req[1] = cmd;
+        }
+        SsMouseProtocol::RivalLegacy => {
+            req[0] = 0x00;
+            req[1] = 0xAA;
+            req[2] = 0x01;
+        }
+    }
+
+    if !handle.write_overlapped(&req, 300) {
+        return None;
+    }
+
+    let mut resp = vec![0u8; in_len];
+    for _ in 0..5 {
+        let Some(n) = handle.read_overlapped(&mut resp, 300) else {
+            break;
+        };
+        let parsed = match proto {
+            SsMouseProtocol::Quantum20 { cmd } => parse_quantum_mouse_packet(&resp[..n], cmd),
+            SsMouseProtocol::RivalLegacy => parse_rival_mouse_packet(&resp[..n]),
+        };
+        if let Some(res) = parsed {
+            return Some(res);
+        }
+    }
+
+    None
+}
+
 pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut seen_pids = HashSet::new();
+    let mut resolved_mouse_pids = HashSet::new();
+    let mut sleeping_mice: Vec<(u16, DeviceBattery)> = Vec::new();
 
     for dev in hid_devices {
         if dev.vid != STEELSERIES_VID {
             continue;
         }
+
+        // SteelSeries wireless mice (Aerox 3/5/9, Prime, Rival 3/650)
+        if let Some(mspec) = KNOWN_STEELSERIES_MICE.iter().find(|m| m.pid == dev.pid) {
+            if resolved_mouse_pids.contains(&dev.pid) {
+                continue;
+            }
+            let path_lower = dev.path_str.to_ascii_lowercase();
+            if !path_lower.contains(mspec.endpoint) || dev.output_len < 32 || dev.input_len < 32 {
+                continue;
+            }
+            let name = if !dev.product.is_empty() {
+                dev.product.clone()
+            } else {
+                mspec.name.to_string()
+            };
+            match poll_steelseries_mouse(dev, mspec.proto) {
+                Some((percent, status)) => {
+                    resolved_mouse_pids.insert(dev.pid);
+                    out.push(DeviceBattery {
+                        id: format!("steelseries:{:04x}", dev.pid),
+                        name,
+                        kind: DeviceKind::Mouse,
+                        connection: mspec.connection,
+                        percent,
+                        status,
+                        container_id: dev.container_id.clone(),
+                        last_seen: Instant::now(),
+                    });
+                }
+                None if mspec.connection == ConnectionType::Wireless24G
+                    && !sleeping_mice.iter().any(|(pid, _)| *pid == dev.pid) =>
+                {
+                    sleeping_mice.push((
+                        dev.pid,
+                        DeviceBattery {
+                            id: format!("steelseries:{:04x}", dev.pid),
+                            name,
+                            kind: DeviceKind::Mouse,
+                            connection: mspec.connection,
+                            percent: None,
+                            status: ChargeStatus::Sleeping,
+                            container_id: dev.container_id.clone(),
+                            last_seen: Instant::now(),
+                        },
+                    ));
+                }
+                None => {}
+            }
+            continue;
+        }
+
         let spec = KNOWN_STEELSERIES.iter().find(|s| s.pid == dev.pid);
 
         // Match interface by usage page
@@ -300,6 +638,12 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         }
     }
 
+    for (pid, dev) in sleeping_mice {
+        if !resolved_mouse_pids.contains(&pid) {
+            out.push(dev);
+        }
+    }
+
     out
 }
 
@@ -334,6 +678,45 @@ mod tests {
         assert_eq!(
             parse_nova_status_packet(&gen1, true),
             Some((Some(75), ChargeStatus::Discharging))
+        );
+    }
+
+    #[test]
+    fn parse_aerox_mouse_battery_and_charging() {
+        // Step 15 => (15 - 1) * 5 = 70%, discharging
+        let wl = [0x00, 0xD2, 15];
+        assert_eq!(
+            parse_quantum_mouse_packet(&wl, 0xD2),
+            Some((Some(70), ChargeStatus::Discharging))
+        );
+
+        // Bit 7 set => charging, step 17 => 80%
+        let wired_chg = [0x00, 0x92, 0x80 | 17];
+        assert_eq!(
+            parse_quantum_mouse_packet(&wired_chg, 0x92),
+            Some((Some(80), ChargeStatus::Charging))
+        );
+
+        // Step 0 => sleeping
+        let off = [0x00, 0xD2, 0];
+        assert_eq!(
+            parse_quantum_mouse_packet(&off, 0xD2),
+            Some((None, ChargeStatus::Sleeping))
+        );
+    }
+
+    #[test]
+    fn parse_rival_wireless_mouse_battery() {
+        let pkt = [0x00, 85, 0x00, 0x00];
+        assert_eq!(
+            parse_rival_mouse_packet(&pkt),
+            Some((Some(85), ChargeStatus::Discharging))
+        );
+
+        let chg = [0x00, 42, 0x00, 0x01];
+        assert_eq!(
+            parse_rival_mouse_packet(&chg),
+            Some((Some(42), ChargeStatus::Charging))
         );
     }
 }

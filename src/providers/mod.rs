@@ -1,5 +1,6 @@
 pub mod asus;
 pub mod bluetooth;
+pub mod compx;
 pub mod corsair;
 pub mod hyperx;
 pub mod logitech;
@@ -21,10 +22,14 @@ fn normalize_device_name(name: &str) -> String {
         " hyperpolling wireless dongle",
         " wireless dongle",
         " wireless receiver",
+        " 4k dongle",
+        " 8k dongle",
         " dongle",
         " receiver",
         " (wired)",
         " (wireless)",
+        " (2.4g)",
+        " 2.4g",
         " wired",
         " usb",
     ] {
@@ -92,6 +97,7 @@ impl DevicePoller {
         // Specific HID hardware providers first (richer telemetry: charging state, DualSense BT report, etc.)
         devices.extend(razer::poll_razer(&hid_devices));
         devices.extend(asus::poll_asus(&hid_devices));
+        devices.extend(compx::poll_compx(&hid_devices));
         devices.extend(steelseries::poll_steelseries(&hid_devices));
         devices.extend(corsair::poll_corsair(&hid_devices));
         devices.extend(hyperx::poll_hyperx(&hid_devices));

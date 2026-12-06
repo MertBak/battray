@@ -23,9 +23,9 @@
 
 Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-| Metric | BatTray v1.2.1 (Release) |
+| Metric | BatTray v1.3.0 (Release) |
 | :--- | :--- |
-| **Executable Size** | **~362 KB** (single standalone `.exe` with embedded multi-res icon) |
+| **Executable Size** | **~375 KB** (single standalone `.exe` with embedded multi-res icon) |
 | **Private RAM** | **~1.8 – 2.2 MB** (~7 GDI / ~8 USER handles) |
 | **Idle CPU** | **0.0%** (event-driven `Condvar` + Win32 message loop) |
 | **GPU / VRAM** | **0%** (pure CPU per-pixel layered GDI, zero D3D/WebView) |
@@ -50,8 +50,9 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 | :--- | :--- | :--- |
 | **Razer Mice** | Viper V3 Pro (`00C1`/`00C0`), Viper V2 Pro, DeathAdder V3 Pro / HyperSpeed, Basilisk V3 Pro, Cobra Pro, Naga V2 Pro, Viper Ultimate, Orochi V2, and 25+ models | Direct 90-byte USB HID Feature Report (`0x07/0x80`, `0x84`) — no Synapse required |
 | **ASUS ROG / TUF Mice** | Gladius III Wireless / AimPoint, Keris Wireless / AimPoint / II Ace / Origin, Harpe Ace Aim Lab / Mini / II Ace, Chakram / X, Spatha X, Pugio II, Strix Impact II / III Wireless, Strix Carry, TUF M4 / Mini Wireless, ROG Omni Receiver (`1ACE`) | Direct HID (`0x12 0x07`) — no Armoury Crate required |
-| **SteelSeries Headsets** | Arctis Nova 7 Gen 2 (`227E`), Arctis Nova 7 / 7X / 7P (Gen 1 & Gen 2), Arctis Nova 5 series, Legacy Arctis 7 / 9 / 1 Wireless | Direct HID `MI_03` (`0xB0`) status query |
-| **Corsair Headsets** | Void / Void Pro / Void Elite / HS70 / HS70 Pro Wireless (18 PIDs) | Direct HID `0xFFC5` (`0xC9 0x64`) status report |
+| **Lamzu / Pulsar / VXE / ATK / Attack Shark** | Lamzu (Atlantis, Thorn, Maya, Maya X), Pulsar (X2, X2H, Xlite V3, X3), VXE / VGN (R1, Mad R, Dragonfly F1), ATK (F1, X1, A9), Attack Shark (X3, X6, R1–R3, X11), Darmoshark, Zaopin, Scyrox, Ninjutso, Incott, Hitscan | Direct CompX (`0xFF02`, 17-byte + Li-Po voltage curve) & Aurora (`0xFFFF`) HID |
+| **SteelSeries Mice & Headsets** | **Mice:** Aerox 3 / 5 / 9 Wireless, Prime / Prime Mini Wireless, Rival 3 Wireless / Gen 2, Rival 650 Wireless · **Headsets:** Arctis Nova 7 / Gen 2 (`227E`), Nova 5, Legacy Arctis 7 / 9 / 1 | Direct HID `MI_03` (`0xD2`/`0x92`, `0xAA 0x01`, `0xB0`) — no GG required |
+| **Corsair Mice & Headsets** | **Mice:** Dark Core RGB Pro / SE, Ironclaw, Harpoon, Katar Pro, Sabre RGB Pro, M65 Ultra, Nightsabre, Darkstar, Scimitar Elite, M75 Air / Wireless & Slipstream Receiver (`1BA6`) · **Headsets:** Void / Void Pro / Void Elite / HS70 (18 PIDs) | Direct Corsair Bragi (`0xFF42`, `0x08 0x02 0x0F/0x10`) & Void (`0xFFC5`) HID — no iCUE required |
 | **HyperX Headsets** | Cloud II Wireless (HP & Kingston revisions), Cloud Alpha Wireless | Direct HID (`0x06/0xFF/0xBB` & `0x21/0xBB`) |
 | **Logitech Wireless** | G Pro X Superlight / 2, G502 Lightspeed, G305, MX Master, MX Keys, G733 / G435 (Lightspeed / Bolt / Unifying) | HID++ 2.0 (`0x1004`, `0x1000`, `0x1001`) |
 | **Sony Controllers** | DualSense (`0CE6`), DualSense Edge (`0DF2`), DualShock 4 (`05C4`/`09CC`) — USB & Bluetooth | Overlapped Interrupt-IN (`0x01`/`0x31`) + BT Feature `0x05` unlock |
@@ -106,6 +107,18 @@ The size-optimized binary is written to `target\release\battray.exe`.
 
 ---
 
+## Security & Windows SmartScreen
+
+Because BatTray is a free, open-source project without a commercial code-signing certificate, Windows SmartScreen may display **"Windows protected your PC"** the first time you run a freshly downloaded `battray.exe` (click **More info → Run anyway**).
+
+- **100% Open Source & Reproducible:** Every GitHub Release binary is compiled directly from this repository on GitHub Actions (`windows-latest`), and you can always inspect or build the code yourself with `cargo build --release`.
+- **SHA-256 Verification:** Every release includes an automatically generated `SHA256SUMS.txt`. You can verify your downloaded binary in PowerShell:
+  ```powershell
+  Get-FileHash .\battray.exe -Algorithm SHA256
+  ```
+
+---
+
 ## Troubleshooting
 
 ### DualSense / DualShock 4 not detected when using HidHide (DS4Windows / DSX)
@@ -118,7 +131,7 @@ If you use **Nefarius HidHide** to hide PlayStation controllers from games, HidH
 
 ## Contributing
 
-Contributions — especially new wireless HID battery protocols (Pulsar, Lamzu, Wooting, Glorious, etc.) — are very welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+Contributions — especially new wireless HID battery protocols (Glorious, Wooting, Endgame Gear, Finalmouse, etc.) — are very welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
 ## License
 

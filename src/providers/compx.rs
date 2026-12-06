@@ -1,0 +1,490 @@
+use std::collections::HashSet;
+use std::time::Instant;
+
+use crate::hid_util::{HidDeviceEntry, HidHandle};
+use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
+
+/// Known USB Vendor IDs for CompX / Nordic 2.4 GHz lightweight gaming mice:
+/// Lamzu, VXE, VGN, ATK, Pulsar, Attack Shark, Darmoshark, Zaopin, Ninjutso, Scyrox, Incott, Hitscan.
+const COMPX_VENDOR_IDS: &[u16] = &[
+    0x3554, // CompX / Shenzhen Jiangmeng (Lamzu, VXE, VGN, Attack Shark, Zaopin, Darmoshark, Scyrox, Incott)
+    0x373B, // ATK / VXE (ATK F1/X1/A9, VXE R1/Mad R)
+    0x373E, // Lamzu
+    0x37B0, // Lamzu
+    0x3710, // Pulsar (X2/X2H/X3/Xlite Link 8K)
+    0x25A7, // Areson / Attack Shark / CompX OEM
+    0x3555, // CompX OEM variant
+];
+
+const AURORA_VENDOR_IDS: &[u16] = &[0x3554, 0x373E, 0x37B0];
+
+const USAGE_PAGE_COMPX: u16 = 0xFF02;
+const USAGE_PAGE_AURORA: u16 = 0xFFFF;
+
+const COMPX_REPORT_ID: u8 = 0x08;
+const COMPX_BATTERY_CMD: u8 = 0x04;
+const COMPX_CHECKSUM_MAGIC: u8 = 0x55;
+const COMPX_FRAME_LEN: usize = 17;
+
+/// Read-only CompX battery query: `[0x08, 0x04, 0..0, 0x49]` (`sum == 0x55 mod 256`).
+const COMPX_REQUEST: [u8; COMPX_FRAME_LEN] = [
+    0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x49,
+];
+
+const AURORA_REPLY_TAG: u8 = 0xA1;
+const AURORA_BATTERY_CMD: u8 = 0x83;
+const AURORA_LEGACY_CMD: u8 = 0x8F;
+const AURORA_REPORT_LEN: usize = 65;
+
+/// Official CompX/Lamzu Li-Po discharge curve (3050 mV = 0% .. 4110 mV = 100%, 5% steps).
+const COMPX_VOLTAGE_CURVE_MV: [u16; 21] = [
+    3050, 3420, 3480, 3540, 3600, 3660, 3720, 3760, 3800, 3840, 3880, 3920, 3940, 3960, 3980, 4000,
+    4020, 4040, 4060, 4080, 4110,
+];
+const MIN_VALID_VOLTAGE_MV: u16 = 2500;
+const MAX_VALID_VOLTAGE_MV: u16 = 5000;
+
+fn compx_checksum(bytes: &[u8]) -> u8 {
+    let sum = bytes.iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    COMPX_CHECKSUM_MAGIC.wrapping_sub(sum)
+}
+
+fn compx_voltage_to_percent(voltage_mv: Option<u16>) -> Option<u8> {
+    let mv = voltage_mv?;
+    if !(MIN_VALID_VOLTAGE_MV..=MAX_VALID_VOLTAGE_MV).contains(&mv) {
+        return None;
+    }
+    if mv <= COMPX_VOLTAGE_CURVE_MV[0] {
+        return Some(0);
+    }
+    if mv >= COMPX_VOLTAGE_CURVE_MV[COMPX_VOLTAGE_CURVE_MV.len() - 1] {
+        return Some(100);
+    }
+    for (idx, win) in COMPX_VOLTAGE_CURVE_MV.windows(2).enumerate() {
+        let (lo, hi) = (win[0], win[1]);
+        if mv <= hi {
+            let base = (idx as u8).saturating_mul(5);
+            let step = ((mv - lo) as u32 * 5 / (hi - lo) as u32) as u8;
+            return Some((base + step).min(100));
+        }
+    }
+    Some(100)
+}
+
+fn voltage_be(data: &[u8], offset: usize) -> Option<u16> {
+    let hi = *data.get(offset)?;
+    let lo = *data.get(offset + 1)?;
+    let mv = ((hi as u16) << 8) | (lo as u16);
+    (MIN_VALID_VOLTAGE_MV..=MAX_VALID_VOLTAGE_MV)
+        .contains(&mv)
+        .then_some(mv)
+}
+
+/// Parse a CompX 16/17-byte battery response frame (with or without leading report ID `0x08`).
+pub(crate) fn parse_compx_packet(data: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
+    let (raw_level, state_raw, voltage_mv) = if data.len() >= COMPX_FRAME_LEN
+        && data[0] == COMPX_REPORT_ID
+        && data[1] == COMPX_BATTERY_CMD
+    {
+        if !data[2..5].iter().all(|&b| b == 0) {
+            return None;
+        }
+        if data[16] != compx_checksum(&data[..16]) {
+            return None;
+        }
+        (data[6], data[7], voltage_be(data, 8))
+    } else if data.len() == 16 && data[0] == COMPX_REPORT_ID && data[1] == COMPX_BATTERY_CMD {
+        if !data[2..5].iter().all(|&b| b == 0) {
+            return None;
+        }
+        (data[6], data[7], voltage_be(data, 8))
+    } else if data.len() == 16 && data[0] == COMPX_BATTERY_CMD {
+        if !data[1..4].iter().all(|&b| b == 0) {
+            return None;
+        }
+        let expected = COMPX_CHECKSUM_MAGIC
+            .wrapping_sub(COMPX_REPORT_ID)
+            .wrapping_sub(data[..15].iter().fold(0u8, |acc, &b| acc.wrapping_add(b)));
+        if data[15] != expected {
+            return None;
+        }
+        (data[5], data[6], voltage_be(data, 7))
+    } else {
+        return None;
+    };
+
+    if raw_level > 100 || state_raw > 3 {
+        return None;
+    }
+
+    if raw_level == 0 && state_raw == 0 && voltage_mv.is_none() {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+
+    let mut pct = compx_voltage_to_percent(voltage_mv).unwrap_or(raw_level);
+    // Above 80% while charging, elevated charge voltage overestimates SoC; clamp to firmware percent.
+    if state_raw == 1 && pct > 80 && raw_level >= 80 {
+        pct = pct.min(raw_level);
+    }
+    if raw_level < 100 {
+        pct = pct.min(99);
+    } else if state_raw == 2 {
+        pct = 100;
+    }
+
+    let status = match state_raw {
+        1 => {
+            if pct >= 100 {
+                ChargeStatus::Full
+            } else {
+                ChargeStatus::Charging
+            }
+        }
+        2 => ChargeStatus::Full,
+        _ => ChargeStatus::Discharging,
+    };
+
+    Some((Some(pct), status))
+}
+
+fn build_aurora_request(new_protocol: bool, len: usize) -> Vec<u8> {
+    let mut req = vec![0u8; len.max(AURORA_REPORT_LEN)];
+    req[0] = 0x00;
+    if new_protocol {
+        req[3] = 0x02; // mouse target
+        req[4] = 0x02; // payload len
+        req[6] = AURORA_BATTERY_CMD;
+    } else {
+        req[2] = 0x02; // mouse target
+        req[3] = AURORA_LEGACY_CMD;
+        req[4] = 0x01; // receiver target
+    }
+    req
+}
+
+/// Parse an Aurora 64/65-byte battery response (current `0x83` or legacy `0x8F`).
+pub(crate) fn parse_aurora_packet(data: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
+    let (pct, state_raw) = if data.len() >= 9
+        && data[1] == AURORA_REPLY_TAG
+        && data[4] == 0x02
+        && data[6] == AURORA_BATTERY_CMD
+    {
+        (data[8], data[7])
+    } else if data.len() >= 8
+        && data[0] == AURORA_REPLY_TAG
+        && data[3] == 0x02
+        && data[5] == AURORA_BATTERY_CMD
+    {
+        (data[7], data[6])
+    } else if data.len() >= 7
+        && data[1] == AURORA_REPLY_TAG
+        && data[2] == 0x02
+        && data[3] == AURORA_LEGACY_CMD
+    {
+        (data[6], data[5])
+    } else if data.len() >= 6
+        && data[0] == AURORA_REPLY_TAG
+        && data[1] == 0x02
+        && data[2] == AURORA_LEGACY_CMD
+    {
+        (data[5], data[4])
+    } else {
+        return None;
+    };
+
+    if pct > 100 || state_raw > 3 {
+        return None;
+    }
+    if pct == 0 && state_raw == 0 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+
+    let status = match state_raw {
+        1 => {
+            if pct >= 100 {
+                ChargeStatus::Full
+            } else {
+                ChargeStatus::Charging
+            }
+        }
+        2 => ChargeStatus::Full,
+        _ => ChargeStatus::Discharging,
+    };
+
+    Some((Some(pct), status))
+}
+
+fn is_non_mouse_product(prod_lower: &str) -> bool {
+    prod_lower.contains("keyboard")
+        || prod_lower.contains("headset")
+        || prod_lower.contains("audio")
+        || prod_lower.contains("microphone")
+        || prod_lower.contains("gamepad")
+        || prod_lower.contains("controller")
+}
+
+fn matches_brand_name(prod_lower: &str) -> bool {
+    prod_lower.contains("lamzu")
+        || prod_lower.contains("pulsar")
+        || prod_lower.contains("attack shark")
+        || prod_lower.contains("attackshark")
+        || prod_lower.contains("vxe")
+        || prod_lower.contains("vgn")
+        || prod_lower.contains("atk ")
+        || prod_lower.contains("darmoshark")
+        || prod_lower.contains("zaopin")
+        || prod_lower.contains("scyrox")
+        || prod_lower.contains("ninjutso")
+        || prod_lower.contains("incott")
+        || prod_lower.contains("hitscan")
+}
+
+fn infer_connection(product: &str, status: ChargeStatus) -> ConnectionType {
+    let lower = product.to_ascii_lowercase();
+    if lower.contains("dongle")
+        || lower.contains("receiver")
+        || lower.contains("2.4g")
+        || lower.contains("4k")
+        || lower.contains("8k")
+        || lower.contains("wireless")
+    {
+        return ConnectionType::Wireless24G;
+    }
+    if matches!(status, ChargeStatus::Charging | ChargeStatus::Full) || lower.contains("wired") {
+        ConnectionType::Usb
+    } else {
+        ConnectionType::Wireless24G
+    }
+}
+
+fn query_compx(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+
+    let out_len = (dev.output_len as usize).max(COMPX_FRAME_LEN);
+    let in_len = (dev.input_len as usize).max(COMPX_FRAME_LEN);
+
+    let mut req = vec![0u8; out_len];
+    req[..COMPX_FRAME_LEN].copy_from_slice(&COMPX_REQUEST);
+
+    if handle.write_overlapped(&req, 250) {
+        let mut resp = vec![0u8; in_len];
+        for _ in 0..5 {
+            let Some(n) = handle.read_overlapped(&mut resp, 120) else {
+                break;
+            };
+            if let Some(parsed) = parse_compx_packet(&resp[..n]) {
+                return Some(parsed);
+            }
+        }
+    }
+
+    // Some CompX revisions return the answer via HID Feature Report instead of Interrupt-IN
+    let feat_len = (dev.feature_len as usize).max(COMPX_FRAME_LEN);
+    if dev.feature_len >= COMPX_FRAME_LEN as u16 {
+        let mut feat = vec![0u8; feat_len];
+        feat[0] = COMPX_REPORT_ID;
+        if handle.get_feature(&mut feat)
+            && let Some(parsed) = parse_compx_packet(&feat)
+        {
+            return Some(parsed);
+        }
+    }
+
+    None
+}
+
+fn query_aurora(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+
+    let feat_len = dev.feature_len as usize;
+    let out_len = dev.output_len as usize;
+    let in_len = (dev.input_len as usize).max(AURORA_REPORT_LEN);
+
+    for new_proto in [true, false] {
+        let mut sent = false;
+        if feat_len >= AURORA_REPORT_LEN {
+            let req = build_aurora_request(new_proto, feat_len);
+            if handle.set_feature(&req) {
+                sent = true;
+            }
+        }
+        if !sent && out_len >= AURORA_REPORT_LEN {
+            let req = build_aurora_request(new_proto, out_len);
+            if handle.write_overlapped(&req, 250) {
+                sent = true;
+            }
+        }
+        if !sent {
+            continue;
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        if feat_len >= AURORA_REPORT_LEN {
+            let mut feat = vec![0u8; feat_len];
+            feat[0] = 0x00;
+            if handle.get_feature(&mut feat)
+                && let Some(parsed) = parse_aurora_packet(&feat)
+            {
+                return Some(parsed);
+            }
+        }
+
+        if dev.input_len >= 64 {
+            let mut resp = vec![0u8; in_len];
+            for _ in 0..4 {
+                let Some(n) = handle.read_overlapped(&mut resp, 120) else {
+                    break;
+                };
+                if let Some(parsed) = parse_aurora_packet(&resp[..n]) {
+                    return Some(parsed);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+    let mut out = Vec::new();
+    let mut resolved = HashSet::new();
+
+    for dev in hid_devices {
+        let prod_lower = dev.product.to_ascii_lowercase();
+        if is_non_mouse_product(&prod_lower) {
+            continue;
+        }
+        let key = (dev.vid, dev.pid);
+        if resolved.contains(&key) {
+            continue;
+        }
+
+        let is_compx_vid = COMPX_VENDOR_IDS.contains(&dev.vid) || matches_brand_name(&prod_lower);
+        let is_aurora_vid = AURORA_VENDOR_IDS.contains(&dev.vid) || prod_lower.contains("lamzu");
+        let path_lower = dev.path_str.to_ascii_lowercase();
+
+        let reading = if is_compx_vid
+            && dev.usage_page == USAGE_PAGE_COMPX
+            && (dev.output_len >= COMPX_FRAME_LEN as u16
+                || dev.feature_len >= COMPX_FRAME_LEN as u16)
+        {
+            query_compx(dev)
+        } else if is_aurora_vid
+            && dev.usage_page == USAGE_PAGE_AURORA
+            && path_lower.contains("mi_02")
+            && (dev.feature_len >= AURORA_REPORT_LEN as u16
+                || dev.output_len >= AURORA_REPORT_LEN as u16)
+        {
+            query_aurora(dev)
+        } else {
+            continue;
+        };
+
+        let Some((percent, status)) = reading else {
+            continue;
+        };
+
+        resolved.insert(key);
+        let name = if !dev.product.is_empty() {
+            dev.product.clone()
+        } else {
+            format!("Wireless Gaming Mouse ({:04X}:{:04X})", dev.vid, dev.pid)
+        };
+        let connection = infer_connection(&name, status);
+
+        out.push(DeviceBattery {
+            id: format!("compx:{:04x}:{:04x}", dev.vid, dev.pid),
+            name,
+            kind: DeviceKind::Mouse,
+            connection,
+            percent,
+            status,
+            container_id: dev.container_id.clone(),
+            last_seen: Instant::now(),
+        });
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_compx_reply(raw_pct: u8, state: u8, voltage_mv: u16) -> [u8; COMPX_FRAME_LEN] {
+        let mut pkt = [0u8; COMPX_FRAME_LEN];
+        pkt[0] = COMPX_REPORT_ID;
+        pkt[1] = COMPX_BATTERY_CMD;
+        pkt[6] = raw_pct;
+        pkt[7] = state;
+        pkt[8] = (voltage_mv >> 8) as u8;
+        pkt[9] = (voltage_mv & 0xFF) as u8;
+        pkt[16] = compx_checksum(&pkt[..16]);
+        pkt
+    }
+
+    #[test]
+    fn compx_request_checksum_matches_0x49() {
+        assert_eq!(compx_checksum(&COMPX_REQUEST[..16]), 0x49);
+    }
+
+    #[test]
+    fn parse_compx_voltage_curve_and_charging_clamp() {
+        // 3920 mV is index 11 on the 5%-step curve -> 55%
+        let pkt = make_compx_reply(55, 0, 3920);
+        assert_eq!(
+            parse_compx_packet(&pkt),
+            Some((Some(55), ChargeStatus::Discharging))
+        );
+
+        // Charging above 80% clamps voltage-derived 100% down to firmware 85%
+        let chg = make_compx_reply(85, 1, 4120);
+        assert_eq!(
+            parse_compx_packet(&chg),
+            Some((Some(85), ChargeStatus::Charging))
+        );
+
+        // Full charge at 100%
+        let full = make_compx_reply(100, 2, 4150);
+        assert_eq!(
+            parse_compx_packet(&full),
+            Some((Some(100), ChargeStatus::Full))
+        );
+    }
+
+    #[test]
+    fn parse_compx_rejects_bad_checksum() {
+        let mut bad = make_compx_reply(70, 0, 3950);
+        bad[16] ^= 0xFF;
+        assert_eq!(parse_compx_packet(&bad), None);
+    }
+
+    #[test]
+    fn parse_aurora_new_and_legacy_packets() {
+        let mut new_pkt = [0u8; 65];
+        new_pkt[1] = AURORA_REPLY_TAG;
+        new_pkt[4] = 0x02;
+        new_pkt[6] = AURORA_BATTERY_CMD;
+        new_pkt[7] = 0; // discharging
+        new_pkt[8] = 64;
+        assert_eq!(
+            parse_aurora_packet(&new_pkt),
+            Some((Some(64), ChargeStatus::Discharging))
+        );
+
+        let mut legacy_pkt = [0u8; 65];
+        legacy_pkt[1] = AURORA_REPLY_TAG;
+        legacy_pkt[2] = 0x02;
+        legacy_pkt[3] = AURORA_LEGACY_CMD;
+        legacy_pkt[5] = 1; // charging
+        legacy_pkt[6] = 82;
+        assert_eq!(
+            parse_aurora_packet(&legacy_pkt),
+            Some((Some(82), ChargeStatus::Charging))
+        );
+    }
+}
