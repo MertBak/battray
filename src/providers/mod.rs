@@ -1,3 +1,4 @@
+pub mod asus;
 pub mod bluetooth;
 pub mod corsair;
 pub mod hyperx;
@@ -90,6 +91,7 @@ impl DevicePoller {
         let mut devices = Vec::new();
         // Specific HID hardware providers first (richer telemetry: charging state, DualSense BT report, etc.)
         devices.extend(razer::poll_razer(&hid_devices));
+        devices.extend(asus::poll_asus(&hid_devices));
         devices.extend(steelseries::poll_steelseries(&hid_devices));
         devices.extend(corsair::poll_corsair(&hid_devices));
         devices.extend(hyperx::poll_hyperx(&hid_devices));

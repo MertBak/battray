@@ -21,11 +21,11 @@
 
 ## Why BatTray?
 
-Vendor suites like Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
+Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-| Metric | BatTray v1.0.0 (Release) |
+| Metric | BatTray v1.1.0 (Release) |
 | :--- | :--- |
-| **Executable Size** | **~342 KB** (single standalone `.exe` with embedded multi-res icon) |
+| **Executable Size** | **~348 KB** (single standalone `.exe` with embedded multi-res icon) |
 | **Private RAM** | **~1.8 – 2.2 MB** (~7 GDI / ~8 USER handles) |
 | **Idle CPU** | **0.0%** (event-driven `Condvar` + Win32 message loop) |
 | **GPU / VRAM** | **0%** (pure CPU per-pixel layered GDI, zero D3D/WebView) |
@@ -48,6 +48,7 @@ Vendor suites like Synapse, G HUB, GG, and iCUE frequently consume hundreds of m
 | Vendor / Protocol | Supported Devices | Interface |
 | :--- | :--- | :--- |
 | **Razer Mice** | Viper V3 Pro (`00C1`/`00C0`), Viper V2 Pro, DeathAdder V3 Pro / HyperSpeed, Basilisk V3 Pro, Cobra Pro, Naga V2 Pro, Viper Ultimate, Orochi V2, and 25+ models | Direct 90-byte USB HID Feature Report (`0x07/0x80`, `0x84`) — no Synapse required |
+| **ASUS ROG / TUF Mice** | Gladius III Wireless / AimPoint, Keris Wireless / AimPoint / II Ace / Origin, Harpe Ace Aim Lab / Mini / II Ace, Chakram / X, Spatha X, Pugio II, Strix Impact II / III Wireless, Strix Carry, TUF M4 / Mini Wireless, ROG Omni Receiver (`1ACE`) | Direct HID (`0x12 0x07`) — no Armoury Crate required |
 | **SteelSeries Headsets** | Arctis Nova 7 Gen 2 (`227E`), Arctis Nova 7 / 7X / 7P (Gen 1 & Gen 2), Arctis Nova 5 series, Legacy Arctis 7 / 9 / 1 Wireless | Direct HID `MI_03` (`0xB0`) status query |
 | **Corsair Headsets** | Void / Void Pro / Void Elite / HS70 / HS70 Pro Wireless (18 PIDs) | Direct HID `0xFFC5` (`0xC9 0x64`) status report |
 | **HyperX Headsets** | Cloud II Wireless (HP & Kingston revisions), Cloud Alpha Wireless | Direct HID (`0x06/0xFF/0xBB` & `0x21/0xBB`) |
@@ -115,7 +116,7 @@ If you use **Nefarius HidHide** to hide PlayStation controllers from games, HidH
 
 ## Contributing
 
-Contributions — especially new wireless HID battery protocols (ASUS ROG, Pulsar, Lamzu, Wooting, Glorious, etc.) — are very welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+Contributions — especially new wireless HID battery protocols (Pulsar, Lamzu, Wooting, Glorious, etc.) — are very welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
 ## License
 

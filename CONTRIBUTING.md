@@ -19,6 +19,7 @@ src/
 └── providers/
     ├── mod.rs         # Provider orchestration, physical device deduplication, sleep caching
     ├── razer.rs       # Razer 90-byte HID feature report protocol (25+ wireless mice)
+    ├── asus.rs        # ASUS ROG / TUF wireless mice & ROG Omni Receiver (0x12 0x07 HID)
     ├── steelseries.rs # SteelSeries Nova (Gen 1 & Gen 2) & Legacy Arctis HID status reports
     ├── corsair.rs     # Corsair Void / Void Pro / Void Elite / HS70 wireless headsets
     ├── hyperx.rs      # HyperX Cloud II Wireless & Cloud Alpha Wireless headsets
