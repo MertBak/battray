@@ -18,6 +18,7 @@ pub struct AppConfig {
     pub low_battery_threshold: u8,
     pub auto_check_updates: bool,
     pub last_update_check_unix: u64,
+    pub autostart_initialized: bool,
     pub language: LangPref,
     pub pinned_device_id: Option<String>,
     pub hidden_devices: HashSet<String>,
@@ -33,6 +34,7 @@ impl Default for AppConfig {
             low_battery_threshold: 20,
             auto_check_updates: true,
             last_update_check_unix: 0,
+            autostart_initialized: false,
             language: LangPref::Auto,
             pinned_device_id: None,
             hidden_devices: HashSet::new(),
@@ -57,13 +59,17 @@ pub fn reset_config_file() -> Option<PathBuf> {
 
 impl AppConfig {
     pub fn load() -> Self {
-        let mut cfg = Self::default();
         let Some(path) = config_path() else {
-            return cfg;
+            return Self::default();
         };
         let Ok(text) = fs::read_to_string(path) else {
-            return cfg;
+            return Self::default();
         };
+        Self::parse_ini(&text)
+    }
+
+    pub fn parse_ini(text: &str) -> Self {
+        let mut cfg = Self::default();
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -106,6 +112,9 @@ impl AppConfig {
                         cfg.last_update_check_unix = ts;
                     }
                 }
+                "autostart_initialized" => {
+                    cfg.autostart_initialized = v == "1" || v.eq_ignore_ascii_case("true")
+                }
                 "language" => {
                     cfg.language = LangPref::from_str(v);
                 }
@@ -126,14 +135,8 @@ impl AppConfig {
         cfg
     }
 
-    pub fn save(&self) {
-        let Some(path) = config_path() else {
-            return;
-        };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let mut out = String::with_capacity(256);
+    pub fn to_ini(&self) -> String {
+        let mut out = String::with_capacity(288);
         out.push_str("# BatTray configuration\n");
         out.push_str(&format!("poll_interval_secs={}\n", self.poll_interval_secs));
         out.push_str(&format!(
@@ -162,6 +165,9 @@ impl AppConfig {
                 self.last_update_check_unix
             ));
         }
+        if self.autostart_initialized {
+            out.push_str("autostart_initialized=1\n");
+        }
         out.push_str(&format!("language={}\n", self.language.as_str()));
         if let Some(ref pinned) = self.pinned_device_id {
             out.push_str(&format!("pinned_device_id={}\n", pinned));
@@ -171,7 +177,17 @@ impl AppConfig {
             hidden.sort_unstable();
             out.push_str(&format!("hidden_devices={}\n", hidden.join(",")));
         }
-        let _ = fs::write(path, out);
+        out
+    }
+
+    pub fn save(&self) {
+        let Some(path) = config_path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(path, self.to_ini());
     }
 }
 
@@ -247,6 +263,32 @@ pub fn set_autostart_enabled(enable: bool) -> bool {
         };
         RegCloseKey(hkey);
         ok
+    }
+}
+
+fn is_dev_build_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase().replace('/', "\\");
+    lower.contains("\\target\\debug\\") || lower.contains("\\target\\release\\")
+}
+
+/// Enable Windows startup automatically on first launch, and keep the registered
+/// executable path up to date if the user moves `battray.exe` while autostart is enabled.
+/// Once initialized, manually disabling autostart from the menu is always respected.
+pub fn ensure_default_autostart(cfg: &mut AppConfig) {
+    if let Ok(exe) = std::env::current_exe()
+        && is_dev_build_path(&exe.to_string_lossy())
+    {
+        return;
+    }
+
+    if !cfg.autostart_initialized {
+        if set_autostart_enabled(true) {
+            cfg.autostart_initialized = true;
+            cfg.save();
+        }
+    } else if is_autostart_enabled() {
+        // Keep HKCU\...\Run pointing to the current binary if the user moved battray.exe
+        let _ = set_autostart_enabled(true);
     }
 }
 
@@ -395,5 +437,37 @@ pub fn promote_unconfigured_tray_icons() {
         }
 
         RegCloseKey(root_key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autostart_initialized_defaults_false_and_roundtrips() {
+        let fresh = AppConfig::parse_ini("poll_interval_secs=180\n");
+        assert!(!fresh.autostart_initialized);
+        assert!(fresh.auto_check_updates);
+
+        let mut initialized = fresh;
+        initialized.autostart_initialized = true;
+        let ini = initialized.to_ini();
+        assert!(ini.contains("autostart_initialized=1"));
+
+        let parsed = AppConfig::parse_ini(&ini);
+        assert!(parsed.autostart_initialized);
+    }
+
+    #[test]
+    fn dev_build_path_detection() {
+        assert!(is_dev_build_path(
+            r"C:\Users\dev\battray\target\release\battray.exe"
+        ));
+        assert!(is_dev_build_path(
+            r"C:\Users\dev\battray\target\debug\battray.exe"
+        ));
+        assert!(!is_dev_build_path(r"C:\Users\user\Desktop\BatTray.exe"));
+        assert!(!is_dev_build_path(r"C:\Users\user\Downloads\battray.exe"));
     }
 }

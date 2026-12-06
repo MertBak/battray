@@ -23,7 +23,7 @@
 
 Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-| Metric | BatTray v1.2.0 (Release) |
+| Metric | BatTray v1.2.1 (Release) |
 | :--- | :--- |
 | **Executable Size** | **~362 KB** (single standalone `.exe` with embedded multi-res icon) |
 | **Private RAM** | **~1.8 – 2.2 MB** (~7 GDI / ~8 USER handles) |
@@ -39,7 +39,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 - **Windows 11 Rounded Flyout Card**: Left-click the taskbar widget to view full device names, connection types (`2.4 GHz`, `Bluetooth`, `USB`), progress bars, and quick toggles — automatically adapting to Windows Light/Dark mode and high-DPI scaling.
 - **Smart Hybrid Polling**: Defaults to a battery-friendly **180-second** quiet interval (`30s / 60s / 180s / 300s`) paired with **instant event-driven refreshes** on USB/Bluetooth connect/disconnect (`WM_DEVICECHANGE`), sleep wake (`WM_POWERBROADCAST`), popup open, and middle-click.
 - **Seamless Wired/Wireless Deduplication & Sleep Caching**: Plugging a wireless mouse into USB to charge automatically merges the sleeping `2.4 GHz` dongle and active `USB · Charging` interface into a single entry, and preserves the last known percentage while a mouse sleeps instead of flashing `0%`.
-- **Per-Device Visibility & Language Switcher**: Right-click to show/hide individual devices, switch language (`Auto / English / Türkçe`) live, toggle low-battery alerts (≤ 20%), or enable **Start with Windows** (`HKCU\...\Run`, no admin rights required).
+- **Per-Device Visibility & Language Switcher**: Right-click to show/hide individual devices, switch language (`Auto / English / Türkçe`) live, toggle low-battery alerts (≤ 20%), or toggle **Start with Windows** (`HKCU\...\Run`, enabled automatically on first launch with no admin rights required).
 - **Lightweight Update Notifications**: Built on Windows' native `winhttp.dll` (zero extra crates) — silently checks GitHub Releases at most once every 24 hours on startup (or on demand via **Check for Updates**) and lets you open new releases in one click.
 
 ---
@@ -72,8 +72,8 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 
 ### Download & Run
 1. Download `battray.exe` from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or build from source below).
-2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar.
-3. Right-click the widget to enable **Start with Windows**, pick your refresh interval (`180s` default), show/hide devices, or switch language (`Auto / English / Türkçe`).
+2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.
+3. Right-click the widget to adjust refresh interval (`180s` default), show/hide devices, switch language (`Auto / English / Türkçe`), toggle **Start with Windows**, or check for updates.
 
 ### Controls
 - **Left-click**: Open / close detailed battery flyout card (click any card to pin it to the tray icon)

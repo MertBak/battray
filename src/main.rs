@@ -39,7 +39,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
 };
 
-use config::{AppConfig, is_autostart_enabled, reset_config_file, set_autostart_enabled};
+use config::{
+    AppConfig, ensure_default_autostart, is_autostart_enabled, reset_config_file,
+    set_autostart_enabled,
+};
 use i18n::{LangPref, set_lang_pref, tr};
 use model::DeviceBattery;
 use popup::{PopupWindow, WM_APP_POPUP_PIN_DEVICE, WM_APP_POPUP_REFRESH, WM_APP_POPUP_TOGGLE_BAR};
@@ -373,7 +376,8 @@ fn main() {
         return;
     }
 
-    let config = AppConfig::load();
+    let mut config = AppConfig::load();
+    ensure_default_autostart(&mut config);
     set_lang_pref(config.language);
 
     let shared = Arc::new((
@@ -721,6 +725,10 @@ unsafe extern "system" fn host_wnd_proc(
                 CMD_TOGGLE_AUTOSTART => {
                     let next = !is_autostart_enabled();
                     set_autostart_enabled(next);
+                    if !app.config.autostart_initialized {
+                        app.config.autostart_initialized = true;
+                        app.config.save();
+                    }
                 }
                 CMD_TOGGLE_DEVICE_BASE..=CMD_TOGGLE_DEVICE_MAX => {
                     let idx = (cmd - CMD_TOGGLE_DEVICE_BASE) as usize;
