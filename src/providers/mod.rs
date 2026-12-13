@@ -10,9 +10,10 @@ pub mod sony;
 pub mod steelseries;
 
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::hid_util::enumerate_hid_devices;
+use crate::history::BatteryHistory;
 use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 
 /// Normalize a device name so wired USB and 2.4 GHz wireless dongle interfaces of the
@@ -78,34 +79,25 @@ fn deduplicate_physical_devices(devices: Vec<DeviceBattery>) -> Vec<DeviceBatter
     best_by_key.into_values().collect()
 }
 
-/// Estimate remaining battery minutes from `(elapsed_secs, percent)` discharge samples.
-pub(crate) fn estimate_remaining_minutes(samples: &[(u64, u8)]) -> Option<u32> {
-    let &(t0, p0) = samples.first()?;
-    let &(t1, p1) = samples.last()?;
-    if samples.len() < 2 {
-        return None;
-    }
-    let elapsed_secs = t1.saturating_sub(t0);
-    let drop = p0.saturating_sub(p1);
-    if elapsed_secs < 300 || drop < 2 {
-        return None;
-    }
-    let mins = ((p1 as f64) * (elapsed_secs as f64 / 60.0) / (drop as f64)).round() as u32;
-    (5..=18_000).contains(&mins).then_some(mins)
-}
-
 /// Stateful poller that merges all providers, deduplicates by ContainerId and physical device identity,
-/// preserves last known battery percentage for temporarily sleeping wireless devices, and tracks ETA.
+/// preserves last known battery percentage for temporarily sleeping wireless devices, and tracks persistent ETA.
 pub struct DevicePoller {
     last_known: HashMap<(DeviceKind, String), DeviceBattery>,
-    discharge_history: HashMap<(DeviceKind, String), Vec<(Instant, u8)>>,
+    history: BatteryHistory,
 }
 
 impl DevicePoller {
     pub fn new() -> Self {
         Self {
             last_known: HashMap::new(),
-            discharge_history: HashMap::new(),
+            history: BatteryHistory::load(),
+        }
+    }
+
+    pub fn new_ephemeral() -> Self {
+        Self {
+            last_known: HashMap::new(),
+            history: BatteryHistory::ephemeral(),
         }
     }
 
@@ -162,8 +154,11 @@ impl DevicePoller {
         // Deduplicate wired USB + 2.4 GHz wireless dongle pairs belonging to the same physical device
         devices = deduplicate_physical_devices(devices);
 
-        // Apply sleeping cache retention & ETA tracking keyed by physical device
-        let now = Instant::now();
+        // Apply sleeping cache retention & persistent ETA/sparkline tracking keyed by physical device
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         for dev in &mut devices {
             let key = (dev.kind, normalize_device_name(&dev.name));
             if dev.percent.is_some() {
@@ -175,38 +170,15 @@ impl DevicePoller {
                 dev.percent = prev.percent;
             }
 
-            if dev.status == ChargeStatus::Discharging
-                && let Some(pct) = dev.percent
-            {
-                let hist = self.discharge_history.entry(key).or_default();
-                if hist.last().is_some_and(|&(_, prev_pct)| pct > prev_pct) {
-                    hist.clear();
-                }
-                let should_push = hist.last().is_none_or(|&(last_t, last_pct)| {
-                    pct != last_pct || now.duration_since(last_t) >= Duration::from_secs(60)
-                });
-                if should_push {
-                    hist.push((now, pct));
-                }
-                hist.retain(|&(t, _)| now.duration_since(t) <= Duration::from_secs(4 * 3600));
-                if hist.len() > 32 {
-                    let excess = hist.len() - 32;
-                    hist.drain(0..excess);
-                }
-                if let Some(&(t0, _)) = hist.first() {
-                    let pairs: Vec<(u64, u8)> = hist
-                        .iter()
-                        .map(|&(t, p)| (t.duration_since(t0).as_secs(), p))
-                        .collect();
-                    dev.eta_minutes = estimate_remaining_minutes(&pairs);
-                }
-            } else {
-                if matches!(dev.status, ChargeStatus::Charging | ChargeStatus::Full) {
-                    self.discharge_history.remove(&key);
-                }
-                dev.eta_minutes = None;
-            }
+            let history_key = format!("{:?}:{}", key.0, key.1);
+            let (eta, since_charge, sparkline) =
+                self.history
+                    .record_and_compute(&history_key, now_unix, dev.percent, dev.status);
+            dev.eta_minutes = eta;
+            dev.since_charge_mins = since_charge;
+            dev.history_points = sparkline;
         }
+        self.history.save_if_needed(now_unix, false);
 
         // Sort deterministically: Mouse -> Headset -> Gamepad -> Keyboard -> Speaker -> Phone -> Bluetooth, then by name
         devices.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.name.cmp(&b.name)));
@@ -230,6 +202,8 @@ mod tests {
             status: ChargeStatus::Sleeping,
             container_id: None,
             eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
             last_seen: Instant::now(),
         };
         let usb = DeviceBattery {
@@ -241,6 +215,8 @@ mod tests {
             status: ChargeStatus::Charging,
             container_id: None,
             eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
             last_seen: Instant::now(),
         };
         let merged = deduplicate_physical_devices(vec![dongle, usb]);
@@ -255,19 +231,6 @@ mod tests {
         assert_eq!(
             normalize_device_name("Razer Viper V2 Pro Wireless Dongle"),
             normalize_device_name("Razer Viper V2 Pro")
-        );
-    }
-
-    #[test]
-    fn estimates_remaining_discharge_minutes() {
-        // Too short (< 300s) -> None
-        assert_eq!(estimate_remaining_minutes(&[(0, 80), (120, 78)]), None);
-        // Drop < 2% -> None
-        assert_eq!(estimate_remaining_minutes(&[(0, 80), (600, 79)]), None);
-        // 4% drop in 60 min with 76% remaining -> ~1140 min (19h)
-        assert_eq!(
-            estimate_remaining_minutes(&[(0, 80), (3600, 76)]),
-            Some(1140)
         );
     }
 }

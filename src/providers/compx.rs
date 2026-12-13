@@ -423,17 +423,113 @@ fn query_glorious(dev: &HidDeviceEntry, is_wired: bool) -> Option<(Option<u8>, C
     parse_glorious_feature_reply(&resp, is_wired)
 }
 
+const AULA_CDEV_VID: u16 = 0x3554;
+const AULA_F75_24G_PID: u16 = 0xFA09;
+const AULA_F75_BT_PID: u16 = 0xFA08;
+
+fn parse_aula_f75_packet(resp: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
+    if resp.len() < 20 || resp[0] != 0x13 || (resp[1] & 0x7F) != 0x4A {
+        return None;
+    }
+    let expected_sum = resp[..19].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    if resp[19] != expected_sum {
+        return None;
+    }
+    let pct = resp[5];
+    if pct == 0 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    let pct = pct.min(100);
+    let charging = resp[6] == 0x10;
+    let status = if charging {
+        if pct >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(pct), status))
+}
+
+fn query_aula_f75_keyboard(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+
+    let mut req = [0u8; 20];
+    req[0] = 0x13;
+    req[1] = 0x4A;
+    req[19] = req[..19].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+
+    if !handle.write_overlapped(&req, 250) {
+        return None;
+    }
+
+    let mut resp = vec![0u8; (dev.input_len as usize).max(20)];
+    for _ in 0..4 {
+        let Some(n) = handle.read_overlapped(&mut resp, 200) else {
+            break;
+        };
+        if let Some(parsed) = parse_aula_f75_packet(&resp[..n]) {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
 pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut resolved = HashSet::new();
 
     for dev in hid_devices {
         let prod_lower = dev.product.to_ascii_lowercase();
-        if is_non_mouse_product(&prod_lower) {
-            continue;
-        }
         let key = (dev.vid, dev.pid);
         if resolved.contains(&key) {
+            continue;
+        }
+
+        // Aula F75 & CompX CDev3632 2.4 GHz keyboards (3554:FA09 / 3554:FA08, UsagePage 0xFF02, 20-byte report 0x13)
+        if dev.vid == AULA_CDEV_VID
+            && dev.usage_page == USAGE_PAGE_COMPX
+            && dev.output_len == 20
+            && dev.input_len == 20
+            && (dev.pid == AULA_F75_24G_PID
+                || dev.pid == AULA_F75_BT_PID
+                || prod_lower.contains("aula")
+                || prod_lower.contains("f75"))
+            && let Some((percent, status)) = query_aula_f75_keyboard(dev)
+        {
+            resolved.insert(key);
+            let name = if !dev.product.is_empty() {
+                dev.product.clone()
+            } else {
+                "AULA F75 Wireless".to_string()
+            };
+            let connection = if dev.pid == AULA_F75_BT_PID {
+                ConnectionType::Bluetooth
+            } else if matches!(status, ChargeStatus::Charging | ChargeStatus::Full) {
+                ConnectionType::Usb
+            } else {
+                ConnectionType::Wireless24G
+            };
+            out.push(DeviceBattery {
+                id: format!("aula:{:04x}:{:04x}", dev.vid, dev.pid),
+                name,
+                kind: DeviceKind::Keyboard,
+                connection,
+                percent,
+                status,
+                container_id: dev.container_id.clone(),
+                eta_minutes: None,
+                since_charge_mins: None,
+                history_points: Vec::new(),
+                last_seen: Instant::now(),
+            });
+            continue;
+        }
+
+        if is_non_mouse_product(&prod_lower) {
             continue;
         }
 
@@ -467,6 +563,8 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     status,
                     container_id: dev.container_id.clone(),
                     eta_minutes: None,
+                    since_charge_mins: None,
+                    history_points: Vec::new(),
                     last_seen: Instant::now(),
                 });
             }
@@ -514,6 +612,8 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             status,
             container_id: dev.container_id.clone(),
             eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
             last_seen: Instant::now(),
         });
     }
@@ -617,6 +717,27 @@ mod tests {
         assert_eq!(
             parse_glorious_feature_reply(&pkt, false),
             Some((None, ChargeStatus::Sleeping))
+        );
+    }
+
+    #[test]
+    fn parse_aula_f75_24g_keyboard_reply() {
+        let mut pkt = [0u8; 20];
+        pkt[0] = 0x13;
+        pkt[1] = 0xCA; // 0x4A | 0x80 response bit
+        pkt[5] = 77;
+        pkt[6] = 0x01; // discharging
+        pkt[19] = pkt[..19].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+        assert_eq!(
+            parse_aula_f75_packet(&pkt),
+            Some((Some(77), ChargeStatus::Discharging))
+        );
+
+        pkt[6] = 0x10; // charging
+        pkt[19] = pkt[..19].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+        assert_eq!(
+            parse_aula_f75_packet(&pkt),
+            Some((Some(77), ChargeStatus::Charging))
         );
     }
 }

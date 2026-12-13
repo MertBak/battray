@@ -51,6 +51,10 @@ pub struct DeviceBattery {
     pub container_id: Option<String>,
     /// Estimated remaining battery time in minutes while discharging (None when unknown/charging)
     pub eta_minutes: Option<u32>,
+    /// Minutes elapsed since last unplugged from charging/full (None when unknown)
+    pub since_charge_mins: Option<u32>,
+    /// Recent battery percentage samples (up to 12) for mini sparkline visualization
+    pub history_points: Vec<u8>,
     pub last_seen: Instant,
 }
 

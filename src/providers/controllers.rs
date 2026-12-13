@@ -55,6 +55,8 @@ fn poll_xinput_controllers() -> Vec<DeviceBattery> {
             status: ChargeStatus::Discharging,
             container_id: None,
             eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
             last_seen: Instant::now(),
         });
     }
@@ -145,6 +147,8 @@ fn poll_switch_pro(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             status,
             container_id: dev.container_id.clone(),
             eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
             last_seen: Instant::now(),
         });
     }

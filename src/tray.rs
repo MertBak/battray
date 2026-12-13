@@ -15,12 +15,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_NULL,
 };
 
-use crate::config::{
-    AppConfig, is_autostart_enabled, is_system_light_theme, promote_unconfigured_tray_icons,
-};
-use crate::i18n::{LangPref, format_eta, format_percent, tr};
+use crate::config::{AppConfig, is_system_light_theme, promote_unconfigured_tray_icons};
+use crate::i18n::{format_eta, format_percent, tr};
 use crate::icon::create_battery_icon;
 use crate::model::{ChargeStatus, DeviceBattery};
+use crate::taskbar_bar::is_fullscreen_game_active;
 use crate::updater::UpdateInfo;
 
 pub const WM_APP_TRAY_CALLBACK: u32 = 0x8000 + 1;
@@ -30,11 +29,16 @@ pub const CMD_TOGGLE_BAR: u32 = 1002;
 pub const CMD_TOGGLE_MULTI: u32 = 1003;
 pub const CMD_TOGGLE_NOTIFY: u32 = 1004;
 pub const CMD_TOGGLE_COMPACT: u32 = 1005;
+pub const CMD_OPEN_SETTINGS: u32 = 1006;
+pub const CMD_TOGGLE_FULL_NOTIFY: u32 = 1007;
+pub const CMD_TOGGLE_QUIET_GAMES: u32 = 1008;
 pub const CMD_OPEN_UPDATE: u32 = 1010;
 pub const CMD_LOW_THRESH_10: u32 = 1011;
 pub const CMD_LOW_THRESH_15: u32 = 1012;
 pub const CMD_LOW_THRESH_20: u32 = 1013;
 pub const CMD_LOW_THRESH_30: u32 = 1014;
+pub const CMD_POS_RIGHT: u32 = 1015;
+pub const CMD_POS_LEFT: u32 = 1016;
 pub const CMD_CHECK_UPDATES: u32 = 1022;
 pub const CMD_INTERVAL_30: u32 = 1030;
 pub const CMD_INTERVAL_60: u32 = 1060;
@@ -47,6 +51,8 @@ pub const CMD_LANG_DE: u32 = 1053;
 pub const CMD_LANG_ES: u32 = 1054;
 pub const CMD_LANG_RU: u32 = 1055;
 pub const CMD_LANG_JA: u32 = 1056;
+pub const CMD_MONITOR_BASE: u32 = 1070;
+pub const CMD_MONITOR_MAX: u32 = 1077;
 pub const CMD_TOGGLE_AUTOSTART: u32 = 1020;
 pub const CMD_UNPIN: u32 = 1025;
 pub const CMD_TOGGLE_DEVICE_BASE: u32 = 2000;
@@ -92,6 +98,8 @@ pub struct TrayManager {
     hwnd: HWND,
     icons: HashMap<u32, ActiveIcon>,
     notified_low: HashSet<String>,
+    seen_charging: HashSet<String>,
+    notified_full: HashSet<String>,
 }
 
 impl TrayManager {
@@ -100,6 +108,8 @@ impl TrayManager {
             hwnd,
             icons: HashMap::new(),
             notified_low: HashSet::new(),
+            seen_charging: HashSet::new(),
+            notified_full: HashSet::new(),
         }
     }
 
@@ -156,7 +166,7 @@ impl TrayManager {
             promote_unconfigured_tray_icons();
         }
 
-        self.check_low_battery_notifications(devices, cfg)
+        self.check_battery_notifications(devices, cfg)
     }
 
     fn upsert_icon(&mut self, uid: u32, new_hicon: HICON, tip: &str) {
@@ -198,42 +208,59 @@ impl TrayManager {
         }
     }
 
-    fn check_low_battery_notifications(
-        &mut self,
-        devices: &[DeviceBattery],
-        cfg: &AppConfig,
-    ) -> bool {
-        if !cfg.low_battery_notify {
-            return false;
-        }
-        let target_uid = self.icons.keys().min().copied();
-        let Some(uid) = target_uid else {
+    fn check_battery_notifications(&mut self, devices: &[DeviceBattery], cfg: &AppConfig) -> bool {
+        let Some(uid) = self.icons.keys().min().copied() else {
             return false;
         };
+        let quiet = cfg.quiet_in_games && is_fullscreen_game_active();
         let s = tr();
         let mut fired = false;
 
         for dev in devices {
             let Some(pct) = dev.percent else { continue };
-            let is_low =
-                pct <= cfg.low_battery_threshold && dev.status == ChargeStatus::Discharging;
-            if is_low {
-                if self.notified_low.insert(dev.id.clone()) {
-                    let title = format!("{}: {}", s.low_batt_title, dev.name);
-                    let body = format!(
-                        "{} — {} ({})",
-                        dev.name,
-                        format_percent(pct),
-                        s.low_batt_body_suffix
-                    );
-                    self.show_balloon(uid, &title, &body, NIIF_WARNING);
-                    fired = true;
+
+            // 1. Low-battery alert
+            if cfg.low_battery_notify {
+                let is_low =
+                    pct <= cfg.low_battery_threshold && dev.status == ChargeStatus::Discharging;
+                if is_low {
+                    if !quiet && self.notified_low.insert(dev.id.clone()) {
+                        let title = format!("{}: {}", s.low_batt_title, dev.name);
+                        let body = format!(
+                            "{} — {} ({})",
+                            dev.name,
+                            format_percent(pct),
+                            s.low_batt_body_suffix
+                        );
+                        self.show_balloon(uid, &title, &body, NIIF_WARNING);
+                        fired = true;
+                    }
+                } else if pct > cfg.low_battery_threshold.saturating_add(5)
+                    || dev.is_charging()
+                    || dev.status == ChargeStatus::Full
+                {
+                    self.notified_low.remove(&dev.id);
                 }
-            } else if pct > cfg.low_battery_threshold.saturating_add(5)
-                || dev.is_charging()
-                || dev.status == ChargeStatus::Full
-            {
-                self.notified_low.remove(&dev.id);
+            }
+
+            // 2. Full-charge alert (only after device was observed actively charging below 100%)
+            if cfg.full_battery_notify {
+                if dev.is_charging() && pct < 100 {
+                    self.seen_charging.insert(dev.id.clone());
+                    self.notified_full.remove(&dev.id);
+                } else if (dev.status == ChargeStatus::Full || (dev.is_charging() && pct >= 100))
+                    && self.seen_charging.contains(&dev.id)
+                {
+                    if !quiet && self.notified_full.insert(dev.id.clone()) {
+                        let title = format!("{}: {}", s.full_batt_title, dev.name);
+                        self.show_balloon(uid, &title, s.full_batt_body, NIIF_INFO);
+                        self.seen_charging.remove(&dev.id);
+                        fired = true;
+                    }
+                } else if dev.status == ChargeStatus::Discharging && pct <= 95 {
+                    self.seen_charging.remove(&dev.id);
+                    self.notified_full.remove(&dev.id);
+                }
             }
         }
         fired
@@ -259,6 +286,7 @@ impl TrayManager {
         }
     }
 
+    /// Clean, compact right-click menu; rich controls live inside the modern Fluent Settings flyout.
     pub fn show_context_menu(
         &self,
         cfg: &AppConfig,
@@ -289,202 +317,29 @@ impl TrayManager {
             if cfg.pinned_device_id.is_some() {
                 add_item(hmenu, CMD_UNPIN, s.menu_unpin, false);
             }
-            AppendMenuW(hmenu, MF_SEPARATOR, 0, null_mut());
+            add_item(hmenu, CMD_OPEN_SETTINGS, s.menu_settings, false);
 
-            add_item(
-                hmenu,
-                CMD_TOGGLE_BAR,
-                s.menu_taskbar_bar,
-                cfg.show_taskbar_bar,
-            );
-            add_item(
-                hmenu,
-                CMD_TOGGLE_COMPACT,
-                s.menu_compact_bar,
-                cfg.compact_bar,
-            );
-            add_item(
-                hmenu,
-                CMD_TOGGLE_MULTI,
-                s.menu_multi_tray,
-                cfg.multi_icon_mode,
-            );
-
-            // Manage Devices submenu (per-device visibility, ordering, and renaming)
+            // Simple 1-level Visible Devices submenu
             let dev_sub = CreatePopupMenu();
             if !dev_sub.is_null() {
                 if all_devices.is_empty() {
                     let w = to_wide(s.menu_no_devices_item);
                     AppendMenuW(dev_sub, MF_STRING | MF_GRAYED, 0, w.as_ptr());
                 } else {
-                    let dev_count = all_devices.len().min(16);
                     for (idx, d) in all_devices.iter().take(16).enumerate() {
                         let visible = !cfg.hidden_devices.contains(&d.id);
-                        let item_sub = CreatePopupMenu();
-                        if !item_sub.is_null() {
-                            add_item(
-                                item_sub,
-                                CMD_TOGGLE_DEVICE_BASE + idx as u32,
-                                s.menu_dev_show,
-                                visible,
-                            );
-                            AppendMenuW(item_sub, MF_SEPARATOR, 0, null_mut());
-                            let up_w = to_wide(s.menu_dev_move_up);
-                            AppendMenuW(
-                                item_sub,
-                                MF_STRING | if idx == 0 { MF_GRAYED } else { 0 },
-                                (CMD_DEV_UP_BASE + idx as u32) as usize,
-                                up_w.as_ptr(),
-                            );
-                            let down_w = to_wide(s.menu_dev_move_down);
-                            AppendMenuW(
-                                item_sub,
-                                MF_STRING | if idx + 1 >= dev_count { MF_GRAYED } else { 0 },
-                                (CMD_DEV_DOWN_BASE + idx as u32) as usize,
-                                down_w.as_ptr(),
-                            );
-                            AppendMenuW(item_sub, MF_SEPARATOR, 0, null_mut());
-                            add_item(
-                                item_sub,
-                                CMD_DEV_RENAME_BASE + idx as u32,
-                                s.menu_dev_rename,
-                                false,
-                            );
-                            if cfg.device_aliases.contains_key(&d.id) {
-                                add_item(
-                                    item_sub,
-                                    CMD_DEV_RESET_NAME_BASE + idx as u32,
-                                    s.menu_dev_reset_name,
-                                    false,
-                                );
-                            }
-                            let label_prefix = if visible { "" } else { "○ " };
-                            let d_label = to_wide(&format!("{}{}", label_prefix, d.name));
-                            AppendMenuW(dev_sub, MF_POPUP, item_sub as usize, d_label.as_ptr());
-                        }
+                        add_item(
+                            dev_sub,
+                            CMD_TOGGLE_DEVICE_BASE + idx as u32,
+                            &d.name,
+                            visible,
+                        );
                     }
                 }
                 let dev_label = to_wide(s.menu_devices);
                 AppendMenuW(hmenu, MF_POPUP, dev_sub as usize, dev_label.as_ptr());
             }
 
-            // Low Battery Alert submenu (Enable + threshold 10% / 15% / 20% / 30%)
-            let low_sub = CreatePopupMenu();
-            if !low_sub.is_null() {
-                add_item(
-                    low_sub,
-                    CMD_TOGGLE_NOTIFY,
-                    s.menu_low_notify_enabled,
-                    cfg.low_battery_notify,
-                );
-                AppendMenuW(low_sub, MF_SEPARATOR, 0, null_mut());
-                for (cmd_id, thresh) in [
-                    (CMD_LOW_THRESH_10, 10u8),
-                    (CMD_LOW_THRESH_15, 15u8),
-                    (CMD_LOW_THRESH_20, 20u8),
-                    (CMD_LOW_THRESH_30, 30u8),
-                ] {
-                    add_item(
-                        low_sub,
-                        cmd_id,
-                        &format_percent(thresh),
-                        cfg.low_battery_threshold == thresh,
-                    );
-                }
-                let low_label = to_wide(&format!(
-                    "{} (≤ {})",
-                    s.menu_low_notify_root,
-                    format_percent(cfg.low_battery_threshold)
-                ));
-                AppendMenuW(hmenu, MF_POPUP, low_sub as usize, low_label.as_ptr());
-            }
-
-            // Refresh interval submenu
-            let sub = CreatePopupMenu();
-            if !sub.is_null() {
-                add_item(
-                    sub,
-                    CMD_INTERVAL_30,
-                    s.menu_interval_30,
-                    cfg.poll_interval_secs == 30,
-                );
-                add_item(
-                    sub,
-                    CMD_INTERVAL_60,
-                    s.menu_interval_60,
-                    cfg.poll_interval_secs == 60,
-                );
-                add_item(
-                    sub,
-                    CMD_INTERVAL_180,
-                    s.menu_interval_180,
-                    cfg.poll_interval_secs == 180,
-                );
-                add_item(
-                    sub,
-                    CMD_INTERVAL_300,
-                    s.menu_interval_300,
-                    cfg.poll_interval_secs == 300,
-                );
-                let sub_label = to_wide(s.menu_interval);
-                AppendMenuW(hmenu, MF_POPUP, sub as usize, sub_label.as_ptr());
-            }
-
-            // Language submenu
-            let lang_sub = CreatePopupMenu();
-            if !lang_sub.is_null() {
-                add_item(
-                    lang_sub,
-                    CMD_LANG_AUTO,
-                    s.menu_lang_auto,
-                    cfg.language == LangPref::Auto,
-                );
-                add_item(
-                    lang_sub,
-                    CMD_LANG_TR,
-                    s.menu_lang_tr,
-                    cfg.language == LangPref::Tr,
-                );
-                add_item(
-                    lang_sub,
-                    CMD_LANG_EN,
-                    s.menu_lang_en,
-                    cfg.language == LangPref::En,
-                );
-                add_item(
-                    lang_sub,
-                    CMD_LANG_DE,
-                    s.menu_lang_de,
-                    cfg.language == LangPref::De,
-                );
-                add_item(
-                    lang_sub,
-                    CMD_LANG_ES,
-                    s.menu_lang_es,
-                    cfg.language == LangPref::Es,
-                );
-                add_item(
-                    lang_sub,
-                    CMD_LANG_RU,
-                    s.menu_lang_ru,
-                    cfg.language == LangPref::Ru,
-                );
-                add_item(
-                    lang_sub,
-                    CMD_LANG_JA,
-                    s.menu_lang_ja,
-                    cfg.language == LangPref::Ja,
-                );
-                let lang_label = to_wide(s.menu_language);
-                AppendMenuW(hmenu, MF_POPUP, lang_sub as usize, lang_label.as_ptr());
-            }
-
-            add_item(
-                hmenu,
-                CMD_TOGGLE_AUTOSTART,
-                s.menu_autostart,
-                is_autostart_enabled(),
-            );
             if checking_updates {
                 let w = to_wide(s.menu_checking_updates);
                 AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, w.as_ptr());
@@ -574,6 +429,10 @@ fn format_summary_tooltip(devices: &[DeviceBattery]) -> String {
         let suffix = match d.status {
             ChargeStatus::Charging => " ⚡".to_string(),
             ChargeStatus::Sleeping => format!(" ({})", s.sleeping),
+            ChargeStatus::Discharging => match d.eta_minutes {
+                Some(mins) => format!(" · {}", format_eta(mins)),
+                None => String::new(),
+            },
             _ => String::new(),
         };
         let short_name: String = d.name.chars().take(24).collect();

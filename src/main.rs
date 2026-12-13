@@ -2,6 +2,7 @@
 
 mod config;
 mod hid_util;
+mod history;
 mod i18n;
 mod icon;
 mod model;
@@ -41,13 +42,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use config::{
-    AppConfig, apply_user_device_prefs, ensure_default_autostart, is_autostart_enabled,
-    reset_config_file, set_autostart_enabled,
+    AppConfig, TaskbarPosition, apply_user_device_prefs, ensure_default_autostart,
+    is_autostart_enabled, reset_config_file, set_autostart_enabled,
 };
 use hid_util::enumerate_hid_devices;
 use i18n::{LangPref, set_lang_pref, tr};
 use model::DeviceBattery;
-use popup::{PopupWindow, WM_APP_POPUP_PIN_DEVICE, WM_APP_POPUP_REFRESH, WM_APP_POPUP_TOGGLE_BAR};
+use popup::{
+    PopupWindow, WM_APP_POPUP_COMMAND, WM_APP_POPUP_PIN_DEVICE, WM_APP_POPUP_REFRESH,
+    WM_APP_POPUP_TOGGLE_BAR,
+};
 use providers::DevicePoller;
 use taskbar_bar::{
     TaskbarWidget, WM_APP_BAR_LEFT_CLICK, WM_APP_BAR_MIDDLE_CLICK, WM_APP_BAR_RIGHT_CLICK,
@@ -57,10 +61,11 @@ use tray::{
     CMD_DEV_RENAME_MAX, CMD_DEV_RESET_NAME_BASE, CMD_DEV_RESET_NAME_MAX, CMD_DEV_UP_BASE,
     CMD_DEV_UP_MAX, CMD_EXIT, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300,
     CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR,
-    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_OPEN_UPDATE,
-    CMD_REFRESH, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_COMPACT, CMD_TOGGLE_DEVICE_BASE,
-    CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_UNPIN, TrayManager,
-    WM_APP_TRAY_CALLBACK,
+    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE,
+    CMD_MONITOR_MAX, CMD_OPEN_SETTINGS, CMD_OPEN_UPDATE, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH,
+    CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_COMPACT, CMD_TOGGLE_DEVICE_BASE,
+    CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY,
+    CMD_TOGGLE_QUIET_GAMES, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{UpdateCheckResult, UpdateInfo, check_for_update, open_url_in_browser};
 
@@ -140,6 +145,7 @@ impl AppState {
             return;
         }
         self.update_checking = true;
+        self.apply_latest_to_ui();
         let slot = Arc::clone(&self.update_slot);
         let hwnd_raw = hwnd as usize;
         thread::spawn(move || {
@@ -174,8 +180,12 @@ impl AppState {
                 self.config.save();
                 let title = format!("{} ({})", s.update_avail_title, info.tag);
                 self.available_update = Some(info);
-                self.last_balloon_was_update = true;
-                self.tray.show_info_balloon(&title, s.update_avail_body);
+                if manual
+                    || !(self.config.quiet_in_games && taskbar_bar::is_fullscreen_game_active())
+                {
+                    self.last_balloon_was_update = true;
+                    self.tray.show_info_balloon(&title, s.update_avail_body);
+                }
             }
             UpdateCheckResult::UpToDate { current, .. } => {
                 self.config.last_update_check_unix = unix_now_secs();
@@ -195,6 +205,7 @@ impl AppState {
                 }
             }
         }
+        self.apply_latest_to_ui();
     }
     fn trigger_refresh(&self) {
         let (lock, cv) = &*self.shared;
@@ -248,16 +259,243 @@ impl AppState {
                 self.config.show_taskbar_bar,
                 self.config.compact_bar,
                 self.config.low_battery_threshold,
+                self.config.taskbar_position,
+                self.config.taskbar_monitor,
             );
             bar.update_devices(&visible);
         }
         if let Some(ref mut popup) = self.popup {
             popup.update_data(
                 &visible,
-                self.config.pinned_device_id.as_deref(),
-                self.config.show_taskbar_bar,
+                &self.config,
                 &updated,
+                is_autostart_enabled(),
+                self.available_update.as_ref(),
+                self.update_checking,
+                taskbar_bar::taskbar_monitor_count(),
             );
+        }
+    }
+
+    fn handle_command(&mut self, hwnd: HWND, cmd: u32) {
+        match cmd {
+            CMD_REFRESH => self.trigger_refresh(),
+            CMD_OPEN_SETTINGS => {
+                if let Some(ref mut popup) = self.popup {
+                    popup.show_settings();
+                }
+            }
+            CMD_OPEN_UPDATE => {
+                if let Some(ref info) = self.available_update {
+                    open_url_in_browser(&info.release_url);
+                }
+            }
+            CMD_CHECK_UPDATES => {
+                self.start_update_check(hwnd, true, 0);
+            }
+            CMD_UNPIN => {
+                self.config.pinned_device_id = None;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_BAR => {
+                self.config.show_taskbar_bar = !self.config.show_taskbar_bar;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_COMPACT => {
+                self.config.compact_bar = !self.config.compact_bar;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_MULTI => {
+                self.config.multi_icon_mode = !self.config.multi_icon_mode;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_NOTIFY => {
+                self.config.low_battery_notify = !self.config.low_battery_notify;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_FULL_NOTIFY => {
+                self.config.full_battery_notify = !self.config.full_battery_notify;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_QUIET_GAMES => {
+                self.config.quiet_in_games = !self.config.quiet_in_games;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_POS_RIGHT => {
+                self.config.taskbar_position = TaskbarPosition::Right;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_POS_LEFT => {
+                self.config.taskbar_position = TaskbarPosition::Left;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_MONITOR_BASE..=CMD_MONITOR_MAX => {
+                self.config.taskbar_monitor = (cmd - CMD_MONITOR_BASE) as u8;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_LOW_THRESH_10 => {
+                self.config.low_battery_threshold = 10;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_LOW_THRESH_15 => {
+                self.config.low_battery_threshold = 15;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_LOW_THRESH_20 => {
+                self.config.low_battery_threshold = 20;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_LOW_THRESH_30 => {
+                self.config.low_battery_threshold = 30;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_INTERVAL_30 => {
+                self.update_poll_interval(30);
+                self.apply_latest_to_ui();
+            }
+            CMD_INTERVAL_60 => {
+                self.update_poll_interval(60);
+                self.apply_latest_to_ui();
+            }
+            CMD_INTERVAL_180 => {
+                self.update_poll_interval(180);
+                self.apply_latest_to_ui();
+            }
+            CMD_INTERVAL_300 => {
+                self.update_poll_interval(300);
+                self.apply_latest_to_ui();
+            }
+            CMD_LANG_AUTO => self.set_language(LangPref::Auto),
+            CMD_LANG_TR => self.set_language(LangPref::Tr),
+            CMD_LANG_EN => self.set_language(LangPref::En),
+            CMD_LANG_DE => self.set_language(LangPref::De),
+            CMD_LANG_ES => self.set_language(LangPref::Es),
+            CMD_LANG_RU => self.set_language(LangPref::Ru),
+            CMD_LANG_JA => self.set_language(LangPref::Ja),
+            CMD_TOGGLE_AUTOSTART => {
+                let next = !is_autostart_enabled();
+                set_autostart_enabled(next);
+                if !self.config.autostart_initialized {
+                    self.config.autostart_initialized = true;
+                    self.config.save();
+                }
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_DEVICE_BASE..=CMD_TOGGLE_DEVICE_MAX => {
+                let idx = (cmd - CMD_TOGGLE_DEVICE_BASE) as usize;
+                let (all_devs, _) = self.latest_all_devices();
+                if let Some(dev) = all_devs.get(idx) {
+                    if !self.config.hidden_devices.remove(&dev.id) {
+                        self.config.hidden_devices.insert(dev.id.clone());
+                    }
+                    self.config.save();
+                    self.apply_latest_to_ui();
+                }
+            }
+            CMD_DEV_UP_BASE..=CMD_DEV_UP_MAX => {
+                let idx = (cmd - CMD_DEV_UP_BASE) as usize;
+                let (all_devs, _) = self.latest_all_devices();
+                let visible: Vec<&DeviceBattery> = all_devs
+                    .iter()
+                    .filter(|d| !self.config.hidden_devices.contains(&d.id))
+                    .collect();
+                if idx > 0 && idx < visible.len() {
+                    let mut order: Vec<String> = all_devs.iter().map(|d| d.id.clone()).collect();
+                    for id in &self.config.device_order {
+                        if !order.contains(id) {
+                            order.push(id.clone());
+                        }
+                    }
+                    if let (Some(pos_a), Some(pos_b)) = (
+                        order.iter().position(|id| id == &visible[idx - 1].id),
+                        order.iter().position(|id| id == &visible[idx].id),
+                    ) {
+                        order.swap(pos_a, pos_b);
+                        self.config.device_order = order;
+                        self.config.save();
+                        self.apply_latest_to_ui();
+                    }
+                }
+            }
+            CMD_DEV_DOWN_BASE..=CMD_DEV_DOWN_MAX => {
+                let idx = (cmd - CMD_DEV_DOWN_BASE) as usize;
+                let (all_devs, _) = self.latest_all_devices();
+                let visible: Vec<&DeviceBattery> = all_devs
+                    .iter()
+                    .filter(|d| !self.config.hidden_devices.contains(&d.id))
+                    .collect();
+                if idx + 1 < visible.len() {
+                    let mut order: Vec<String> = all_devs.iter().map(|d| d.id.clone()).collect();
+                    for id in &self.config.device_order {
+                        if !order.contains(id) {
+                            order.push(id.clone());
+                        }
+                    }
+                    if let (Some(pos_a), Some(pos_b)) = (
+                        order.iter().position(|id| id == &visible[idx].id),
+                        order.iter().position(|id| id == &visible[idx + 1].id),
+                    ) {
+                        order.swap(pos_a, pos_b);
+                        self.config.device_order = order;
+                        self.config.save();
+                        self.apply_latest_to_ui();
+                    }
+                }
+            }
+            CMD_DEV_RENAME_BASE..=CMD_DEV_RENAME_MAX => {
+                let idx = (cmd - CMD_DEV_RENAME_BASE) as usize;
+                let (all_devs, _) = self.latest_all_devices();
+                let visible: Vec<&DeviceBattery> = all_devs
+                    .iter()
+                    .filter(|d| !self.config.hidden_devices.contains(&d.id))
+                    .collect();
+                if let Some(dev) = visible.get(idx) {
+                    let s = tr();
+                    if let Some(new_name) = rename_dialog::prompt_device_rename(
+                        hwnd,
+                        &dev.name,
+                        s.rename_title,
+                        s.btn_ok,
+                        s.btn_cancel,
+                    ) {
+                        self.config.device_aliases.insert(dev.id.clone(), new_name);
+                        self.config.save();
+                        self.apply_latest_to_ui();
+                    }
+                }
+            }
+            CMD_DEV_RESET_NAME_BASE..=CMD_DEV_RESET_NAME_MAX => {
+                let idx = (cmd - CMD_DEV_RESET_NAME_BASE) as usize;
+                let (all_devs, _) = self.latest_all_devices();
+                if let Some(dev) = all_devs.get(idx)
+                    && self.config.device_aliases.remove(&dev.id).is_some()
+                {
+                    self.config.save();
+                    self.apply_latest_to_ui();
+                }
+            }
+            CMD_EXIT => unsafe {
+                if let Some(ref mut bar) = self.bar {
+                    bar.hide();
+                }
+                self.tray.remove_all();
+                PostQuitMessage(0);
+            },
+            _ => {}
         }
     }
 }
@@ -380,7 +618,7 @@ fn run_cli_dump_hid() {
 
 fn run_cli_probe() {
     attach_cli_console();
-    let mut poller = DevicePoller::new();
+    let mut poller = DevicePoller::new_ephemeral();
     let t0 = Instant::now();
     let devs = poller.poll_all();
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -516,6 +754,8 @@ fn main() {
                 config.show_taskbar_bar,
                 config.compact_bar,
                 config.low_battery_threshold,
+                config.taskbar_position,
+                config.taskbar_monitor,
             );
         }
         let needs_fallback_hook = bar.as_ref().is_some_and(|b| !b.is_docked());
@@ -665,6 +905,13 @@ unsafe extern "system" fn host_wnd_proc(
         app.tray.rebuild_all(&visible, &app.config);
         app.bar = TaskbarWidget::new(hwnd, app.config.show_taskbar_bar);
         if let Some(ref mut bar) = app.bar {
+            bar.set_appearance(
+                app.config.show_taskbar_bar,
+                app.config.compact_bar,
+                app.config.low_battery_threshold,
+                app.config.taskbar_position,
+                app.config.taskbar_monitor,
+            );
             bar.update_devices(&visible);
         }
         return 0;
@@ -770,163 +1017,12 @@ unsafe extern "system" fn host_wnd_proc(
             }
             0
         }
+        WM_APP_POPUP_COMMAND => {
+            app.handle_command(hwnd, (wparam & 0xFFFF) as u32);
+            0
+        }
         WM_COMMAND => {
-            let cmd = (wparam & 0xFFFF) as u32;
-            match cmd {
-                CMD_REFRESH => app.trigger_refresh(),
-                CMD_OPEN_UPDATE => {
-                    if let Some(ref info) = app.available_update {
-                        open_url_in_browser(&info.release_url);
-                    }
-                }
-                CMD_CHECK_UPDATES => {
-                    app.start_update_check(hwnd, true, 0);
-                }
-                CMD_UNPIN => {
-                    app.config.pinned_device_id = None;
-                    app.config.save();
-                    app.apply_latest_to_ui();
-                }
-                CMD_TOGGLE_BAR => {
-                    app.config.show_taskbar_bar = !app.config.show_taskbar_bar;
-                    app.config.save();
-                    app.apply_latest_to_ui();
-                }
-                CMD_TOGGLE_COMPACT => {
-                    app.config.compact_bar = !app.config.compact_bar;
-                    app.config.save();
-                    app.apply_latest_to_ui();
-                }
-                CMD_TOGGLE_MULTI => {
-                    app.config.multi_icon_mode = !app.config.multi_icon_mode;
-                    app.config.save();
-                    app.apply_latest_to_ui();
-                }
-                CMD_TOGGLE_NOTIFY => {
-                    app.config.low_battery_notify = !app.config.low_battery_notify;
-                    app.config.save();
-                }
-                CMD_LOW_THRESH_10 => {
-                    app.config.low_battery_threshold = 10;
-                    app.config.save();
-                    app.apply_latest_to_ui();
-                }
-                CMD_LOW_THRESH_15 => {
-                    app.config.low_battery_threshold = 15;
-                    app.config.save();
-                    app.apply_latest_to_ui();
-                }
-                CMD_LOW_THRESH_20 => {
-                    app.config.low_battery_threshold = 20;
-                    app.config.save();
-                    app.apply_latest_to_ui();
-                }
-                CMD_LOW_THRESH_30 => {
-                    app.config.low_battery_threshold = 30;
-                    app.config.save();
-                    app.apply_latest_to_ui();
-                }
-                CMD_INTERVAL_30 => app.update_poll_interval(30),
-                CMD_INTERVAL_60 => app.update_poll_interval(60),
-                CMD_INTERVAL_180 => app.update_poll_interval(180),
-                CMD_INTERVAL_300 => app.update_poll_interval(300),
-                CMD_LANG_AUTO => app.set_language(LangPref::Auto),
-                CMD_LANG_TR => app.set_language(LangPref::Tr),
-                CMD_LANG_EN => app.set_language(LangPref::En),
-                CMD_LANG_DE => app.set_language(LangPref::De),
-                CMD_LANG_ES => app.set_language(LangPref::Es),
-                CMD_LANG_RU => app.set_language(LangPref::Ru),
-                CMD_LANG_JA => app.set_language(LangPref::Ja),
-                CMD_TOGGLE_AUTOSTART => {
-                    let next = !is_autostart_enabled();
-                    set_autostart_enabled(next);
-                    if !app.config.autostart_initialized {
-                        app.config.autostart_initialized = true;
-                        app.config.save();
-                    }
-                }
-                CMD_TOGGLE_DEVICE_BASE..=CMD_TOGGLE_DEVICE_MAX => {
-                    let idx = (cmd - CMD_TOGGLE_DEVICE_BASE) as usize;
-                    let (all_devs, _) = app.latest_all_devices();
-                    if let Some(dev) = all_devs.get(idx) {
-                        if !app.config.hidden_devices.remove(&dev.id) {
-                            app.config.hidden_devices.insert(dev.id.clone());
-                        }
-                        app.config.save();
-                        app.apply_latest_to_ui();
-                    }
-                }
-                CMD_DEV_UP_BASE..=CMD_DEV_UP_MAX => {
-                    let idx = (cmd - CMD_DEV_UP_BASE) as usize;
-                    let (all_devs, _) = app.latest_all_devices();
-                    if idx > 0 && idx < all_devs.len() {
-                        let mut order: Vec<String> =
-                            all_devs.iter().map(|d| d.id.clone()).collect();
-                        for id in &app.config.device_order {
-                            if !order.contains(id) {
-                                order.push(id.clone());
-                            }
-                        }
-                        order.swap(idx - 1, idx);
-                        app.config.device_order = order;
-                        app.config.save();
-                        app.apply_latest_to_ui();
-                    }
-                }
-                CMD_DEV_DOWN_BASE..=CMD_DEV_DOWN_MAX => {
-                    let idx = (cmd - CMD_DEV_DOWN_BASE) as usize;
-                    let (all_devs, _) = app.latest_all_devices();
-                    if idx + 1 < all_devs.len() {
-                        let mut order: Vec<String> =
-                            all_devs.iter().map(|d| d.id.clone()).collect();
-                        for id in &app.config.device_order {
-                            if !order.contains(id) {
-                                order.push(id.clone());
-                            }
-                        }
-                        order.swap(idx, idx + 1);
-                        app.config.device_order = order;
-                        app.config.save();
-                        app.apply_latest_to_ui();
-                    }
-                }
-                CMD_DEV_RENAME_BASE..=CMD_DEV_RENAME_MAX => {
-                    let idx = (cmd - CMD_DEV_RENAME_BASE) as usize;
-                    let (all_devs, _) = app.latest_all_devices();
-                    if let Some(dev) = all_devs.get(idx) {
-                        let s = tr();
-                        if let Some(new_name) = rename_dialog::prompt_device_rename(
-                            hwnd,
-                            &dev.name,
-                            s.rename_title,
-                            s.btn_ok,
-                            s.btn_cancel,
-                        ) {
-                            app.config.device_aliases.insert(dev.id.clone(), new_name);
-                            app.config.save();
-                            app.apply_latest_to_ui();
-                        }
-                    }
-                }
-                CMD_DEV_RESET_NAME_BASE..=CMD_DEV_RESET_NAME_MAX => {
-                    let idx = (cmd - CMD_DEV_RESET_NAME_BASE) as usize;
-                    let (all_devs, _) = app.latest_all_devices();
-                    if let Some(dev) = all_devs.get(idx)
-                        && app.config.device_aliases.remove(&dev.id).is_some()
-                    {
-                        app.config.save();
-                        app.apply_latest_to_ui();
-                    }
-                }
-                CMD_EXIT => unsafe {
-                    if let Some(ref mut bar) = app.bar {
-                        bar.hide();
-                    }
-                    app.tray.remove_all();
-                    PostQuitMessage(0);
-                },
-                _ => {}
-            }
+            app.handle_command(hwnd, (wparam & 0xFFFF) as u32);
             0
         }
         WM_DEVICECHANGE => {

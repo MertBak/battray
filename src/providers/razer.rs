@@ -14,6 +14,37 @@ struct RazerSpec {
     connection: ConnectionType,
 }
 
+const RAZER_HEADSET_PIDS: &[(u16, &str, u8)] = &[
+    (0x051A, "Razer Nari", 0xFF),
+    (0x051C, "Razer Nari Ultimate", 0xFF),
+    (0x051E, "Razer Nari Essential", 0xFF),
+    (0x0528, "Razer BlackShark V2 Pro", 0xFF),
+    (0x0534, "Razer Kraken V3 Pro", 0xFF),
+    (0x053A, "Razer Kaira Pro", 0xFF),
+    (0x0541, "Razer Barracuda Pro", 0xFF),
+    (0x0546, "Razer Barracuda X", 0xFF),
+];
+
+fn guess_razer_kind(pid: u16, name: &str) -> DeviceKind {
+    if RAZER_HEADSET_PIDS.iter().any(|&(p, _, _)| p == pid) {
+        return DeviceKind::Headset;
+    }
+    let l = name.to_ascii_lowercase();
+    if l.contains("blackshark")
+        || l.contains("barracuda")
+        || l.contains("kraken")
+        || l.contains("nari")
+        || l.contains("kaira")
+        || l.contains("headset")
+    {
+        DeviceKind::Headset
+    } else if l.contains("blackwidow") || l.contains("deathstalker") || l.contains("keyboard") {
+        DeviceKind::Keyboard
+    } else {
+        DeviceKind::Mouse
+    }
+}
+
 const KNOWN_RAZER_DEVICES: &[RazerSpec] = &[
     // Viper V3 Pro
     RazerSpec {
@@ -258,24 +289,31 @@ pub fn poll_razer(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         }
 
         let spec = KNOWN_RAZER_DEVICES.iter().find(|s| s.pid == dev.pid);
+        let headset_spec = RAZER_HEADSET_PIDS.iter().find(|&&(p, _, _)| p == dev.pid);
         let name = if !dev.product.is_empty() {
             dev.product.clone()
         } else if let Some(s) = spec {
             s.name.to_string()
+        } else if let Some(&(_, hname, _)) = headset_spec {
+            hname.to_string()
         } else {
             format!("Razer Wireless ({:04X})", dev.pid)
         };
+        let kind = guess_razer_kind(dev.pid, &name);
         let connection = spec
             .map(|s| s.connection)
             .unwrap_or(ConnectionType::Wireless24G);
 
-        let tx_candidates: &[u8] = match spec.map(|s| s.tx_id) {
-            Some(tx) => match tx {
+        let tx_candidates: &[u8] = if let Some(s) = spec {
+            match s.tx_id {
                 0x1F => &[0x1F],
                 0x3F => &[0x3F],
                 _ => &[0xFF],
-            },
-            None => &[0x1F, 0x3F, 0xFF],
+            }
+        } else if headset_spec.is_some() {
+            &[0xFF, 0x1F]
+        } else {
+            &[0x1F, 0x3F, 0xFF]
         };
 
         let Some(handle) = HidHandle::open_feature(&dev.path) else {
@@ -295,17 +333,19 @@ pub fn poll_razer(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         }
 
         let Some((status_code, raw_batt)) = batt_result else {
-            // If it's a known wireless mouse dongle that didn't respond, report as sleeping
-            if spec.is_some() {
+            // If it's a known wireless device dongle that didn't respond, report as sleeping
+            if spec.is_some() || headset_spec.is_some() {
                 out.push(DeviceBattery {
                     id: format!("razer:{:04x}", dev.pid),
                     name,
-                    kind: DeviceKind::Mouse,
+                    kind,
                     connection,
                     percent: None,
                     status: ChargeStatus::Sleeping,
                     container_id: dev.container_id.clone(),
                     eta_minutes: None,
+                    since_charge_mins: None,
+                    history_points: Vec::new(),
                     last_seen: Instant::now(),
                 });
             }
@@ -339,12 +379,14 @@ pub fn poll_razer(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         out.push(DeviceBattery {
             id: format!("razer:{:04x}", dev.pid),
             name,
-            kind: DeviceKind::Mouse,
+            kind,
             connection,
             percent,
             status: charge_status,
             container_id: dev.container_id.clone(),
             eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
             last_seen: Instant::now(),
         });
     }

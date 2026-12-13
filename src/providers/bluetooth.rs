@@ -565,6 +565,8 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
             },
             container_id: Some(g.container_id),
             eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
             last_seen: Instant::now(),
         });
     }

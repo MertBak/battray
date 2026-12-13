@@ -36,7 +36,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::config::is_system_light_theme;
+use crate::config::{TaskbarPosition, is_system_light_theme};
 use crate::icon::battery_bar_rgb;
 use crate::model::{DeviceBattery, DeviceKind};
 
@@ -476,6 +476,8 @@ struct BarState {
     enabled: bool,
     compact_mode: bool,
     low_battery_threshold: u8,
+    position: TaskbarPosition,
+    monitor_idx: u8,
     visible: bool,
     intentionally_hiding: bool,
     hovered_chip: Option<usize>,
@@ -488,6 +490,8 @@ struct BarState {
     last_light: bool,
     last_compact: bool,
     last_low_thresh: u8,
+    last_position: TaskbarPosition,
+    last_monitor: u8,
 }
 
 pub struct TaskbarWidget {
@@ -532,7 +536,7 @@ impl TaskbarWidget {
                 return None;
             }
 
-            let docked_parent = try_dock_into_taskbar(hwnd);
+            let docked_parent = try_dock_into_taskbar(hwnd, null_mut());
 
             let mut state = Box::new(BarState {
                 owner_hwnd,
@@ -541,6 +545,8 @@ impl TaskbarWidget {
                 enabled,
                 compact_mode: false,
                 low_battery_threshold: 20,
+                position: TaskbarPosition::Right,
+                monitor_idx: 0,
                 visible: false,
                 intentionally_hiding: false,
                 hovered_chip: None,
@@ -553,6 +559,8 @@ impl TaskbarWidget {
                 last_light: is_system_light_theme(),
                 last_compact: false,
                 last_low_thresh: 20,
+                last_position: TaskbarPosition::Right,
+                last_monitor: 0,
             });
 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut BarState) as isize);
@@ -569,10 +577,19 @@ impl TaskbarWidget {
         !self.state.docked_parent.is_null()
     }
 
-    pub fn set_appearance(&mut self, enabled: bool, compact_mode: bool, low_battery_threshold: u8) {
+    pub fn set_appearance(
+        &mut self,
+        enabled: bool,
+        compact_mode: bool,
+        low_battery_threshold: u8,
+        position: TaskbarPosition,
+        monitor_idx: u8,
+    ) {
         self.state.enabled = enabled;
         self.state.compact_mode = compact_mode;
         self.state.low_battery_threshold = low_battery_threshold;
+        self.state.position = position;
+        self.state.monitor_idx = monitor_idx;
         if !enabled {
             self.hide();
         } else {
@@ -661,13 +678,14 @@ impl TaskbarWidget {
             return;
         }
 
-        let Some((tb_hwnd, tb_rc, tray_rc, dpi)) = find_taskbar_anchor() else {
+        let Some((tb_hwnd, tb_rc, tray_rc, dpi)) = find_taskbar_for_monitor(self.state.monitor_idx)
+        else {
             self.hide();
             return;
         };
 
         if self.state.docked_parent != tb_hwnd {
-            self.state.docked_parent = try_dock_into_taskbar(self.hwnd);
+            self.state.docked_parent = try_dock_into_taskbar(self.hwnd, tb_hwnd);
         }
 
         let is_docked = !self.state.docked_parent.is_null();
@@ -699,13 +717,20 @@ impl TaskbarWidget {
             pad_x * 2 + sum_w + ((count as i32 - 1).max(0)) * chip_gap
         };
 
-        let anchor_right_screen =
-            if tray_rc.left > tb_rc.left + scale(60) && tray_rc.left < tb_rc.right {
-                tray_rc.left - scale(8)
-            } else {
-                tb_rc.right - scale(180)
-            };
-        let screen_x = (anchor_right_screen - bar_w).max(tb_rc.left + scale(8));
+        let screen_x = match self.state.position {
+            TaskbarPosition::Right => {
+                let anchor_right_screen =
+                    if tray_rc.left > tb_rc.left + scale(60) && tray_rc.left < tb_rc.right {
+                        tray_rc.left - scale(8)
+                    } else if self.state.monitor_idx == 0 {
+                        tb_rc.right - scale(180)
+                    } else {
+                        tb_rc.right - scale(14)
+                    };
+                (anchor_right_screen - bar_w).max(tb_rc.left + scale(8))
+            }
+            TaskbarPosition::Left => (tb_rc.left + scale(12)).min(tb_rc.right - bar_w - scale(8)),
+        };
         let screen_y = tb_rc.top + (tb_h - bar_h) / 2;
 
         let (x, y) = if is_docked {
@@ -743,7 +768,9 @@ impl TaskbarWidget {
         }
 
         let appearance_changed = self.state.compact_mode != self.state.last_compact
-            || self.state.low_battery_threshold != self.state.last_low_thresh;
+            || self.state.low_battery_threshold != self.state.last_low_thresh
+            || self.state.position != self.state.last_position
+            || self.state.monitor_idx != self.state.last_monitor;
         if force_redraw
             || geom_changed
             || !was_visible
@@ -757,6 +784,8 @@ impl TaskbarWidget {
             self.state.last_light = light;
             self.state.last_compact = self.state.compact_mode;
             self.state.last_low_thresh = self.state.low_battery_threshold;
+            self.state.last_position = self.state.position;
+            self.state.last_monitor = self.state.monitor_idx;
             paint_layered_bar(
                 self.hwnd,
                 &mut self.state,
@@ -789,9 +818,13 @@ impl Drop for TaskbarWidget {
 /// Embed our layered widget directly as a `WS_CHILD` of `Shell_TrayWnd` (same proven technique
 /// used by TrafficMonitor on Windows 11). Living inside `Shell_TrayWnd`'s own DWM Z-order band
 /// ensures the widget never disappears when Volume, Network, Notifications, or Start Menu open.
-fn try_dock_into_taskbar(hwnd: HWND) -> HWND {
+fn try_dock_into_taskbar(hwnd: HWND, target_tb: HWND) -> HWND {
     unsafe {
-        let tb = FindWindowW(to_wide("Shell_TrayWnd").as_ptr(), null());
+        let tb = if !target_tb.is_null() {
+            target_tb
+        } else {
+            FindWindowW(to_wide("Shell_TrayWnd").as_ptr(), null())
+        };
         if tb.is_null() {
             return null_mut();
         }
@@ -851,6 +884,55 @@ fn find_taskbar_anchor() -> Option<(HWND, RECT, RECT, u32)> {
         let dpi = GetDpiForWindow(tb).max(96);
         Some((tb, tb_rc, tray_rc, dpi))
     }
+}
+
+fn enumerate_taskbars() -> Vec<(HWND, RECT, RECT, u32)> {
+    let mut out = Vec::new();
+    if let Some(primary) = find_taskbar_anchor() {
+        out.push(primary);
+    }
+    unsafe {
+        let sec_cls = to_wide("Shell_SecondaryTrayWnd");
+        let mut prev: HWND = null_mut();
+        let mut secondaries = Vec::new();
+        loop {
+            let h = FindWindowExW(null_mut(), prev, sec_cls.as_ptr(), null());
+            if h.is_null() {
+                break;
+            }
+            prev = h;
+            if IsWindowVisible(h) == 0 {
+                continue;
+            }
+            let mut rc: RECT = zeroed();
+            if GetWindowRect(h, &mut rc) != 0
+                && (rc.right - rc.left) > 0
+                && (rc.bottom - rc.top) > 0
+            {
+                let dpi = GetDpiForWindow(h).max(96);
+                secondaries.push((h, rc, zeroed::<RECT>(), dpi));
+            }
+        }
+        secondaries.sort_by_key(|(_, rc, _, _)| rc.left);
+        out.extend(secondaries);
+    }
+    out
+}
+
+fn find_taskbar_for_monitor(monitor_idx: u8) -> Option<(HWND, RECT, RECT, u32)> {
+    let list = enumerate_taskbars();
+    list.get(monitor_idx as usize)
+        .copied()
+        .or_else(|| list.into_iter().next())
+}
+
+pub fn taskbar_monitor_count() -> usize {
+    enumerate_taskbars().len().max(1)
+}
+
+pub fn is_fullscreen_game_active() -> bool {
+    let tb = unsafe { FindWindowW(to_wide("Shell_TrayWnd").as_ptr(), null()) };
+    is_fullscreen_active(tb)
 }
 
 fn is_taskbar_hidden(tb_hwnd: HWND, tb_rc: &RECT) -> bool {

@@ -159,7 +159,19 @@ fn voltage_to_percent(mv: u16) -> u8 {
 
 fn guess_logi_kind(name: &str) -> DeviceKind {
     let l = name.to_ascii_lowercase();
-    if l.contains("headset") || l.contains("g733") || l.contains("g435") || l.contains("pro x 2") {
+    if l.contains("superlight") || l.contains("mouse") {
+        DeviceKind::Mouse
+    } else if l.contains("headset")
+        || l.contains("g733")
+        || l.contains("g435")
+        || l.contains("g533")
+        || l.contains("g535")
+        || l.contains("g933")
+        || l.contains("g935")
+        || l.contains("pro x")
+        || l.contains("astro")
+        || l.contains("zone")
+    {
         DeviceKind::Headset
     } else if l.contains("keyboard")
         || l.contains("mx keys")
@@ -172,12 +184,41 @@ fn guess_logi_kind(name: &str) -> DeviceKind {
     }
 }
 
+/// Direct HID++ 20-byte headset voltage fallback for G533 (`0x0A66`), G535 (`0x0AC4`),
+/// G933/G935/G733/G Pro X Wireless when standard `IRoot` feature lookup does not reply.
+fn read_legacy_headset_battery(handle: &HidHandle, pid: u16) -> Option<(u8, ChargeStatus)> {
+    let (feat_idx, func_sw) = match pid {
+        0x0A66 => (0x07u8, 0x1Du8), // G533
+        0x0AC4 => (0x05u8, 0x0Du8), // G535
+        0x0A5B | 0x0A89 | 0x0A87 | 0x0AB5 | 0x0AAA => (0x08u8, 0x0Au8),
+        _ => return None,
+    };
+    let r = hidpp_exchange(handle, 0x11, 20, 0xFF, feat_idx, func_sw, &[])?;
+    let mv = u16::from_be_bytes([r[4], r[5]]);
+    if !(3000..=4500).contains(&mv) {
+        return None;
+    }
+    let pct = voltage_to_percent(mv);
+    let status = match r[6] {
+        3 => ChargeStatus::Charging,
+        7 => ChargeStatus::Full,
+        _ => ChargeStatus::Discharging,
+    };
+    Some((pct, status))
+}
+
 pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
     for dev in hid_devices {
-        if dev.vid != LOGITECH_VID || dev.usage_page != 0xFF00 {
+        if dev.vid != LOGITECH_VID {
+            continue;
+        }
+        let allowed_up = dev.usage_page == 0xFF00
+            || dev.usage_page == 0xFF43
+            || (dev.pid == 0x0AC4 && dev.usage_page == 0x000C);
+        if !allowed_up {
             continue;
         }
         // Prefer long HID++ reports (20 bytes, report ID 0x11)
@@ -198,30 +239,54 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             continue;
         };
 
+        let name = if !dev.product.is_empty() {
+            dev.product.clone()
+        } else {
+            format!("Logitech ({:04X})", dev.pid)
+        };
+        let mut found_any = false;
+
         // Try direct (0xFF) first, then receiver slots 1..=2
         for &dev_idx in &[0xFFu8, 1, 2] {
             if let Some((pct, status)) = read_hidpp_battery(&handle, report_id, report_len, dev_idx)
             {
-                let name = if !dev.product.is_empty() {
-                    dev.product.clone()
-                } else {
-                    format!("Logitech ({:04X})", dev.pid)
-                };
+                found_any = true;
                 out.push(DeviceBattery {
                     id: format!("logitech:{:04x}:{}", dev.pid, dev_idx),
                     kind: guess_logi_kind(&name),
-                    name,
+                    name: name.clone(),
                     connection: ConnectionType::Wireless24G,
                     percent: Some(pct),
                     status,
                     container_id: dev.container_id.clone(),
                     eta_minutes: None,
+                    since_charge_mins: None,
+                    history_points: Vec::new(),
                     last_seen: Instant::now(),
                 });
                 if dev_idx == 0xFF {
                     break;
                 }
             }
+        }
+
+        if !found_any
+            && report_len == 20
+            && let Some((pct, status)) = read_legacy_headset_battery(&handle, dev.pid)
+        {
+            out.push(DeviceBattery {
+                id: format!("logitech:{:04x}:hs", dev.pid),
+                kind: DeviceKind::Headset,
+                name,
+                connection: ConnectionType::Wireless24G,
+                percent: Some(pct),
+                status,
+                container_id: dev.container_id.clone(),
+                eta_minutes: None,
+                since_charge_mins: None,
+                history_points: Vec::new(),
+                last_seen: Instant::now(),
+            });
         }
     }
 
@@ -237,5 +302,16 @@ mod tests {
         assert_eq!(voltage_to_percent(4200), 100);
         assert_eq!(voltage_to_percent(3811), 50);
         assert_eq!(voltage_to_percent(3400), 0);
+    }
+
+    #[test]
+    fn classifies_logitech_headsets_and_keyboards() {
+        assert_eq!(
+            guess_logi_kind("Logitech G535 Wireless"),
+            DeviceKind::Headset
+        );
+        assert_eq!(guess_logi_kind("PRO X 2 LIGHTSPEED"), DeviceKind::Headset);
+        assert_eq!(guess_logi_kind("MX Keys S"), DeviceKind::Keyboard);
+        assert_eq!(guess_logi_kind("PRO X SUPERLIGHT 2"), DeviceKind::Mouse);
     }
 }

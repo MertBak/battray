@@ -94,6 +94,7 @@ pub fn lang() -> Lang {
     }
 }
 
+#[allow(dead_code)]
 pub struct Strings {
     pub title: &'static str,
     pub device_singular: &'static str,
@@ -103,6 +104,20 @@ pub struct Strings {
     pub full: &'static str,
     pub sleeping: &'static str,
     pub updated: &'static str,
+    pub eta_measuring: &'static str,
+    pub since_charge_prefix: &'static str,
+    pub settings_title: &'static str,
+    pub sec_appearance: &'static str,
+    pub sec_notifications: &'static str,
+    pub sec_system: &'static str,
+    pub pos_label: &'static str,
+    pub pos_right: &'static str,
+    pub pos_left: &'static str,
+    pub monitor_label: &'static str,
+    pub monitor_primary: &'static str,
+    pub full_notify_label: &'static str,
+    pub quiet_games_label: &'static str,
+    pub menu_settings: &'static str,
     pub taskbar_bar_on: &'static str,
     pub taskbar_bar_off: &'static str,
     pub menu_refresh: &'static str,
@@ -139,6 +154,8 @@ pub struct Strings {
     pub menu_exit: &'static str,
     pub low_batt_title: &'static str,
     pub low_batt_body_suffix: &'static str,
+    pub full_batt_title: &'static str,
+    pub full_batt_body: &'static str,
     pub update_avail_title: &'static str,
     pub update_avail_body: &'static str,
     pub update_uptodate_title: &'static str,
@@ -160,6 +177,20 @@ const TR: Strings = Strings {
     full: "Dolu",
     sleeping: "Uyku",
     updated: "Güncelleme",
+    eta_measuring: "Ölçülüyor...",
+    since_charge_prefix: "Son şarj",
+    settings_title: "Ayarlar",
+    sec_appearance: "Görünüm",
+    sec_notifications: "Bildirimler",
+    sec_system: "Sistem",
+    pos_label: "Konum",
+    pos_right: "Sağ",
+    pos_left: "Sol",
+    monitor_label: "Monitör",
+    monitor_primary: "Ana",
+    full_notify_label: "Şarj Doldu Bildirimi (%100)",
+    quiet_games_label: "Oyundayken Sessiz Mod",
+    menu_settings: "Ayarlar...",
     taskbar_bar_on: "Görev Çubuğu: Açık",
     taskbar_bar_off: "Görev Çubuğu: Kapalı",
     menu_refresh: "Şimdi Yenile",
@@ -196,6 +227,8 @@ const TR: Strings = Strings {
     menu_exit: "Çıkış",
     low_batt_title: "Düşük Pil",
     low_batt_body_suffix: "şarjı düştü",
+    full_batt_title: "Şarj Doldu",
+    full_batt_body: "%100 doldu — kabloyu çıkarabilirsiniz.",
     update_avail_title: "BatTray Güncellemesi Mevcut",
     update_avail_body: "Yeni sürümü indirmek için bu bildirime veya sağ tık menüsüne tıklayın.",
     update_uptodate_title: "BatTray Güncel",
@@ -217,6 +250,20 @@ const EN: Strings = Strings {
     full: "Full",
     sleeping: "Sleep",
     updated: "Updated",
+    eta_measuring: "Estimating...",
+    since_charge_prefix: "Since charge",
+    settings_title: "Settings",
+    sec_appearance: "Appearance",
+    sec_notifications: "Notifications",
+    sec_system: "System",
+    pos_label: "Position",
+    pos_right: "Right",
+    pos_left: "Left",
+    monitor_label: "Monitor",
+    monitor_primary: "Primary",
+    full_notify_label: "Full Charge Alert (100%)",
+    quiet_games_label: "Quiet in Fullscreen Games",
+    menu_settings: "Settings...",
     taskbar_bar_on: "Taskbar Bar: On",
     taskbar_bar_off: "Taskbar Bar: Off",
     menu_refresh: "Refresh Now",
@@ -253,6 +300,8 @@ const EN: Strings = Strings {
     menu_exit: "Exit",
     low_batt_title: "Low Battery",
     low_batt_body_suffix: "battery is low",
+    full_batt_title: "Battery Full",
+    full_batt_body: "100% charged — you can unplug now.",
     update_avail_title: "BatTray Update Available",
     update_avail_body: "Click this notification or the Update menu item to download.",
     update_uptodate_title: "BatTray Is Up to Date",
@@ -274,6 +323,20 @@ const DE: Strings = Strings {
     full: "Voll",
     sleeping: "Ruhezustand",
     updated: "Aktualisiert",
+    eta_measuring: "Wird berechnet...",
+    since_charge_prefix: "Seit Ladung",
+    settings_title: "Einstellungen",
+    sec_appearance: "Darstellung",
+    sec_notifications: "Meldungen",
+    sec_system: "System",
+    pos_label: "Position",
+    pos_right: "Rechts",
+    pos_left: "Links",
+    monitor_label: "Monitor",
+    monitor_primary: "Primär",
+    full_notify_label: "Vollgeladen-Meldung (100%)",
+    quiet_games_label: "Ruhemodus in Spielen",
+    menu_settings: "Einstellungen...",
     taskbar_bar_on: "Taskleisten-Widget: Ein",
     taskbar_bar_off: "Taskleisten-Widget: Aus",
     menu_refresh: "Jetzt aktualisieren",
@@ -310,6 +373,8 @@ const DE: Strings = Strings {
     menu_exit: "Beenden",
     low_batt_title: "Akku schwach",
     low_batt_body_suffix: "Akkustand niedrig",
+    full_batt_title: "Akku voll",
+    full_batt_body: "100% geladen — Kabel kann entfernt werden.",
     update_avail_title: "BatTray-Update verfügbar",
     update_avail_body: "Klicken Sie auf diese Meldung oder das Menü zum Herunterladen.",
     update_uptodate_title: "BatTray ist aktuell",
@@ -331,6 +396,20 @@ const ES: Strings = Strings {
     full: "Completa",
     sleeping: "Reposo",
     updated: "Actualizado",
+    eta_measuring: "Calculando...",
+    since_charge_prefix: "Desde carga",
+    settings_title: "Ajustes",
+    sec_appearance: "Apariencia",
+    sec_notifications: "Notificaciones",
+    sec_system: "Sistema",
+    pos_label: "Posición",
+    pos_right: "Derecha",
+    pos_left: "Izquierda",
+    monitor_label: "Monitor",
+    monitor_primary: "Principal",
+    full_notify_label: "Alerta carga completa (100%)",
+    quiet_games_label: "Silencio en juegos",
+    menu_settings: "Ajustes...",
     taskbar_bar_on: "Barra de tareas: Sí",
     taskbar_bar_off: "Barra de tareas: No",
     menu_refresh: "Actualizar ahora",
@@ -367,6 +446,8 @@ const ES: Strings = Strings {
     menu_exit: "Salir",
     low_batt_title: "Batería baja",
     low_batt_body_suffix: "batería baja",
+    full_batt_title: "Batería completa",
+    full_batt_body: "100% cargada — puedes desconectar el cable.",
     update_avail_title: "Actualización de BatTray disponible",
     update_avail_body: "Haz clic aquí o en el menú para descargar la nueva versión.",
     update_uptodate_title: "BatTray está actualizado",
@@ -388,6 +469,20 @@ const RU: Strings = Strings {
     full: "Заряжено",
     sleeping: "Сон",
     updated: "Обновлено",
+    eta_measuring: "Оценка...",
+    since_charge_prefix: "После зарядки",
+    settings_title: "Настройки",
+    sec_appearance: "Вид",
+    sec_notifications: "Уведомления",
+    sec_system: "Система",
+    pos_label: "Позиция",
+    pos_right: "Справа",
+    pos_left: "Слева",
+    monitor_label: "Монитор",
+    monitor_primary: "Основной",
+    full_notify_label: "Уведомление о 100%",
+    quiet_games_label: "Тихий режим в играх",
+    menu_settings: "Настройки...",
     taskbar_bar_on: "Панель задач: Вкл",
     taskbar_bar_off: "Панель задач: Выкл",
     menu_refresh: "Обновить сейчас",
@@ -424,6 +519,8 @@ const RU: Strings = Strings {
     menu_exit: "Выход",
     low_batt_title: "Низкий заряд",
     low_batt_body_suffix: "низкий заряд",
+    full_batt_title: "Зарядка завершена",
+    full_batt_body: "Заряжено на 100% — можно отключить кабель.",
     update_avail_title: "Доступно обновление BatTray",
     update_avail_body: "Нажмите на уведомление или пункт меню для загрузки.",
     update_uptodate_title: "BatTray актуален",
@@ -445,6 +542,20 @@ const JA: Strings = Strings {
     full: "満充電",
     sleeping: "スリープ",
     updated: "更新",
+    eta_measuring: "計測中...",
+    since_charge_prefix: "充電後",
+    settings_title: "設定",
+    sec_appearance: "外観",
+    sec_notifications: "通知",
+    sec_system: "システム",
+    pos_label: "位置",
+    pos_right: "右",
+    pos_left: "左",
+    monitor_label: "モニター",
+    monitor_primary: "メイン",
+    full_notify_label: "満充電通知 (100%)",
+    quiet_games_label: "ゲーム中は通知オフ",
+    menu_settings: "設定...",
     taskbar_bar_on: "タスクバー表示: オン",
     taskbar_bar_off: "タスクバー表示: オフ",
     menu_refresh: "今すぐ更新",
@@ -481,6 +592,8 @@ const JA: Strings = Strings {
     menu_exit: "終了",
     low_batt_title: "バッテリー低下",
     low_batt_body_suffix: "バッテリー残量が低下しています",
+    full_batt_title: "充電完了",
+    full_batt_body: "100% 充電完了 — ケーブルを外せます。",
     update_avail_title: "BatTray の更新があります",
     update_avail_body: "通知またはメニューをクリックしてダウンロードできます。",
     update_uptodate_title: "BatTray は最新です",
@@ -597,6 +710,44 @@ pub fn format_eta(minutes: u32) -> String {
     format_eta_for(lang(), minutes)
 }
 
+pub fn format_duration_short_for(l: Lang, minutes: u32) -> String {
+    let days = minutes / (24 * 60);
+    let hrs = (minutes % (24 * 60)) / 60;
+    let mins = minutes % 60;
+    if days > 0 {
+        match l {
+            Lang::Tr => format!("{}g {}sa", days, hrs),
+            Lang::De => format!("{}T {}Std", days, hrs),
+            Lang::Es => format!("{}d {}h", days, hrs),
+            Lang::Ru => format!("{}д {}ч", days, hrs),
+            Lang::Ja => format!("{}日{}時間", days, hrs),
+            Lang::En => format!("{}d {}h", days, hrs),
+        }
+    } else if hrs > 0 {
+        match l {
+            Lang::Tr => format!("{} sa", hrs),
+            Lang::De => format!("{} Std", hrs),
+            Lang::Es => format!("{} h", hrs),
+            Lang::Ru => format!("{} ч", hrs),
+            Lang::Ja => format!("{}時間", hrs),
+            Lang::En => format!("{}h", hrs),
+        }
+    } else {
+        match l {
+            Lang::Tr => format!("{} dk", mins),
+            Lang::De => format!("{} Min", mins),
+            Lang::Es => format!("{} min", mins),
+            Lang::Ru => format!("{} мин", mins),
+            Lang::Ja => format!("{}分", mins),
+            Lang::En => format!("{}m", mins),
+        }
+    }
+}
+
+pub fn format_duration_short(minutes: u32) -> String {
+    format_duration_short_for(lang(), minutes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,5 +772,16 @@ mod tests {
         assert_eq!(format_eta_for(Lang::Tr, 720), "~12 sa kaldı");
         assert_eq!(format_eta_for(Lang::De, 180), "noch ~3 Std.");
         assert_eq!(format_eta_for(Lang::Ja, 90), "残り約2時間");
+    }
+
+    #[test]
+    fn formats_duration_short_days_hours_minutes() {
+        assert_eq!(format_duration_short_for(Lang::Tr, 45), "45 dk");
+        assert_eq!(format_duration_short_for(Lang::Tr, 180), "3 sa");
+        assert_eq!(
+            format_duration_short_for(Lang::Tr, 2 * 1440 + 300),
+            "2g 5sa"
+        );
+        assert_eq!(format_duration_short_for(Lang::En, 2 * 1440 + 300), "2d 5h");
     }
 }

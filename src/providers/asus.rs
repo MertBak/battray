@@ -663,6 +663,8 @@ fn poll_asus_keyboards(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             status,
             container_id: dev.container_id.clone(),
             eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
             last_seen: Instant::now(),
         });
     }
@@ -792,6 +794,8 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                         status: ChargeStatus::Sleeping,
                         container_id: dev.container_id.clone(),
                         eta_minutes: None,
+                        since_charge_mins: None,
+                        history_points: Vec::new(),
                         last_seen: Instant::now(),
                     },
                 ));
@@ -823,6 +827,8 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             status,
             container_id: dev.container_id.clone(),
             eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
             last_seen: Instant::now(),
         });
     }

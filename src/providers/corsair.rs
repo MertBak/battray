@@ -323,6 +323,8 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     status,
                     container_id: dev.container_id.clone(),
                     eta_minutes: None,
+                    since_charge_mins: None,
+                    history_points: Vec::new(),
                     last_seen: Instant::now(),
                 });
             }
@@ -364,6 +366,8 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                         status,
                         container_id: dev.container_id.clone(),
                         eta_minutes: None,
+                        since_charge_mins: None,
+                        history_points: Vec::new(),
                         last_seen: Instant::now(),
                     });
                 } else if mspec.is_dongle && !sleeping_mice.iter().any(|(pid, _)| *pid == dev.pid) {
@@ -378,6 +382,8 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                             status: ChargeStatus::Sleeping,
                             container_id: dev.container_id.clone(),
                             eta_minutes: None,
+                            since_charge_mins: None,
+                            history_points: Vec::new(),
                             last_seen: Instant::now(),
                         },
                     ));

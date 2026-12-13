@@ -509,6 +509,8 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 status,
                 container_id: dev.container_id.clone(),
                 eta_minutes: None,
+                since_charge_mins: None,
+                history_points: Vec::new(),
                 last_seen: Instant::now(),
             });
         }

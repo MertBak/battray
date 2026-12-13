@@ -10,14 +10,41 @@ use windows_sys::Win32::System::Registry::{
 use crate::i18n::LangPref;
 use crate::model::DeviceBattery;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarPosition {
+    Right,
+    Left,
+}
+
+impl TaskbarPosition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskbarPosition::Right => "right",
+            TaskbarPosition::Left => "left",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("left") {
+            TaskbarPosition::Left
+        } else {
+            TaskbarPosition::Right
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub poll_interval_secs: u64,
     pub show_taskbar_bar: bool,
     pub compact_bar: bool,
+    pub taskbar_position: TaskbarPosition,
+    pub taskbar_monitor: u8,
     pub multi_icon_mode: bool,
     pub low_battery_notify: bool,
     pub low_battery_threshold: u8,
+    pub full_battery_notify: bool,
+    pub quiet_in_games: bool,
     pub auto_check_updates: bool,
     pub last_update_check_unix: u64,
     pub autostart_initialized: bool,
@@ -34,9 +61,13 @@ impl Default for AppConfig {
             poll_interval_secs: 180,
             show_taskbar_bar: true,
             compact_bar: false,
+            taskbar_position: TaskbarPosition::Right,
+            taskbar_monitor: 0,
             multi_icon_mode: false,
             low_battery_notify: true,
             low_battery_threshold: 20,
+            full_battery_notify: true,
+            quiet_in_games: true,
             auto_check_updates: true,
             last_update_check_unix: 0,
             autostart_initialized: false,
@@ -126,6 +157,12 @@ impl AppConfig {
                     cfg.show_taskbar_bar = v == "1" || v.eq_ignore_ascii_case("true")
                 }
                 "compact_bar" => cfg.compact_bar = v == "1" || v.eq_ignore_ascii_case("true"),
+                "taskbar_position" => cfg.taskbar_position = TaskbarPosition::from_str(v),
+                "taskbar_monitor" => {
+                    if let Ok(m) = v.parse::<u8>() {
+                        cfg.taskbar_monitor = m.min(7);
+                    }
+                }
                 "multi_icon_mode" => {
                     cfg.multi_icon_mode = v == "1" || v.eq_ignore_ascii_case("true")
                 }
@@ -139,6 +176,10 @@ impl AppConfig {
                         cfg.low_battery_threshold = n;
                     }
                 }
+                "full_battery_notify" => {
+                    cfg.full_battery_notify = v == "1" || v.eq_ignore_ascii_case("true")
+                }
+                "quiet_in_games" => cfg.quiet_in_games = v == "1" || v.eq_ignore_ascii_case("true"),
                 "auto_check_updates" => {
                     cfg.auto_check_updates = v == "1" || v.eq_ignore_ascii_case("true")
                 }
@@ -204,6 +245,11 @@ impl AppConfig {
             if self.compact_bar { 1 } else { 0 }
         ));
         out.push_str(&format!(
+            "taskbar_position={}\n",
+            self.taskbar_position.as_str()
+        ));
+        out.push_str(&format!("taskbar_monitor={}\n", self.taskbar_monitor));
+        out.push_str(&format!(
             "multi_icon_mode={}\n",
             if self.multi_icon_mode { 1 } else { 0 }
         ));
@@ -214,6 +260,14 @@ impl AppConfig {
         out.push_str(&format!(
             "low_battery_threshold={}\n",
             self.low_battery_threshold
+        ));
+        out.push_str(&format!(
+            "full_battery_notify={}\n",
+            if self.full_battery_notify { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
+            "quiet_in_games={}\n",
+            if self.quiet_in_games { 1 } else { 0 }
         ));
         out.push_str(&format!(
             "auto_check_updates={}\n",
@@ -595,6 +649,8 @@ mod tests {
                 status: ChargeStatus::Discharging,
                 container_id: None,
                 eta_minutes: None,
+                since_charge_mins: None,
+                history_points: Vec::new(),
                 last_seen: Instant::now(),
             },
             DeviceBattery {
@@ -606,6 +662,8 @@ mod tests {
                 status: ChargeStatus::Discharging,
                 container_id: None,
                 eta_minutes: None,
+                since_charge_mins: None,
+                history_points: Vec::new(),
                 last_seen: Instant::now(),
             },
         ];
