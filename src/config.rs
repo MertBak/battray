@@ -33,11 +33,39 @@ impl TaskbarPosition {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarStyle {
+    Full,
+    Compact,
+    PercentOnly,
+}
+
+impl TaskbarStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskbarStyle::Full => "full",
+            TaskbarStyle::Compact => "compact",
+            TaskbarStyle::PercentOnly => "percent",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("compact") {
+            TaskbarStyle::Compact
+        } else if s.eq_ignore_ascii_case("percent") {
+            TaskbarStyle::PercentOnly
+        } else {
+            TaskbarStyle::Full
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub poll_interval_secs: u64,
     pub show_taskbar_bar: bool,
     pub compact_bar: bool,
+    pub taskbar_style: TaskbarStyle,
     pub monochrome_bar: bool,
     pub taskbar_position: TaskbarPosition,
     pub taskbar_monitor: u8,
@@ -48,6 +76,8 @@ pub struct AppConfig {
     pub device_thresholds: HashMap<String, u8>,
     pub full_battery_notify: bool,
     pub quiet_in_games: bool,
+    pub global_hotkey_enabled: bool,
+    pub export_status_json: bool,
     pub auto_check_updates: bool,
     pub last_update_check_unix: u64,
     pub autostart_initialized: bool,
@@ -64,6 +94,7 @@ impl Default for AppConfig {
             poll_interval_secs: 180,
             show_taskbar_bar: true,
             compact_bar: false,
+            taskbar_style: TaskbarStyle::Full,
             monochrome_bar: false,
             taskbar_position: TaskbarPosition::Right,
             taskbar_monitor: 0,
@@ -74,6 +105,8 @@ impl Default for AppConfig {
             device_thresholds: HashMap::new(),
             full_battery_notify: true,
             quiet_in_games: true,
+            global_hotkey_enabled: true,
+            export_status_json: false,
             auto_check_updates: true,
             last_update_check_unix: 0,
             autostart_initialized: false,
@@ -141,6 +174,7 @@ impl AppConfig {
 
     pub fn parse_ini(text: &str) -> Self {
         let mut cfg = Self::default();
+        let mut saw_taskbar_style = false;
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -163,6 +197,10 @@ impl AppConfig {
                     cfg.show_taskbar_bar = v == "1" || v.eq_ignore_ascii_case("true")
                 }
                 "compact_bar" => cfg.compact_bar = v == "1" || v.eq_ignore_ascii_case("true"),
+                "taskbar_style" => {
+                    cfg.taskbar_style = TaskbarStyle::from_str(v);
+                    saw_taskbar_style = true;
+                }
                 "monochrome_bar" => cfg.monochrome_bar = v == "1" || v.eq_ignore_ascii_case("true"),
                 "taskbar_position" => cfg.taskbar_position = TaskbarPosition::from_str(v),
                 "taskbar_monitor" => {
@@ -190,6 +228,12 @@ impl AppConfig {
                     cfg.full_battery_notify = v == "1" || v.eq_ignore_ascii_case("true")
                 }
                 "quiet_in_games" => cfg.quiet_in_games = v == "1" || v.eq_ignore_ascii_case("true"),
+                "global_hotkey_enabled" => {
+                    cfg.global_hotkey_enabled = v == "1" || v.eq_ignore_ascii_case("true")
+                }
+                "export_status_json" => {
+                    cfg.export_status_json = v == "1" || v.eq_ignore_ascii_case("true")
+                }
                 "auto_check_updates" => {
                     cfg.auto_check_updates = v == "1" || v.eq_ignore_ascii_case("true")
                 }
@@ -247,6 +291,9 @@ impl AppConfig {
                 }
             }
         }
+        if !saw_taskbar_style && cfg.compact_bar {
+            cfg.taskbar_style = TaskbarStyle::Compact;
+        }
         cfg
     }
 
@@ -260,8 +307,13 @@ impl AppConfig {
         ));
         out.push_str(&format!(
             "compact_bar={}\n",
-            if self.compact_bar { 1 } else { 0 }
+            if self.taskbar_style == TaskbarStyle::Compact || self.compact_bar {
+                1
+            } else {
+                0
+            }
         ));
+        out.push_str(&format!("taskbar_style={}\n", self.taskbar_style.as_str()));
         out.push_str(&format!(
             "monochrome_bar={}\n",
             if self.monochrome_bar { 1 } else { 0 }
@@ -294,6 +346,14 @@ impl AppConfig {
         out.push_str(&format!(
             "quiet_in_games={}\n",
             if self.quiet_in_games { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
+            "global_hotkey_enabled={}\n",
+            if self.global_hotkey_enabled { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
+            "export_status_json={}\n",
+            if self.export_status_json { 1 } else { 0 }
         ));
         out.push_str(&format!(
             "auto_check_updates={}\n",
@@ -650,8 +710,11 @@ mod tests {
     fn compact_aliases_and_order_roundtrip() {
         let mut cfg = AppConfig {
             compact_bar: true,
+            taskbar_style: TaskbarStyle::PercentOnly,
             monochrome_bar: true,
             low_battery_sound: true,
+            global_hotkey_enabled: false,
+            export_status_json: true,
             device_order: vec!["sony:0ce6:usb".into(), "razer:00c1".into()],
             ..Default::default()
         };
@@ -662,8 +725,11 @@ mod tests {
         let ini = cfg.to_ini();
         let parsed = AppConfig::parse_ini(&ini);
         assert!(parsed.compact_bar);
+        assert_eq!(parsed.taskbar_style, TaskbarStyle::PercentOnly);
         assert!(parsed.monochrome_bar);
         assert!(parsed.low_battery_sound);
+        assert!(!parsed.global_hotkey_enabled);
+        assert!(parsed.export_status_json);
         assert_eq!(parsed.low_threshold_for("razer:00c1"), 15);
         assert_eq!(
             parsed.low_threshold_for("other"),

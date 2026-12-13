@@ -25,9 +25,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_PAINT, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::config::{AppConfig, TaskbarPosition, is_apps_light_theme};
+use crate::config::{AppConfig, TaskbarPosition, TaskbarStyle, is_apps_light_theme};
 use crate::i18n::{
-    LangPref, device_kind_label, format_duration_short, format_eta, format_percent, tr,
+    LangPref, device_kind_label, format_charge_eta, format_duration_short, format_eta,
+    format_percent, tr,
 };
 use crate::icon::{battery_bar_rgb, kind_accent_rgb};
 use crate::model::{BatteryEta, ChargeStatus, DeviceBattery, DeviceKind};
@@ -36,8 +37,9 @@ use crate::tray::{
     CMD_DEV_UP_BASE, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300,
     CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR,
     CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE,
-    CMD_OPEN_UPDATE, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_TOGGLE_AUTOSTART,
-    CMD_TOGGLE_BAR, CMD_TOGGLE_COMPACT, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_MONOCHROME,
+    CMD_OPEN_UPDATE, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_STYLE_COMPACT,
+    CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
+    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
     CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_SOUND,
 };
 use crate::updater::UpdateInfo;
@@ -353,7 +355,7 @@ fn compute_popup_size(state: &PopupState, dpi: u32) -> (i32, i32) {
         }
         PopupView::Settings => {
             let extra_mon = if state.monitor_count > 1 { s(34) } else { 0 };
-            let total_h = s(560) + extra_mon;
+            let total_h = s(628) + extra_mon;
             (width, total_h)
         }
     }
@@ -1173,7 +1175,11 @@ unsafe fn paint_devices_view(
                 let sub_col = match dev.status {
                     ChargeStatus::Charging => {
                         sub.push_str(" · ⚡ ");
-                        sub.push_str(s_tr.charging);
+                        if let Some(eta) = dev.eta_minutes {
+                            sub.push_str(&format_charge_eta(eta));
+                        } else {
+                            sub.push_str(s_tr.charging);
+                        }
                         theme.accent
                     }
                     ChargeStatus::Full => {
@@ -1278,18 +1284,49 @@ unsafe fn paint_devices_view(
                     draw_sparkline(mem_dc, &spark_rc, &dev.history_points, bar_color, theme, s);
                 }
 
-                // Bottom micro-meta row: "Since charge: X" + quick actions (↑ ↓ ✎)
+                // Bottom micro-meta row: "Since charge: X · ~1.3%/h" + quick actions (thresh, ↑, ↓, ✎)
                 SelectObject(mem_dc, font_small);
-                if let Some(since_m) = dev.since_charge_mins {
-                    let meta = format!(
+                let rate_stats = if dev.status == ChargeStatus::Discharging
+                    && let Some(pct) = dev.percent
+                    && let Some(eta) = dev.eta_minutes
+                    && pct > 0
+                {
+                    let eta_mins = match eta {
+                        BatteryEta::Measured(m) | BatteryEta::Estimated(m) => m,
+                    };
+                    if eta_mins > 0 {
+                        let drain_hr = (pct as f64) / (eta_mins as f64 / 60.0);
+                        let full_hrs = (100.0 / drain_hr).round() as u32;
+                        Some((drain_hr, full_hrs))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let meta_text = match (dev.since_charge_mins, rate_stats) {
+                    (Some(since_m), Some((drain_hr, _))) => Some(format!(
+                        "{}: {} · ~{:.1}%/h",
+                        s_tr.since_charge_prefix,
+                        format_duration_short(since_m),
+                        drain_hr
+                    )),
+                    (Some(since_m), None) => Some(format!(
                         "{}: {}",
                         s_tr.since_charge_prefix,
                         format_duration_short(since_m)
-                    );
+                    )),
+                    (None, Some((drain_hr, full_hrs))) => Some(format!(
+                        "~{:.1}%/h · ~{} {}",
+                        drain_hr, full_hrs, s_tr.life_suffix
+                    )),
+                    (None, None) => None,
+                };
+                if let Some(meta) = meta_text {
                     let mut meta_rc = RECT {
                         left: card_rc.left + s(12),
                         top: card_rc.top + s(68),
-                        right: card_rc.right - s(86),
+                        right: card_rc.right - s(122),
                         bottom: card_rc.bottom - s(4),
                     };
                     draw_text(
@@ -1643,16 +1680,67 @@ unsafe fn paint_settings_view(
             &mut state.setting_hits,
         );
         y += s(34);
-        draw_toggle_row(
-            mem_dc,
-            y,
-            s_tr.menu_compact_bar,
-            state.config.compact_bar,
-            CMD_TOGGLE_COMPACT,
-            state.hover,
-            &mut state.setting_hits,
-        );
-        y += s(34);
+        // Taskbar Style row (Full / Compact / PercentOnly)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(112),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.style_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let pw = s(64);
+            let mut rx = row_rc.right - s(8);
+            for (cmd, st, lbl) in [
+                (
+                    CMD_STYLE_PERCENT,
+                    TaskbarStyle::PercentOnly,
+                    s_tr.style_percent,
+                ),
+                (CMD_STYLE_COMPACT, TaskbarStyle::Compact, s_tr.style_compact),
+                (CMD_STYLE_FULL, TaskbarStyle::Full, s_tr.style_full),
+            ] {
+                let pr = RECT {
+                    left: rx - pw,
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    lbl,
+                    state.config.taskbar_style == st,
+                    state.hover == HoverTarget::SettingItem(idx),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(4);
+            }
+            y += s(34);
+        }
         draw_toggle_row(
             mem_dc,
             y,
@@ -2019,6 +2107,26 @@ unsafe fn paint_settings_view(
             y += s(34);
         }
 
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.hotkey_label,
+            state.config.global_hotkey_enabled,
+            CMD_TOGGLE_HOTKEY,
+            state.hover,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.export_json_label,
+            state.config.export_status_json,
+            CMD_TOGGLE_EXPORT_JSON,
+            state.hover,
+            &mut state.setting_hits,
+        );
+        y += s(34);
         draw_toggle_row(
             mem_dc,
             y,

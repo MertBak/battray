@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::config::{TaskbarPosition, is_system_light_theme};
+use crate::config::{TaskbarPosition, TaskbarStyle, is_system_light_theme};
 use crate::icon::battery_bar_rgb;
 use crate::model::{DeviceBattery, DeviceKind};
 
@@ -475,12 +475,13 @@ struct BarState {
     docked_parent: HWND,
     devices: Vec<DeviceBattery>,
     enabled: bool,
-    compact_mode: bool,
+    style: TaskbarStyle,
     monochrome: bool,
     low_battery_threshold: u8,
     device_thresholds: HashMap<String, u8>,
     position: TaskbarPosition,
     monitor_idx: u8,
+    pulse_phase: bool,
     visible: bool,
     intentionally_hiding: bool,
     hovered_chip: Option<usize>,
@@ -491,7 +492,7 @@ struct BarState {
     last_x: i32,
     last_y: i32,
     last_light: bool,
-    last_compact: bool,
+    last_style: TaskbarStyle,
     last_monochrome: bool,
     last_low_thresh: u8,
     last_position: TaskbarPosition,
@@ -547,12 +548,13 @@ impl TaskbarWidget {
                 docked_parent,
                 devices: Vec::new(),
                 enabled,
-                compact_mode: false,
+                style: TaskbarStyle::Full,
                 monochrome: false,
                 low_battery_threshold: 20,
                 device_thresholds: HashMap::new(),
                 position: TaskbarPosition::Right,
                 monitor_idx: 0,
+                pulse_phase: false,
                 visible: false,
                 intentionally_hiding: false,
                 hovered_chip: None,
@@ -563,7 +565,7 @@ impl TaskbarWidget {
                 last_x: i32::MIN,
                 last_y: i32::MIN,
                 last_light: is_system_light_theme(),
-                last_compact: false,
+                last_style: TaskbarStyle::Full,
                 last_monochrome: false,
                 last_low_thresh: 20,
                 last_position: TaskbarPosition::Right,
@@ -588,7 +590,7 @@ impl TaskbarWidget {
     pub fn set_appearance(
         &mut self,
         enabled: bool,
-        compact_mode: bool,
+        style: TaskbarStyle,
         monochrome: bool,
         low_battery_threshold: u8,
         device_thresholds: &HashMap<String, u8>,
@@ -596,7 +598,7 @@ impl TaskbarWidget {
         monitor_idx: u8,
     ) {
         self.state.enabled = enabled;
-        self.state.compact_mode = compact_mode;
+        self.state.style = style;
         self.state.monochrome = monochrome;
         self.state.low_battery_threshold = low_battery_threshold;
         self.state.device_thresholds = device_thresholds.clone();
@@ -620,7 +622,15 @@ impl TaskbarWidget {
         }
         let light = is_system_light_theme();
         let theme_changed = light != self.state.last_light;
-        self.redraw_and_anchor(theme_changed);
+        let has_critical = self.state.devices.iter().any(|d| {
+            !d.is_charging() && !d.is_sleeping() && matches!(d.percent, Some(p) if p <= 10)
+        });
+        if has_critical {
+            self.state.pulse_phase = !self.state.pulse_phase;
+        } else {
+            self.state.pulse_phase = false;
+        }
+        self.redraw_and_anchor(theme_changed || has_critical);
     }
 
     /// Ultra-fast Z-order guard triggered immediately by WinEvent hook.
@@ -713,8 +723,8 @@ impl TaskbarWidget {
         let bar_h = (tb_h - scale(10)).clamp(scale(28), scale(40));
 
         let count = self.state.devices.len().min(5);
-        let compact = self.state.compact_mode;
-        let chip_gap = scale(if compact { 4 } else { 6 });
+        let style = self.state.style;
+        let chip_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
         let pad_x = scale(2);
         let bar_w = if count == 0 {
             scale(74)
@@ -724,7 +734,7 @@ impl TaskbarWidget {
                 .devices
                 .iter()
                 .take(count)
-                .map(|d| chip_width_for(d, dpi, compact))
+                .map(|d| chip_width_for(d, dpi, style))
                 .sum();
             pad_x * 2 + sum_w + ((count as i32 - 1).max(0)) * chip_gap
         };
@@ -779,7 +789,7 @@ impl TaskbarWidget {
             self.state.visible = true;
         }
 
-        let appearance_changed = self.state.compact_mode != self.state.last_compact
+        let appearance_changed = self.state.style != self.state.last_style
             || self.state.monochrome != self.state.last_monochrome
             || self.state.low_battery_threshold != self.state.last_low_thresh
             || self.state.position != self.state.last_position
@@ -795,7 +805,7 @@ impl TaskbarWidget {
             self.state.last_w = bar_w;
             self.state.last_h = bar_h;
             self.state.last_light = light;
-            self.state.last_compact = self.state.compact_mode;
+            self.state.last_style = self.state.style;
             self.state.last_monochrome = self.state.monochrome;
             self.state.last_low_thresh = self.state.low_battery_threshold;
             self.state.last_position = self.state.position;
@@ -1104,7 +1114,8 @@ fn paint_layered_bar(
     state.chip_rects.clear();
 
     let count = state.devices.len().min(5);
-    let compact = state.compact_mode;
+    let style = state.style;
+    let compact = style != TaskbarStyle::Full;
     let low_thresh = state.low_battery_threshold;
     let pad_x = s(2);
     let chip_gap = s(if compact { 4 } else { 6 });
@@ -1119,7 +1130,7 @@ fn paint_layered_bar(
         };
         state.chip_rects.push(r);
         let hovered = state.hovered_chip == Some(0);
-        draw_chip_bg(&mut canvas, &r, radius, light, hovered, false);
+        draw_chip_bg(&mut canvas, &r, radius, light, hovered, false, false);
         let mask = render_text_mask(r.right - r.left, r.bottom - r.top, s(12), "BatTray", true);
         let (tr, tg, tb) = if light { (45, 45, 55) } else { (220, 222, 230) };
         canvas.blit_mask_rect(
@@ -1139,7 +1150,7 @@ fn paint_layered_bar(
         let mut cursor_x = pad_x;
 
         for (i, dev) in state.devices.iter().take(count).enumerate() {
-            let chip_w = chip_width_for(dev, dpi, compact);
+            let chip_w = chip_width_for(dev, dpi, style);
             let r = RECT {
                 left: cursor_x,
                 top: s(1),
@@ -1157,14 +1168,73 @@ fn paint_layered_bar(
             let is_low = !dev.is_charging()
                 && !dev.is_sleeping()
                 && matches!(dev.percent, Some(p) if p <= dev_low_thresh);
+            let is_critical_pulse = state.pulse_phase
+                && !dev.is_charging()
+                && !dev.is_sleeping()
+                && matches!(dev.percent, Some(p) if p <= 10);
             let hovered = state.hovered_chip == Some(i);
-            draw_chip_bg(&mut canvas, &r, radius, light, hovered, is_low);
+            draw_chip_bg(
+                &mut canvas,
+                &r,
+                radius,
+                light,
+                hovered,
+                is_low,
+                is_critical_pulse,
+            );
 
             let (br, bg_c, bb) = if state.monochrome && !is_low {
                 if light { (36, 36, 44) } else { (236, 238, 244) }
             } else {
                 battery_bar_rgb(dev.percent, dev.status)
             };
+
+            let label = match dev.percent {
+                Some(p) if dev.is_charging() => format!("⚡{}%", p),
+                Some(p) => format!("{}%", p),
+                None => "—".to_string(),
+            };
+            let (tr, tg, tb, ta) = if is_low {
+                if light {
+                    (220, 38, 38, 255)
+                } else {
+                    (252, 165, 165, 255)
+                }
+            } else if dev.is_sleeping() {
+                if light {
+                    (110, 115, 128, 210)
+                } else {
+                    (170, 175, 188, 210)
+                }
+            } else if dev.is_charging() && !state.monochrome {
+                if light {
+                    (2, 132, 199, 255)
+                } else {
+                    (125, 211, 252, 255)
+                }
+            } else if light {
+                (24, 24, 28, 255)
+            } else {
+                (248, 248, 252, 255)
+            };
+
+            if style == TaskbarStyle::PercentOnly {
+                let txt_w = (r.right - r.left - s(6)).max(s(22));
+                let txt_h = (r.bottom - r.top - s(2)).max(s(14));
+                let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, true);
+                canvas.blit_mask_rect(
+                    &txt_mask,
+                    txt_w,
+                    txt_h,
+                    r.left + s(3),
+                    r.top + s(1),
+                    tr,
+                    tg,
+                    tb,
+                    ta,
+                );
+                continue;
+            }
 
             // Device vector icon on the left side of the chip
             let icon_x = r.left + s(if compact { 6 } else { 7 });
@@ -1189,42 +1259,14 @@ fn paint_layered_bar(
             canvas.blit_mask_rect(&icon_mask, icon_sz, icon_sz, icon_x, icon_y, ir, ig, ib, ia);
 
             // Live percentage text to the right of the icon
-            let label = match dev.percent {
-                Some(p) if dev.is_charging() => format!("⚡{}%", p),
-                Some(p) => format!("{}%", p),
-                None => "—".to_string(),
-            };
             let txt_x = icon_x + icon_sz + s(if compact { 4 } else { 5 });
             let txt_w = (r.right - s(if compact { 4 } else { 6 }) - txt_x).max(s(22));
             let txt_h = (r.bottom - r.top - if compact { s(2) } else { s(5) }).max(s(14));
             let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, false);
-            let (tr, tg, tb, ta) = if is_low {
-                if light {
-                    (220, 38, 38, 255)
-                } else {
-                    (252, 165, 165, 255)
-                }
-            } else if dev.is_sleeping() {
-                if light {
-                    (110, 115, 128, 210)
-                } else {
-                    (170, 175, 188, 210)
-                }
-            } else if dev.is_charging() && !state.monochrome {
-                if light {
-                    (2, 132, 199, 255)
-                } else {
-                    (125, 211, 252, 255)
-                }
-            } else if light {
-                (24, 24, 28, 255)
-            } else {
-                (248, 248, 252, 255)
-            };
             canvas.blit_mask_rect(&txt_mask, txt_w, txt_h, txt_x, r.top + s(1), tr, tg, tb, ta);
 
-            // Crisp bottom battery level bar inside the chip (omitted in Compact Mode)
-            if !compact {
+            // Crisp bottom battery level bar inside the chip (Full style only)
+            if style == TaskbarStyle::Full {
                 let bar_x0 = (r.left + s(7)) as f32;
                 let bar_x1 = (r.right - s(7)) as f32;
                 let bar_y1 = (r.bottom - s(3)) as f32;
@@ -1305,14 +1347,28 @@ fn paint_layered_bar(
     }
 }
 
-fn chip_width_for(dev: &DeviceBattery, dpi: u32, compact: bool) -> i32 {
+fn chip_width_for(dev: &DeviceBattery, dpi: u32, style: TaskbarStyle) -> i32 {
+    if style == TaskbarStyle::PercentOnly {
+        let base = match dev.percent {
+            Some(p) if p >= 100 => 48,
+            Some(p) if p >= 10 => 42,
+            Some(_) => 36,
+            None => 32,
+        };
+        let extra = if dev.is_charging() { 14 } else { 0 };
+        return (((base + extra) as f32) * (dpi as f32) / 96.0).round() as i32;
+    }
     let base = match dev.percent {
         Some(p) if p >= 100 => 78,
         Some(p) if p >= 10 => 70,
         Some(_) => 62,
         None => 56,
     };
-    let compact_adj = if compact { -8 } else { 0 };
+    let compact_adj = if style == TaskbarStyle::Compact {
+        -8
+    } else {
+        0
+    };
     let extra = if dev.is_charging() { 16 } else { 0 };
     (((base + compact_adj + extra) as f32) * (dpi as f32) / 96.0).round() as i32
 }
@@ -1324,9 +1380,12 @@ fn draw_chip_bg(
     light: bool,
     hovered: bool,
     is_low: bool,
+    is_critical_pulse: bool,
 ) {
     let (fr, fg, fb, fa) = if is_low {
-        if hovered {
+        if is_critical_pulse {
+            (239, 68, 68, 72)
+        } else if hovered {
             (239, 68, 68, 52)
         } else {
             (239, 68, 68, 34)
@@ -1340,7 +1399,18 @@ fn draw_chip_bg(
         }
     };
     let (br, bg, bb, ba) = if is_low {
-        (248, 113, 113, if hovered { 130 } else { 90 })
+        (
+            248,
+            113,
+            113,
+            if is_critical_pulse {
+                185
+            } else if hovered {
+                130
+            } else {
+                90
+            },
+        )
     } else if light {
         (0, 0, 0, if hovered { 34 } else { 18 })
     } else {

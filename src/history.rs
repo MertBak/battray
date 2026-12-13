@@ -9,11 +9,14 @@ const MAX_SPARKLINE_POINTS: usize = 12;
 const SEVEN_DAYS_SECS: u64 = 7 * 24 * 3600;
 const MIN_RATE_PCT_PER_HR: f32 = 0.15;
 const MAX_RATE_PCT_PER_HR: f32 = 60.0;
+const MIN_CHARGE_PCT_PER_HR: f32 = 10.0;
+const MAX_CHARGE_PCT_PER_HR: f32 = 300.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct DeviceHistoryEntry {
     pub last_charged_unix: u64,
     pub drain_pct_per_hour: Option<f32>,
+    pub charge_pct_per_hour: Option<f32>,
     pub samples: Vec<(u64, u8)>,
 }
 
@@ -102,11 +105,16 @@ impl BatteryHistory {
                     }
                 }
             }
+            let charge_pct_per_hour = parts
+                .next()
+                .and_then(|s| s.parse::<f32>().ok())
+                .filter(|r| (MIN_CHARGE_PCT_PER_HR..=MAX_CHARGE_PCT_PER_HR).contains(r));
             entries.insert(
                 key,
                 DeviceHistoryEntry {
                     last_charged_unix,
                     drain_pct_per_hour,
+                    charge_pct_per_hour,
                     samples,
                 },
             );
@@ -130,17 +138,22 @@ impl BatteryHistory {
                 .drain_pct_per_hour
                 .map(|r| format!("{:.3}", r))
                 .unwrap_or_default();
+            let charge_str = entry
+                .charge_pct_per_hour
+                .map(|r| format!("{:.3}", r))
+                .unwrap_or_default();
             let samples_str: Vec<String> = entry
                 .samples
                 .iter()
                 .map(|(ts, pct)| format!("{}:{}", ts, pct))
                 .collect();
             out.push_str(&format!(
-                "{}={}|{}|{}\n",
+                "{}={}|{}|{}|{}\n",
                 sanitize_key(key),
                 entry.last_charged_unix,
                 rate_str,
-                samples_str.join(",")
+                samples_str.join(","),
+                charge_str
             ));
         }
         out
@@ -234,6 +247,16 @@ impl BatteryHistory {
         }
     }
 
+    pub fn baseline_charge_rate(kind: DeviceKind) -> f32 {
+        match kind {
+            DeviceKind::Mouse => 60.0,
+            DeviceKind::Headset => 45.0,
+            DeviceKind::Keyboard => 35.0,
+            DeviceKind::Gamepad => 45.0,
+            DeviceKind::Speaker | DeviceKind::Phone | DeviceKind::Bluetooth => 50.0,
+        }
+    }
+
     /// Record a new telemetry observation and return `(eta_minutes, since_charge_mins, sparkline_points)`.
     pub fn record_and_compute(
         &mut self,
@@ -247,7 +270,7 @@ impl BatteryHistory {
         let entry = self.entries.entry(key.to_string()).or_default();
 
         match status {
-            ChargeStatus::Charging | ChargeStatus::Full => {
+            ChargeStatus::Full => {
                 entry.last_charged_unix = now_unix;
                 if let Some(p) = pct {
                     let changed = entry.samples.last().is_none_or(|&(_, lp)| lp != p);
@@ -259,6 +282,57 @@ impl BatteryHistory {
                 trim_samples(&mut entry.samples, now_unix);
                 let spark = sparkline_from(&entry.samples);
                 return (None, None, spark);
+            }
+            ChargeStatus::Charging => {
+                entry.last_charged_unix = now_unix;
+                if let Some(p) = pct {
+                    let should_push = entry
+                        .samples
+                        .last()
+                        .is_none_or(|&(lt, lp)| p != lp || now_unix.saturating_sub(lt) >= 180);
+                    if should_push {
+                        let pct_changed = entry.samples.last().is_none_or(|&(_, lp)| lp != p);
+                        entry.samples.push((now_unix, p));
+                        if pct_changed {
+                            self.dirty = true;
+                        }
+                    }
+                    trim_samples(&mut entry.samples, now_unix);
+
+                    if let Some(live_rate) = compute_live_charge_rate(&entry.samples) {
+                        let was_none = entry.charge_pct_per_hour.is_none();
+                        let prev = entry
+                            .charge_pct_per_hour
+                            .unwrap_or_else(|| Self::baseline_charge_rate(kind));
+                        let updated = (0.35 * live_rate + 0.65 * prev)
+                            .clamp(MIN_CHARGE_PCT_PER_HR, MAX_CHARGE_PCT_PER_HR);
+                        entry.charge_pct_per_hour = Some(updated);
+                        self.dirty = true;
+                        if was_none {
+                            self.force_save = true;
+                        }
+                    }
+
+                    let is_measured = entry.charge_pct_per_hour.is_some();
+                    let effective_rate = entry
+                        .charge_pct_per_hour
+                        .unwrap_or_else(|| Self::baseline_charge_rate(kind));
+                    let eta = if p < 100 && effective_rate > 0.0 {
+                        let mins =
+                            (((100 - p) as f64 / effective_rate as f64) * 60.0).round() as u32;
+                        (2..=600).contains(&mins).then_some(if is_measured {
+                            BatteryEta::Measured(mins)
+                        } else {
+                            BatteryEta::Estimated(mins)
+                        })
+                    } else {
+                        None
+                    };
+                    let spark = sparkline_from(&entry.samples);
+                    return (eta, None, spark);
+                }
+                trim_samples(&mut entry.samples, now_unix);
+                return (None, None, sparkline_from(&entry.samples));
             }
             ChargeStatus::Discharging => {
                 if let Some(p) = pct {
@@ -379,6 +453,34 @@ fn compute_live_drain_rate(samples: &[(u64, u8)]) -> Option<f32> {
         .then_some(rate_f32)
 }
 
+/// Compute live `% per hour` charging slope from the trailing monotonically non-decreasing tail.
+fn compute_live_charge_rate(samples: &[(u64, u8)]) -> Option<f32> {
+    if samples.len() < 2 {
+        return None;
+    }
+    let &(t_last, p_last) = samples.last()?;
+    let mut start_idx = samples.len() - 1;
+    while start_idx > 0 {
+        let prev_p = samples[start_idx - 1].1;
+        let cur_p = samples[start_idx].1;
+        if prev_p > cur_p {
+            break;
+        }
+        start_idx -= 1;
+    }
+    let (t_first, p_first) = samples[start_idx];
+    let elapsed_secs = t_last.saturating_sub(t_first);
+    let rise = p_last.saturating_sub(p_first);
+    if !((elapsed_secs >= 180 && rise >= 2) || (elapsed_secs >= 360 && rise >= 1)) {
+        return None;
+    }
+    let rate = (rise as f64) * 3600.0 / (elapsed_secs as f64);
+    let rate_f32 = rate as f32;
+    (MIN_CHARGE_PCT_PER_HR..=MAX_CHARGE_PCT_PER_HR)
+        .contains(&rate_f32)
+        .then_some(rate_f32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +494,7 @@ mod tests {
             DeviceHistoryEntry {
                 last_charged_unix: 1_700_000_000,
                 drain_pct_per_hour: Some(2.5),
+                charge_pct_per_hour: Some(55.0),
                 samples: vec![(1_700_000_100, 95), (1_700_003_700, 92)],
             },
         );
@@ -400,7 +503,35 @@ mod tests {
         let e = parsed.entries.get("Mouse:razer viper v3 pro").unwrap();
         assert_eq!(e.last_charged_unix, 1_700_000_000);
         assert!((e.drain_pct_per_hour.unwrap() - 2.5).abs() < 0.01);
+        assert!((e.charge_pct_per_hour.unwrap() - 55.0).abs() < 0.01);
         assert_eq!(e.samples, vec![(1_700_000_100, 95), (1_700_003_700, 92)]);
+    }
+
+    #[test]
+    fn computes_charging_eta_baseline_and_measured() {
+        let mut hist = BatteryHistory::ephemeral();
+        let key = "Mouse:test";
+        // Baseline 60%/hr -> 40% remaining = 40 mins estimated
+        let (eta0, _, _) = hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Test Mouse",
+            1000,
+            Some(60),
+            ChargeStatus::Charging,
+        );
+        assert_eq!(eta0, Some(BatteryEta::Estimated(40)));
+
+        // 10 mins later at 70% -> live 60%/hr blended with 60%/hr = 60%/hr -> 30 mins measured
+        let (eta1, _, _) = hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Test Mouse",
+            1600,
+            Some(70),
+            ChargeStatus::Charging,
+        );
+        assert_eq!(eta1, Some(BatteryEta::Measured(30)));
     }
 
     #[test]

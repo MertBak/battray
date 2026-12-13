@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{AppConfig, is_system_light_theme, promote_unconfigured_tray_icons};
-use crate::i18n::{format_eta, format_percent, tr};
+use crate::i18n::{format_charge_eta, format_eta, format_percent, tr};
 use crate::icon::create_battery_icon;
 use crate::model::{ChargeStatus, DeviceBattery};
 use crate::taskbar_bar::is_fullscreen_game_active;
@@ -40,6 +40,9 @@ pub const CMD_LOW_THRESH_20: u32 = 1013;
 pub const CMD_LOW_THRESH_30: u32 = 1014;
 pub const CMD_POS_RIGHT: u32 = 1015;
 pub const CMD_POS_LEFT: u32 = 1016;
+pub const CMD_STYLE_FULL: u32 = 1017;
+pub const CMD_STYLE_COMPACT: u32 = 1018;
+pub const CMD_STYLE_PERCENT: u32 = 1019;
 pub const CMD_CHECK_UPDATES: u32 = 1022;
 pub const CMD_INTERVAL_30: u32 = 1030;
 pub const CMD_INTERVAL_60: u32 = 1060;
@@ -48,6 +51,8 @@ pub const CMD_INTERVAL_300: u32 = 1300;
 pub const CMD_REPORT_DEVICE: u32 = 1044;
 pub const CMD_TOGGLE_MONOCHROME: u32 = 1045;
 pub const CMD_TOGGLE_SOUND: u32 = 1046;
+pub const CMD_TOGGLE_HOTKEY: u32 = 1047;
+pub const CMD_TOGGLE_EXPORT_JSON: u32 = 1048;
 pub const CMD_LANG_AUTO: u32 = 1050;
 pub const CMD_LANG_TR: u32 = 1051;
 pub const CMD_LANG_EN: u32 = 1052;
@@ -415,7 +420,10 @@ fn format_single_tooltip(d: &DeviceBattery) -> String {
     };
     let s = tr();
     let extra = match d.status {
-        ChargeStatus::Charging => " ⚡".to_string(),
+        ChargeStatus::Charging => match d.eta_minutes {
+            Some(eta) => format!(" ⚡ · {}", format_charge_eta(eta)),
+            None => " ⚡".to_string(),
+        },
         ChargeStatus::Sleeping => format!(" ({})", s.sleeping),
         ChargeStatus::Discharging => match d.eta_minutes {
             Some(mins) => format!(" ({})", format_eta(mins)),
@@ -438,7 +446,10 @@ fn format_summary_tooltip(devices: &[DeviceBattery]) -> String {
             None => "—".to_string(),
         };
         let suffix = match d.status {
-            ChargeStatus::Charging => " ⚡".to_string(),
+            ChargeStatus::Charging => match d.eta_minutes {
+                Some(eta) => format!(" ⚡ · {}", format_charge_eta(eta)),
+                None => " ⚡".to_string(),
+            },
             ChargeStatus::Sleeping => format!(" ({})", s.sleeping),
             ChargeStatus::Discharging => match d.eta_minutes {
                 Some(mins) => format!(" · {}", format_eta(mins)),

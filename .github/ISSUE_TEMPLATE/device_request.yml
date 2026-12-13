@@ -1,41 +1,40 @@
-name: Request New Wireless Device Support
-description: Suggest a wireless mouse, headset, keyboard, or controller to add to BatTray.
-title: "[Device Request]: "
-labels: ["device-request"]
+name: New Device Support Request
+description: Request battery support for a wireless mouse, headset, keyboard, or controller
+title: "[Device]: "
+labels: ["enhancement", "hardware"]
 body:
   - type: markdown
     attributes:
       value: |
-        Please share your device details and the output of `.\battray.exe --dump-hid` (it never prints serial numbers).
+        Thanks for helping expand **BatTray** hardware support!
+        In BatTray Settings (`⚙`), click **Report Device** — it automatically copies your privacy-safe HID dump (zero serial numbers) to your clipboard.
   - type: input
-    id: brand
+    id: device_name
     attributes:
-      label: Brand
-      placeholder: e.g., Logitech, ASUS ROG, Lamzu, Keychron, HyperX
-    validations:
-      required: true
-  - type: input
-    id: model
-    attributes:
-      label: Exact Model Name
-      placeholder: e.g., Lamzu Maya X 8K, HyperX Cloud III S Wireless
+      label: Device Brand & Model
+      placeholder: e.g. Logitech G Pro X 2 / Wooting / Endgame Gear OP1w 4k
     validations:
       required: true
   - type: dropdown
     id: connection
     attributes:
-      label: Connection Type
+      label: Connection Mode
       options:
         - 2.4 GHz Wireless Dongle
-        - Bluetooth
-        - USB Wired (Charging)
+        - Bluetooth / BLE
+        - Wired USB (Charging)
     validations:
       required: true
   - type: textarea
-    id: dump_hid
+    id: hid_dump
     attributes:
-      label: Output of `battray.exe --probe --dump-hid`
-      description: Run `.\battray.exe --probe --dump-hid` in PowerShell while your device is turned on and paste the output here.
+      label: BatTray HID Dump (`--dump-hid` or Report Device)
+      description: Paste (Ctrl+V) the output copied by Report Device or `battray.exe --dump-hid`.
       render: text
     validations:
       required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Notes
+      placeholder: Does the official vendor app show battery % while connected this way?

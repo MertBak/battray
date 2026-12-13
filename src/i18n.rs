@@ -174,6 +174,13 @@ pub struct Strings {
     pub report_copied_body: &'static str,
     pub update_install_failed_title: &'static str,
     pub update_install_failed_body: &'static str,
+    pub style_label: &'static str,
+    pub style_full: &'static str,
+    pub style_compact: &'static str,
+    pub style_percent: &'static str,
+    pub hotkey_label: &'static str,
+    pub export_json_label: &'static str,
+    pub life_suffix: &'static str,
 }
 
 const TR: Strings = Strings {
@@ -255,6 +262,13 @@ const TR: Strings = Strings {
     report_copied_body: "Açılan GitHub sayfasına yapıştırıp (Ctrl+V) cihaz desteği isteyebilirsiniz.",
     update_install_failed_title: "Otomatik Güncelleme",
     update_install_failed_body: "Manuel indirmeniz için GitHub sürüm sayfası açıldı.",
+    style_label: "Stil",
+    style_full: "Tam",
+    style_compact: "Kompakt",
+    style_percent: "Yüzde",
+    hotkey_label: "Kısayol (Ctrl+Alt+B)",
+    export_json_label: "status.json (OBS / Deck)",
+    life_suffix: "sa ömür",
 };
 
 const EN: Strings = Strings {
@@ -336,6 +350,13 @@ const EN: Strings = Strings {
     report_copied_body: "Paste (Ctrl+V) into the opened GitHub issue to request support.",
     update_install_failed_title: "Auto-Update Fallback",
     update_install_failed_body: "Opened GitHub release page so you can download manually.",
+    style_label: "Style",
+    style_full: "Full",
+    style_compact: "Compact",
+    style_percent: "Text",
+    hotkey_label: "Hotkey (Ctrl+Alt+B)",
+    export_json_label: "Export status.json (OBS)",
+    life_suffix: "h life",
 };
 
 const DE: Strings = Strings {
@@ -417,6 +438,13 @@ const DE: Strings = Strings {
     report_copied_body: "Fügen Sie ihn (Strg+V) im geöffneten GitHub-Issue ein.",
     update_install_failed_title: "Update-Hinweis",
     update_install_failed_body: "GitHub-Release-Seite zum manuellen Download geöffnet.",
+    style_label: "Stil",
+    style_full: "Voll",
+    style_compact: "Kompakt",
+    style_percent: "Text",
+    hotkey_label: "Hotkey (Strg+Alt+B)",
+    export_json_label: "status.json (OBS / Deck)",
+    life_suffix: "Std.",
 };
 
 const ES: Strings = Strings {
@@ -498,6 +526,13 @@ const ES: Strings = Strings {
     report_copied_body: "Pégalo (Ctrl+V) en el issue de GitHub abierto.",
     update_install_failed_title: "Actualización",
     update_install_failed_body: "Se abrió la página de GitHub para descarga manual.",
+    style_label: "Estilo",
+    style_full: "Completo",
+    style_compact: "Compacto",
+    style_percent: "Texto",
+    hotkey_label: "Atajo (Ctrl+Alt+B)",
+    export_json_label: "Exportar status.json",
+    life_suffix: "h vida",
 };
 
 const RU: Strings = Strings {
@@ -579,6 +614,13 @@ const RU: Strings = Strings {
     report_copied_body: "Вставьте (Ctrl+V) в открытый GitHub Issue.",
     update_install_failed_title: "Обновление",
     update_install_failed_body: "Открыта страница релиза GitHub для ручной загрузки.",
+    style_label: "Стиль",
+    style_full: "Полный",
+    style_compact: "Компакт",
+    style_percent: "Текст",
+    hotkey_label: "Хоткей (Ctrl+Alt+B)",
+    export_json_label: "Экспорт status.json",
+    life_suffix: "ч",
 };
 
 const JA: Strings = Strings {
@@ -660,6 +702,13 @@ const JA: Strings = Strings {
     report_copied_body: "開いたGitHub Issueに貼り付けて(Ctrl+V)ください。",
     update_install_failed_title: "アップデート",
     update_install_failed_body: "手動ダウンロード用にGitHubページを開きました。",
+    style_label: "スタイル",
+    style_full: "フル",
+    style_compact: "コンパクト",
+    style_percent: "数値",
+    hotkey_label: "ショートカット (Ctrl+Alt+B)",
+    export_json_label: "status.json 出力 (OBS)",
+    life_suffix: "時間",
 };
 
 pub fn tr() -> &'static Strings {
@@ -792,6 +841,59 @@ pub fn format_eta(eta: BatteryEta) -> String {
     format_eta_for(lang(), eta)
 }
 
+pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
+    match eta {
+        BatteryEta::Measured(minutes) => {
+            if minutes >= 60 {
+                let hrs = (minutes + 30) / 60;
+                match l {
+                    Lang::Tr => format!("~{} sa → %100", hrs),
+                    Lang::De => format!("~{} Std. bis 100%", hrs),
+                    Lang::Es => format!("~{} h a 100%", hrs),
+                    Lang::Ru => format!("~{} ч до 100%", hrs),
+                    Lang::Ja => format!("満充電まで約{}時間", hrs),
+                    Lang::En => format!("~{}h to 100%", hrs),
+                }
+            } else {
+                match l {
+                    Lang::Tr => format!("~{} dk → %100", minutes),
+                    Lang::De => format!("~{} Min. bis 100%", minutes),
+                    Lang::Es => format!("~{} min a 100%", minutes),
+                    Lang::Ru => format!("~{} мин до 100%", minutes),
+                    Lang::Ja => format!("満充電まで約{}分", minutes),
+                    Lang::En => format!("~{}m to 100%", minutes),
+                }
+            }
+        }
+        BatteryEta::Estimated(minutes) => {
+            if minutes >= 60 {
+                let hrs = (minutes + 30) / 60;
+                match l {
+                    Lang::Tr => format!("~{} sa → %100 (tahmini)", hrs),
+                    Lang::De => format!("~{} Std. (gesch.)", hrs),
+                    Lang::Es => format!("~{} h (est.)", hrs),
+                    Lang::Ru => format!("~{} ч (прим.)", hrs),
+                    Lang::Ja => format!("約{}時間(推定)", hrs),
+                    Lang::En => format!("~{}h to 100% (est.)", hrs),
+                }
+            } else {
+                match l {
+                    Lang::Tr => format!("~{} dk → %100 (tahmini)", minutes),
+                    Lang::De => format!("~{} Min. (gesch.)", minutes),
+                    Lang::Es => format!("~{} min (est.)", minutes),
+                    Lang::Ru => format!("~{} мин (прим.)", minutes),
+                    Lang::Ja => format!("約{}分(推定)", minutes),
+                    Lang::En => format!("~{}m to 100% (est.)", minutes),
+                }
+            }
+        }
+    }
+}
+
+pub fn format_charge_eta(eta: BatteryEta) -> String {
+    format_charge_eta_for(lang(), eta)
+}
+
 pub fn format_duration_short_for(l: Lang, minutes: u32) -> String {
     let days = minutes / (24 * 60);
     let hrs = (minutes % (24 * 60)) / 60;
@@ -879,6 +981,14 @@ mod tests {
         assert_eq!(
             format_eta_for(Lang::En, BatteryEta::Estimated(2592)),
             "~43h (est.)"
+        );
+        assert_eq!(
+            format_charge_eta_for(Lang::Tr, BatteryEta::Measured(25)),
+            "~25 dk → %100"
+        );
+        assert_eq!(
+            format_charge_eta_for(Lang::En, BatteryEta::Estimated(45)),
+            "~45m to 100% (est.)"
         );
     }
 

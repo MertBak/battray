@@ -23,9 +23,9 @@
 
 Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-| Metric | BatTray v1.6.0 (Release) |
+| Metric | BatTray v1.7.0 (Release) |
 | :--- | :--- |
-| **Executable Size** | **~582 KB** (single standalone `.exe` with embedded multi-res icon) |
+| **Executable Size** | **~593 KB** (single standalone `.exe` with embedded multi-res icon) |
 | **Private RAM** | **~1.8 – 2.2 MB** (~7 GDI / ~8 USER handles) |
 | **Idle CPU** | **0.0%** (event-driven `Condvar` + Win32 message loop) |
 | **GPU / VRAM** | **0%** (pure CPU per-pixel layered GDI, zero D3D/WebView) |
@@ -35,11 +35,11 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 
 ## Features
 
-- **Native Expanded, Compact & Monochrome Taskbar Widget (Multi-Monitor + Left/Right Placement)**: Docked directly inside `Shell_TrayWnd` (`WS_CHILD | WS_EX_LAYERED` + `UpdateLayeredWindow`) with per-pixel transparency — shows each wireless device side-by-side with a crisp vector icon, live percentage, charging bolt, and optional progress bar (switchable to **Compact Taskbar Mode** or **Monochrome Taskbar Mode** matching Windows 11 system icons). Choose **Left** or **Right** taskbar placement and pick which monitor displays the widget on multi-monitor setups.
-- **Redesigned Windows 11 Fluent Flyout, In-App Settings (`⚙`), Persistent ETA & Sparkline**: Left-click the taskbar widget to view full device names, connection types (`2.4 GHz`, `Bluetooth`, `USB`), progress bars, **persistent estimated remaining battery time** (`~12h left` once calibrated or `~43h (est.)` before the first live drop, saved across restarts in `%APPDATA%\BatTray\history.ini`), **Since Last Charge** duration, a **mini battery discharge sparkline**, per-device alert threshold pills (`10/15/20/30%`), and quick card actions (`↑` `↓` `✎`).
-- **One-Click SHA-256 Self-Updater & One-Click Report Device**: Built on Windows' native `winhttp.dll` + pure-Rust SHA-256 verification (zero extra crates) — click the update button to download, verify `SHA256SUMS.txt`, atomically swap `battray.exe`, and relaunch automatically. Missing a device? Click **Report Device** in Settings to copy a privacy-safe HID dump to your clipboard and open a pre-filled GitHub issue.
-- **Smart Hybrid Polling & Deduplication**: Defaults to a battery-friendly **180-second** quiet interval (`30s / 60s / 180s / 300s`) paired with **instant event-driven refreshes** on USB/Bluetooth connect/disconnect (`WM_DEVICECHANGE`), sleep wake (`WM_POWERBROADCAST`), popup open, and middle-click, plus wired/wireless merging and sleep caching.
-- **Per-Device Alerts, Sound, Game Quiet Mode & 7 Languages**: Customize low-battery thresholds globally or **per device** (`10% / 15% / 20% / 30%`), toggle optional **Low-Battery Sound** and **Full-Charge (100%) alerts**, enable **Quiet Mode in Fullscreen Games**, switch language live (**Auto / English / Türkçe / Deutsch / Español / Русский / 日本語**), or toggle **Start with Windows**.
+- **Native Full, Compact, Text-Only & Monochrome Taskbar Widget (Multi-Monitor + Left/Right + Critical Pulse)**: Docked directly inside `Shell_TrayWnd` (`WS_CHILD | WS_EX_LAYERED` + `UpdateLayeredWindow`) with per-pixel transparency — switch between **Full**, **Compact**, and **Text-Only** (`%`) styles, enable **Monochrome** mode matching Windows 11 system icons, pick **Left/Right** placement & monitor, and get a subtle **pulsing critical alert** at `<= 10%`.
+- **Redesigned Windows 11 Fluent Flyout, In-App Settings (`⚙`), Charging & Discharge ETA**: Press **`Ctrl + Alt + B`** (or left-click the widget) to view **discharge ETA** (`~12h left` / `~43h (est.)`), **charging ETA** (`~25m to 100%`), **Since Last Charge**, **drain rate** (`~1.3%/h`), **mini sparklines**, per-device alert threshold pills (`10/15/20/30%`), and quick card actions (`↑` `↓` `✎`).
+- **One-Click SHA-256 Self-Updater & One-Click Report Device**: Built on Windows' native `winhttp.dll` + pure-Rust SHA-256 verification (zero extra crates) — click the update button to download, verify `SHA256SUMS.txt`, atomically swap `battray.exe`, and relaunch automatically. Click **Report Device** in Settings to copy a privacy-safe HID dump and open a pre-filled GitHub issue.
+- **OBS / Stream Deck / Rainmeter JSON Export & Hybrid Polling**: Run `battray.exe --probe --json` or enable live `%APPDATA%\BatTray\status.json` export in Settings for overlays and automation. Defaults to a battery-friendly **180-second** interval paired with instant PnP/wake refreshes.
+- **Per-Device Alerts, Sound, Game Quiet Mode & 7 Languages**: Customize thresholds per device, toggle **Low-Battery Sound**, **Full-Charge (100%) alerts**, **Quiet Mode in Fullscreen Games**, switch language live (**Auto / English / Türkçe / Deutsch / Español / Русский / 日本語**), or toggle **Start with Windows**.
 - **Lightweight Update Notifications**: Built on Windows' native `winhttp.dll` (zero extra crates) — silently checks GitHub Releases at most once every 24 hours on startup (or on demand via **Check for Updates**) and lets you open new releases in one click.
 
 ---
@@ -80,13 +80,14 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 3. Left-click the widget and press **`⚙`** (or right-click → **Settings...**) to configure taskbar position/monitor, notifications, refresh interval (`180s` default), language (`Auto / English / Türkçe / ...`), **Start with Windows**, or check for updates.
 
 ### Controls
-- **Left-click**: Open / close detailed battery flyout card (click any card to pin it to the tray icon; use `↑` `↓` `✎` for quick reorder/rename; click `⚙` for in-app Settings)
+- **Left-click** or **`Ctrl + Alt + B`**: Open / close detailed battery flyout card (click any card to pin it to the tray icon; use `↑` `↓` `✎` for quick reorder/rename; click `⚙` for in-app Settings)
 - **Middle-click**: Trigger immediate battery refresh
 - **Right-click**: Open quick context menu (`Refresh`, `Settings...`, `Visible Devices`, `Check for Updates`, `Exit`)
 
 ### CLI Commands
 ```powershell
 .\battray.exe --probe          # Scan connected devices and print live battery & timing
+.\battray.exe --probe --json   # Output live device telemetry as JSON (for scripts / OBS / Stream Deck)
 .\battray.exe --dump-hid       # List connected HID interfaces (VID:PID, UsagePage) for bug reports
 .\battray.exe --check-update   # Check GitHub Releases for a newer BatTray version
 .\battray.exe --version        # Print BatTray version

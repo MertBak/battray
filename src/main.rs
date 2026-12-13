@@ -35,23 +35,26 @@ use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, Unho
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DBT_DEVNODES_CHANGED, DefWindowProcW, DispatchMessageW,
     EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, GetMessageW,
     GetWindowLongPtrW, KillTimer, LoadIconW, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW,
     PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
     TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_COMMAND, WM_DESTROY,
-    WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_MBUTTONUP, WM_POWERBROADCAST, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_MBUTTONUP, WM_POWERBROADCAST,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
 };
 
 use config::{
-    AppConfig, TaskbarPosition, apply_user_device_prefs, ensure_default_autostart,
+    AppConfig, TaskbarPosition, TaskbarStyle, apply_user_device_prefs, ensure_default_autostart,
     is_autostart_enabled, reset_config_file, set_autostart_enabled,
 };
 use hid_util::enumerate_hid_devices;
 use i18n::{LangPref, set_lang_pref, tr};
-use model::DeviceBattery;
+use model::{BatteryEta, DeviceBattery};
 use popup::{
     PopupWindow, WM_APP_POPUP_COMMAND, WM_APP_POPUP_PIN_DEVICE, WM_APP_POPUP_REFRESH,
     WM_APP_POPUP_TOGGLE_BAR,
@@ -68,8 +71,9 @@ use tray::{
     CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
     CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OPEN_SETTINGS,
     CMD_OPEN_UPDATE, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE,
-    CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_COMPACT, CMD_TOGGLE_DEVICE_BASE,
-    CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI,
+    CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
+    CMD_TOGGLE_COMPACT, CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON,
+    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI,
     CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_SOUND, CMD_UNPIN, TrayManager,
     WM_APP_TRAY_CALLBACK,
 };
@@ -87,6 +91,8 @@ const UPDATE_CHECK_INTERVAL_SECS: u64 = 86_400;
 const TIMER_DEVCHANGE_DEBOUNCE: usize = 1;
 const TIMER_BAR_ANCHOR: usize = 2;
 const TIMER_BAR_SETTLE: usize = 3;
+const HOTKEY_ID_TOGGLE_POPUP: i32 = 1;
+const VK_B: u32 = 0x42;
 const MAIN_CLASS_NAME: &str = "BatTrayHiddenHostClass";
 
 static HOST_HWND_GLOBAL: AtomicUsize = AtomicUsize::new(0);
@@ -306,13 +312,16 @@ impl AppState {
             .filter(|d| !self.config.hidden_devices.contains(&d.id))
             .collect();
 
+        if self.config.export_status_json {
+            write_status_json_file(&visible, &updated);
+        }
         if self.tray.sync(&visible, &self.config) {
             self.last_balloon_was_update = false;
         }
         if let Some(ref mut bar) = self.bar {
             bar.set_appearance(
                 self.config.show_taskbar_bar,
-                self.config.compact_bar,
+                self.config.taskbar_style,
                 self.config.monochrome_bar,
                 self.config.low_battery_threshold,
                 &self.config.device_thresholds,
@@ -349,12 +358,42 @@ impl AppState {
             CMD_REPORT_DEVICE => {
                 let report = format_hid_dump_report();
                 let _ = copy_text_to_clipboard(&report);
-                let issue_url = "https://github.com/MertBak/battray/issues/new?title=Device%20Support%20Request&body=Paste%20the%20copied%20BatTray%20HID%20dump%20here%20(Ctrl%2BV)%3A%0A%0A%60%60%60text%0A%0A%60%60%60";
+                let issue_url =
+                    "https://github.com/MertBak/battray/issues/new?template=device_request.yml";
                 open_url_in_browser(issue_url);
                 let s = tr();
                 self.last_balloon_was_update = false;
                 self.tray
                     .show_info_balloon(s.report_copied_title, s.report_copied_body);
+            }
+            CMD_STYLE_FULL => {
+                self.config.taskbar_style = TaskbarStyle::Full;
+                self.config.compact_bar = false;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_STYLE_COMPACT => {
+                self.config.taskbar_style = TaskbarStyle::Compact;
+                self.config.compact_bar = true;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_STYLE_PERCENT => {
+                self.config.taskbar_style = TaskbarStyle::PercentOnly;
+                self.config.compact_bar = false;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_HOTKEY => {
+                self.config.global_hotkey_enabled = !self.config.global_hotkey_enabled;
+                sync_global_hotkey(hwnd, self.config.global_hotkey_enabled);
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_EXPORT_JSON => {
+                self.config.export_status_json = !self.config.export_status_json;
+                self.config.save();
+                self.apply_latest_to_ui();
             }
             CMD_TOGGLE_MONOCHROME => {
                 self.config.monochrome_bar = !self.config.monochrome_bar;
@@ -627,7 +666,7 @@ fn run_cli_help() {
     println!("Usage:");
     println!("  battray.exe                  Launch BatTray in the Windows taskbar");
     println!(
-        "  battray.exe --probe          Scan connected wireless devices and print live battery telemetry"
+        "  battray.exe --probe [--json]  Scan connected wireless devices (human-readable or JSON)"
     );
     println!(
         "  battray.exe --dump-hid       List connected HID devices (VID:PID, UsagePage, report sizes) for bug reports"
@@ -752,11 +791,109 @@ fn run_cli_dump_hid() {
     print!("{}", format_hid_dump_report());
 }
 
-fn run_cli_probe() {
+fn sync_global_hotkey(hwnd: HWND, enabled: bool) {
+    unsafe {
+        UnregisterHotKey(hwnd, HOTKEY_ID_TOGGLE_POPUP);
+        if enabled {
+            RegisterHotKey(
+                hwnd,
+                HOTKEY_ID_TOGGLE_POPUP,
+                MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                VK_B,
+            );
+        }
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub(crate) fn devices_to_json(devices: &[DeviceBattery], updated: &str) -> String {
+    let mut out = String::from("{\n");
+    out.push_str(&format!(
+        "  \"version\": \"{}\",\n",
+        json_escape(updater::current_version())
+    ));
+    out.push_str(&format!("  \"updated\": \"{}\",\n", json_escape(updated)));
+    out.push_str("  \"devices\": [");
+    for (i, d) in devices.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('\n');
+        let pct_str = d
+            .percent
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "null".to_string());
+        let (eta_str, eta_kind_str) = match d.eta_minutes {
+            Some(BatteryEta::Measured(m)) => (m.to_string(), "\"measured\""),
+            Some(BatteryEta::Estimated(m)) => (m.to_string(), "\"estimated\""),
+            None => ("null".to_string(), "null"),
+        };
+        let since_str = d
+            .since_charge_mins
+            .map(|m| m.to_string())
+            .unwrap_or_else(|| "null".to_string());
+        out.push_str(&format!(
+            "    {{\"id\": \"{}\", \"name\": \"{}\", \"kind\": \"{:?}\", \"connection\": \"{}\", \"percent\": {}, \"status\": \"{:?}\", \"eta_minutes\": {}, \"eta_type\": {}, \"since_charge_minutes\": {}}}",
+            json_escape(&d.id),
+            json_escape(&d.name),
+            d.kind,
+            json_escape(d.connection.label()),
+            pct_str,
+            d.status,
+            eta_str,
+            eta_kind_str,
+            since_str
+        ));
+    }
+    if !devices.is_empty() {
+        out.push('\n');
+    }
+    out.push_str("  ]\n}\n");
+    out
+}
+
+fn write_status_json_file(devices: &[DeviceBattery], updated: &str) {
+    let Some(appdata) = std::env::var_os("APPDATA") else {
+        return;
+    };
+    let mut dir = std::path::PathBuf::from(appdata);
+    dir.push("BatTray");
+    let _ = std::fs::create_dir_all(&dir);
+    let tmp = dir.join("status.json.tmp");
+    let dst = dir.join("status.json");
+    let json = devices_to_json(devices, updated);
+    if std::fs::write(&tmp, json).is_ok() {
+        let _ = std::fs::rename(&tmp, &dst).or_else(|_| {
+            let _ = std::fs::remove_file(&dst);
+            std::fs::rename(&tmp, &dst)
+        });
+    }
+}
+
+fn run_cli_probe(as_json: bool) {
     attach_cli_console();
     let mut poller = DevicePoller::new_ephemeral();
     let t0 = Instant::now();
     let devs = poller.poll_all();
+    if as_json {
+        print!("{}", devices_to_json(&devs, &local_time_hms()));
+        return;
+    }
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     println!("BatTray probe ({:.1} ms) — {} device(s):", ms, devs.len());
     for d in &devs {
@@ -784,6 +921,7 @@ fn main() {
         } else {
             let mut handled_cli = false;
             let has_probe = args.iter().any(|a| a == "--probe");
+            let has_json = args.iter().any(|a| a == "--json");
             let has_dump = args.iter().any(|a| a == "--dump-hid");
             for arg in &args {
                 match arg.as_str() {
@@ -803,13 +941,13 @@ fn main() {
                         run_cli_check_update();
                         return;
                     }
-                    "--probe" | "--dump-hid" => handled_cli = true,
+                    "--probe" | "--dump-hid" | "--json" => handled_cli = true,
                     _ => {}
                 }
             }
             if handled_cli {
-                if has_probe {
-                    run_cli_probe();
+                if has_probe || has_json {
+                    run_cli_probe(has_json);
                 }
                 if has_dump {
                     run_cli_dump_hid();
@@ -894,7 +1032,7 @@ fn main() {
         if let Some(ref mut b) = bar {
             b.set_appearance(
                 config.show_taskbar_bar,
-                config.compact_bar,
+                config.taskbar_style,
                 config.monochrome_bar,
                 config.low_battery_threshold,
                 &config.device_thresholds,
@@ -902,6 +1040,7 @@ fn main() {
                 config.taskbar_monitor,
             );
         }
+        sync_global_hotkey(hwnd, config.global_hotkey_enabled);
         let needs_fallback_hook = bar.as_ref().is_some_and(|b| !b.is_docked());
 
         let mut tray = TrayManager::new(hwnd);
@@ -1004,6 +1143,7 @@ fn main() {
             DispatchMessageW(&msg);
         }
 
+        sync_global_hotkey(hwnd, false);
         KillTimer(hwnd, TIMER_BAR_ANCHOR);
         KillTimer(hwnd, TIMER_BAR_SETTLE);
         HOST_HWND_GLOBAL.store(0, Ordering::Relaxed);
@@ -1053,7 +1193,7 @@ unsafe extern "system" fn host_wnd_proc(
         if let Some(ref mut bar) = app.bar {
             bar.set_appearance(
                 app.config.show_taskbar_bar,
-                app.config.compact_bar,
+                app.config.taskbar_style,
                 app.config.monochrome_bar,
                 app.config.low_battery_threshold,
                 &app.config.device_thresholds,
@@ -1066,6 +1206,17 @@ unsafe extern "system" fn host_wnd_proc(
     }
 
     match msg {
+        WM_HOTKEY => {
+            if wparam == HOTKEY_ID_TOGGLE_POPUP as usize {
+                if let Some(ref mut popup) = app.popup {
+                    popup.toggle();
+                }
+                if app.last_poll_completed.elapsed() > Duration::from_secs(5) {
+                    app.trigger_refresh();
+                }
+            }
+            0
+        }
         WM_APP_POLL_DONE => {
             app.last_poll_completed = Instant::now();
             app.apply_latest_to_ui();
@@ -1226,5 +1377,34 @@ unsafe extern "system" fn host_wnd_proc(
             0
         },
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ChargeStatus, ConnectionType, DeviceKind};
+
+    #[test]
+    fn serializes_devices_to_valid_json() {
+        let devs = vec![DeviceBattery {
+            id: "razer:00c1".into(),
+            name: "Razer \"Viper\" V3 Pro".into(),
+            kind: DeviceKind::Mouse,
+            connection: ConnectionType::Wireless24G,
+            percent: Some(54),
+            status: ChargeStatus::Discharging,
+            container_id: None,
+            eta_minutes: Some(BatteryEta::Measured(2400)),
+            since_charge_mins: Some(120),
+            history_points: vec![56, 55, 54],
+            last_seen: Instant::now(),
+        }];
+        let json = devices_to_json(&devs, "16:25:00");
+        assert!(json.contains("\"version\":"));
+        assert!(json.contains("\"Razer \\\"Viper\\\" V3 Pro\""));
+        assert!(json.contains("\"eta_minutes\": 2400"));
+        assert!(json.contains("\"eta_type\": \"measured\""));
+        assert!(json.contains("\"since_charge_minutes\": 120"));
     }
 }
