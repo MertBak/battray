@@ -166,6 +166,14 @@ pub struct Strings {
     pub btn_ok: &'static str,
     pub btn_cancel: &'static str,
     pub tray_empty_tip: &'static str,
+    pub monochrome_bar_label: &'static str,
+    pub low_sound_label: &'static str,
+    pub btn_report_device: &'static str,
+    pub menu_updating: &'static str,
+    pub report_copied_title: &'static str,
+    pub report_copied_body: &'static str,
+    pub update_install_failed_title: &'static str,
+    pub update_install_failed_body: &'static str,
 }
 
 const TR: Strings = Strings {
@@ -239,6 +247,14 @@ const TR: Strings = Strings {
     btn_ok: "Kaydet",
     btn_cancel: "İptal",
     tray_empty_tip: "BatTray — Bağlı kablosuz cihaz yok",
+    monochrome_bar_label: "Sade Görev Çubuğu",
+    low_sound_label: "Düşük Pil Sesi",
+    btn_report_device: "Cihaz Bildir",
+    menu_updating: "Güncelleniyor...",
+    report_copied_title: "HID Raporu Kopyalandı",
+    report_copied_body: "Açılan GitHub sayfasına yapıştırıp (Ctrl+V) cihaz desteği isteyebilirsiniz.",
+    update_install_failed_title: "Otomatik Güncelleme",
+    update_install_failed_body: "Manuel indirmeniz için GitHub sürüm sayfası açıldı.",
 };
 
 const EN: Strings = Strings {
@@ -312,6 +328,14 @@ const EN: Strings = Strings {
     btn_ok: "Save",
     btn_cancel: "Cancel",
     tray_empty_tip: "BatTray — No wireless devices connected",
+    monochrome_bar_label: "Monochrome Taskbar",
+    low_sound_label: "Low-Battery Sound",
+    btn_report_device: "Report Device",
+    menu_updating: "Updating...",
+    report_copied_title: "HID Report Copied",
+    report_copied_body: "Paste (Ctrl+V) into the opened GitHub issue to request support.",
+    update_install_failed_title: "Auto-Update Fallback",
+    update_install_failed_body: "Opened GitHub release page so you can download manually.",
 };
 
 const DE: Strings = Strings {
@@ -385,6 +409,14 @@ const DE: Strings = Strings {
     btn_ok: "Speichern",
     btn_cancel: "Abbrechen",
     tray_empty_tip: "BatTray — Keine kabellosen Geräte verbunden",
+    monochrome_bar_label: "Monochrome Taskleiste",
+    low_sound_label: "Warnton bei schwachem Akku",
+    btn_report_device: "Gerät melden",
+    menu_updating: "Aktualisiere...",
+    report_copied_title: "HID-Bericht kopiert",
+    report_copied_body: "Fügen Sie ihn (Strg+V) im geöffneten GitHub-Issue ein.",
+    update_install_failed_title: "Update-Hinweis",
+    update_install_failed_body: "GitHub-Release-Seite zum manuellen Download geöffnet.",
 };
 
 const ES: Strings = Strings {
@@ -458,6 +490,14 @@ const ES: Strings = Strings {
     btn_ok: "Guardar",
     btn_cancel: "Cancelar",
     tray_empty_tip: "BatTray — Sin dispositivos inalámbricos",
+    monochrome_bar_label: "Barra monocromática",
+    low_sound_label: "Sonido de batería baja",
+    btn_report_device: "Reportar",
+    menu_updating: "Actualizando...",
+    report_copied_title: "Informe HID copiado",
+    report_copied_body: "Pégalo (Ctrl+V) en el issue de GitHub abierto.",
+    update_install_failed_title: "Actualización",
+    update_install_failed_body: "Se abrió la página de GitHub para descarga manual.",
 };
 
 const RU: Strings = Strings {
@@ -531,6 +571,14 @@ const RU: Strings = Strings {
     btn_ok: "Сохранить",
     btn_cancel: "Отмена",
     tray_empty_tip: "BatTray — Нет беспроводных устройств",
+    monochrome_bar_label: "Монохромная панель",
+    low_sound_label: "Звук при низком заряде",
+    btn_report_device: "Сообщить",
+    menu_updating: "Обновление...",
+    report_copied_title: "HID-отчёт скопирован",
+    report_copied_body: "Вставьте (Ctrl+V) в открытый GitHub Issue.",
+    update_install_failed_title: "Обновление",
+    update_install_failed_body: "Открыта страница релиза GitHub для ручной загрузки.",
 };
 
 const JA: Strings = Strings {
@@ -604,6 +652,14 @@ const JA: Strings = Strings {
     btn_ok: "保存",
     btn_cancel: "キャンセル",
     tray_empty_tip: "BatTray — ワイヤレスデバイス未接続",
+    monochrome_bar_label: "モノクロ タスクバー",
+    low_sound_label: "低バッテリー警告音",
+    btn_report_device: "デバイス報告",
+    menu_updating: "更新中...",
+    report_copied_title: "HIDレポートをコピーしました",
+    report_copied_body: "開いたGitHub Issueに貼り付けて(Ctrl+V)ください。",
+    update_install_failed_title: "アップデート",
+    update_install_failed_body: "手動ダウンロード用にGitHubページを開きました。",
 };
 
 pub fn tr() -> &'static Strings {

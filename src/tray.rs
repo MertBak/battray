@@ -3,6 +3,7 @@ use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE,
@@ -44,6 +45,9 @@ pub const CMD_INTERVAL_30: u32 = 1030;
 pub const CMD_INTERVAL_60: u32 = 1060;
 pub const CMD_INTERVAL_180: u32 = 1180;
 pub const CMD_INTERVAL_300: u32 = 1300;
+pub const CMD_REPORT_DEVICE: u32 = 1044;
+pub const CMD_TOGGLE_MONOCHROME: u32 = 1045;
+pub const CMD_TOGGLE_SOUND: u32 = 1046;
 pub const CMD_LANG_AUTO: u32 = 1050;
 pub const CMD_LANG_TR: u32 = 1051;
 pub const CMD_LANG_EN: u32 = 1052;
@@ -65,6 +69,8 @@ pub const CMD_DEV_RENAME_BASE: u32 = 2300;
 pub const CMD_DEV_RENAME_MAX: u32 = 2315;
 pub const CMD_DEV_RESET_NAME_BASE: u32 = 2400;
 pub const CMD_DEV_RESET_NAME_MAX: u32 = 2415;
+pub const CMD_DEV_THRESH_BASE: u32 = 2500;
+pub const CMD_DEV_THRESH_MAX: u32 = 2515;
 pub const CMD_EXIT: u32 = 1099;
 
 const PRIMARY_UID: u32 = 1;
@@ -221,8 +227,8 @@ impl TrayManager {
 
             // 1. Low-battery alert
             if cfg.low_battery_notify {
-                let is_low =
-                    pct <= cfg.low_battery_threshold && dev.status == ChargeStatus::Discharging;
+                let threshold = cfg.low_threshold_for(&dev.id);
+                let is_low = pct <= threshold && dev.status == ChargeStatus::Discharging;
                 if is_low {
                     if !quiet && self.notified_low.insert(dev.id.clone()) {
                         let title = format!("{}: {}", s.low_batt_title, dev.name);
@@ -233,9 +239,14 @@ impl TrayManager {
                             s.low_batt_body_suffix
                         );
                         self.show_balloon(uid, &title, &body, NIIF_WARNING);
+                        if cfg.low_battery_sound {
+                            unsafe {
+                                MessageBeep(0x0000_0030);
+                            }
+                        }
                         fired = true;
                     }
-                } else if pct > cfg.low_battery_threshold.saturating_add(5)
+                } else if pct > threshold.saturating_add(5)
                     || dev.is_charging()
                     || dev.status == ChargeStatus::Full
                 {

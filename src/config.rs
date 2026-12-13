@@ -38,11 +38,14 @@ pub struct AppConfig {
     pub poll_interval_secs: u64,
     pub show_taskbar_bar: bool,
     pub compact_bar: bool,
+    pub monochrome_bar: bool,
     pub taskbar_position: TaskbarPosition,
     pub taskbar_monitor: u8,
     pub multi_icon_mode: bool,
     pub low_battery_notify: bool,
+    pub low_battery_sound: bool,
     pub low_battery_threshold: u8,
+    pub device_thresholds: HashMap<String, u8>,
     pub full_battery_notify: bool,
     pub quiet_in_games: bool,
     pub auto_check_updates: bool,
@@ -61,11 +64,14 @@ impl Default for AppConfig {
             poll_interval_secs: 180,
             show_taskbar_bar: true,
             compact_bar: false,
+            monochrome_bar: false,
             taskbar_position: TaskbarPosition::Right,
             taskbar_monitor: 0,
             multi_icon_mode: false,
             low_battery_notify: true,
+            low_battery_sound: false,
             low_battery_threshold: 20,
+            device_thresholds: HashMap::new(),
             full_battery_notify: true,
             quiet_in_games: true,
             auto_check_updates: true,
@@ -157,6 +163,7 @@ impl AppConfig {
                     cfg.show_taskbar_bar = v == "1" || v.eq_ignore_ascii_case("true")
                 }
                 "compact_bar" => cfg.compact_bar = v == "1" || v.eq_ignore_ascii_case("true"),
+                "monochrome_bar" => cfg.monochrome_bar = v == "1" || v.eq_ignore_ascii_case("true"),
                 "taskbar_position" => cfg.taskbar_position = TaskbarPosition::from_str(v),
                 "taskbar_monitor" => {
                     if let Ok(m) = v.parse::<u8>() {
@@ -168,6 +175,9 @@ impl AppConfig {
                 }
                 "low_battery_notify" => {
                     cfg.low_battery_notify = v == "1" || v.eq_ignore_ascii_case("true")
+                }
+                "low_battery_sound" => {
+                    cfg.low_battery_sound = v == "1" || v.eq_ignore_ascii_case("true")
                 }
                 "low_battery_threshold" => {
                     if let Ok(n) = v.parse::<u8>()
@@ -226,7 +236,15 @@ impl AppConfig {
                         }
                     }
                 }
-                _ => {}
+                _ => {
+                    if let Some(dev_id) = k.strip_prefix("device_threshold.")
+                        && let Ok(n) = v.parse::<u8>()
+                        && (5..=50).contains(&n)
+                        && !dev_id.trim().is_empty()
+                    {
+                        cfg.device_thresholds.insert(dev_id.trim().to_string(), n);
+                    }
+                }
             }
         }
         cfg
@@ -245,6 +263,10 @@ impl AppConfig {
             if self.compact_bar { 1 } else { 0 }
         ));
         out.push_str(&format!(
+            "monochrome_bar={}\n",
+            if self.monochrome_bar { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
             "taskbar_position={}\n",
             self.taskbar_position.as_str()
         ));
@@ -256,6 +278,10 @@ impl AppConfig {
         out.push_str(&format!(
             "low_battery_notify={}\n",
             if self.low_battery_notify { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
+            "low_battery_sound={}\n",
+            if self.low_battery_sound { 1 } else { 0 }
         ));
         out.push_str(&format!(
             "low_battery_threshold={}\n",
@@ -312,7 +338,21 @@ impl AppConfig {
         if !self.device_order.is_empty() {
             out.push_str(&format!("device_order={}\n", self.device_order.join(",")));
         }
+        if !self.device_thresholds.is_empty() {
+            let mut entries: Vec<(&String, &u8)> = self.device_thresholds.iter().collect();
+            entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            for (id, thresh) in entries {
+                out.push_str(&format!("device_threshold.{}={}\n", id.trim(), thresh));
+            }
+        }
         out
+    }
+
+    pub fn low_threshold_for(&self, id: &str) -> u8 {
+        self.device_thresholds
+            .get(id)
+            .copied()
+            .unwrap_or(self.low_battery_threshold)
     }
 
     pub fn save(&self) {
@@ -401,7 +441,7 @@ pub fn set_autostart_enabled(enable: bool) -> bool {
     }
 }
 
-fn is_dev_build_path(path: &str) -> bool {
+pub fn is_dev_build_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase().replace('/', "\\");
     lower.contains("\\target\\debug\\") || lower.contains("\\target\\release\\")
 }
@@ -610,15 +650,25 @@ mod tests {
     fn compact_aliases_and_order_roundtrip() {
         let mut cfg = AppConfig {
             compact_bar: true,
+            monochrome_bar: true,
+            low_battery_sound: true,
             device_order: vec!["sony:0ce6:usb".into(), "razer:00c1".into()],
             ..Default::default()
         };
         cfg.device_aliases
             .insert("razer:00c1".into(), "Main Mouse=Pro|1".into());
+        cfg.device_thresholds.insert("razer:00c1".into(), 15);
 
         let ini = cfg.to_ini();
         let parsed = AppConfig::parse_ini(&ini);
         assert!(parsed.compact_bar);
+        assert!(parsed.monochrome_bar);
+        assert!(parsed.low_battery_sound);
+        assert_eq!(parsed.low_threshold_for("razer:00c1"), 15);
+        assert_eq!(
+            parsed.low_threshold_for("other"),
+            parsed.low_battery_threshold
+        );
         assert_eq!(
             parsed.device_aliases.get("razer:00c1").map(String::as_str),
             Some("Main MousePro1")

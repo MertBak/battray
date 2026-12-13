@@ -24,7 +24,11 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, SYSTEMTIME, WPARAM,
 };
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -58,20 +62,26 @@ use taskbar_bar::{
 };
 use tray::{
     CMD_CHECK_UPDATES, CMD_DEV_DOWN_BASE, CMD_DEV_DOWN_MAX, CMD_DEV_RENAME_BASE,
-    CMD_DEV_RENAME_MAX, CMD_DEV_RESET_NAME_BASE, CMD_DEV_RESET_NAME_MAX, CMD_DEV_UP_BASE,
-    CMD_DEV_UP_MAX, CMD_EXIT, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300,
-    CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR,
-    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE,
-    CMD_MONITOR_MAX, CMD_OPEN_SETTINGS, CMD_OPEN_UPDATE, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH,
+    CMD_DEV_RENAME_MAX, CMD_DEV_RESET_NAME_BASE, CMD_DEV_RESET_NAME_MAX, CMD_DEV_THRESH_BASE,
+    CMD_DEV_THRESH_MAX, CMD_DEV_UP_BASE, CMD_DEV_UP_MAX, CMD_EXIT, CMD_INTERVAL_30,
+    CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN,
+    CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
+    CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OPEN_SETTINGS,
+    CMD_OPEN_UPDATE, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE,
     CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_COMPACT, CMD_TOGGLE_DEVICE_BASE,
-    CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY,
-    CMD_TOGGLE_QUIET_GAMES, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
+    CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI,
+    CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_SOUND, CMD_UNPIN, TrayManager,
+    WM_APP_TRAY_CALLBACK,
 };
-use updater::{UpdateCheckResult, UpdateInfo, check_for_update, open_url_in_browser};
+use updater::{
+    SelfUpdateResult, UpdateCheckResult, UpdateInfo, check_for_update, cleanup_old_binary,
+    download_and_install_update, open_url_in_browser,
+};
 
 const WM_APP_POLL_DONE: u32 = 0x8000 + 2;
 const WM_APP_BAR_ZORDER: u32 = 0x8000 + 3;
 const WM_APP_UPDATE_RESULT: u32 = 0x8000 + 4;
+const WM_APP_SELF_UPDATE_DONE: u32 = 0x8000 + 5;
 const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 const UPDATE_CHECK_INTERVAL_SECS: u64 = 86_400;
 const TIMER_DEVCHANGE_DEBOUNCE: usize = 1;
@@ -132,14 +142,59 @@ struct AppState {
     bar: Option<TaskbarWidget>,
     shared: Arc<(Mutex<PollControl>, Condvar)>,
     update_slot: Arc<Mutex<Option<(bool, UpdateCheckResult)>>>,
+    self_update_slot: Arc<Mutex<Option<SelfUpdateResult>>>,
     available_update: Option<UpdateInfo>,
     update_checking: bool,
+    update_installing: bool,
     last_balloon_was_update: bool,
     wm_taskbar_created: u32,
     last_poll_completed: Instant,
 }
 
 impl AppState {
+    fn start_self_update(&mut self, hwnd: HWND) {
+        if self.update_installing {
+            return;
+        }
+        let Some(info) = self.available_update.clone() else {
+            return;
+        };
+        self.update_installing = true;
+        self.apply_latest_to_ui();
+        let slot = Arc::clone(&self.self_update_slot);
+        let hwnd_raw = hwnd as usize;
+        thread::spawn(move || {
+            let res = download_and_install_update(&info);
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(res);
+            }
+            unsafe {
+                PostMessageW(hwnd_raw as HWND, WM_APP_SELF_UPDATE_DONE, 0, 0);
+            }
+        });
+    }
+
+    fn handle_self_update_done(&mut self) {
+        self.update_installing = false;
+        let res = self.self_update_slot.lock().ok().and_then(|mut g| g.take());
+        match res {
+            Some(SelfUpdateResult::Restarting) => unsafe {
+                if let Some(ref mut bar) = self.bar {
+                    bar.hide();
+                }
+                self.tray.remove_all();
+                PostQuitMessage(0);
+            },
+            Some(SelfUpdateResult::OpenedBrowserFallback) | Some(SelfUpdateResult::Failed) => {
+                let s = tr();
+                self.last_balloon_was_update = false;
+                self.tray
+                    .show_info_balloon(s.update_install_failed_title, s.update_install_failed_body);
+                self.apply_latest_to_ui();
+            }
+            None => self.apply_latest_to_ui(),
+        }
+    }
     fn start_update_check(&mut self, hwnd: HWND, manual: bool, delay_secs: u64) {
         if self.update_checking {
             return;
@@ -258,7 +313,9 @@ impl AppState {
             bar.set_appearance(
                 self.config.show_taskbar_bar,
                 self.config.compact_bar,
+                self.config.monochrome_bar,
                 self.config.low_battery_threshold,
+                &self.config.device_thresholds,
                 self.config.taskbar_position,
                 self.config.taskbar_monitor,
             );
@@ -272,6 +329,7 @@ impl AppState {
                 is_autostart_enabled(),
                 self.available_update.as_ref(),
                 self.update_checking,
+                self.update_installing,
                 taskbar_bar::taskbar_monitor_count(),
             );
         }
@@ -286,9 +344,27 @@ impl AppState {
                 }
             }
             CMD_OPEN_UPDATE => {
-                if let Some(ref info) = self.available_update {
-                    open_url_in_browser(&info.release_url);
-                }
+                self.start_self_update(hwnd);
+            }
+            CMD_REPORT_DEVICE => {
+                let report = format_hid_dump_report();
+                let _ = copy_text_to_clipboard(&report);
+                let issue_url = "https://github.com/MertBak/battray/issues/new?title=Device%20Support%20Request&body=Paste%20the%20copied%20BatTray%20HID%20dump%20here%20(Ctrl%2BV)%3A%0A%0A%60%60%60text%0A%0A%60%60%60";
+                open_url_in_browser(issue_url);
+                let s = tr();
+                self.last_balloon_was_update = false;
+                self.tray
+                    .show_info_balloon(s.report_copied_title, s.report_copied_body);
+            }
+            CMD_TOGGLE_MONOCHROME => {
+                self.config.monochrome_bar = !self.config.monochrome_bar;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_SOUND => {
+                self.config.low_battery_sound = !self.config.low_battery_sound;
+                self.config.save();
+                self.apply_latest_to_ui();
             }
             CMD_CHECK_UPDATES => {
                 self.start_update_check(hwnd, true, 0);
@@ -488,6 +564,33 @@ impl AppState {
                     self.apply_latest_to_ui();
                 }
             }
+            CMD_DEV_THRESH_BASE..=CMD_DEV_THRESH_MAX => {
+                let idx = (cmd - CMD_DEV_THRESH_BASE) as usize;
+                let (all_devs, _) = self.latest_all_devices();
+                let visible: Vec<&DeviceBattery> = all_devs
+                    .iter()
+                    .filter(|d| !self.config.hidden_devices.contains(&d.id))
+                    .collect();
+                if let Some(dev) = visible.get(idx) {
+                    let next = match self.config.device_thresholds.get(&dev.id).copied() {
+                        None => Some(10),
+                        Some(10) => Some(15),
+                        Some(15) => Some(20),
+                        Some(20) => Some(30),
+                        Some(_) => None,
+                    };
+                    match next {
+                        Some(v) => {
+                            self.config.device_thresholds.insert(dev.id.clone(), v);
+                        }
+                        None => {
+                            self.config.device_thresholds.remove(&dev.id);
+                        }
+                    }
+                    self.config.save();
+                    self.apply_latest_to_ui();
+                }
+            }
             CMD_EXIT => unsafe {
                 if let Some(ref mut bar) = self.bar {
                     bar.hide();
@@ -587,12 +690,12 @@ fn extract_hid_interface_tag(path_str: &str) -> String {
     }
 }
 
-fn run_cli_dump_hid() {
-    attach_cli_console();
+fn format_hid_dump_report() -> String {
     let mut entries = enumerate_hid_devices();
     entries.sort_by_key(|e| (e.vid, e.pid, e.usage_page, e.usage));
-    println!(
-        "BatTray HID dump — {} interface(s) (privacy-safe, no serials):",
+    let mut out = format!(
+        "BatTray {} HID dump — {} interface(s) (privacy-safe, no serials):\r\n",
+        updater::current_version(),
         entries.len()
     );
     for e in &entries {
@@ -601,8 +704,8 @@ fn run_cli_dump_hid() {
         } else {
             e.product.as_str()
         };
-        println!(
-            "  {:04X}:{:04X} | UP=0x{:04X} U=0x{:04X} | in={} out={} feat={} | iface={} | {}",
+        out.push_str(&format!(
+            "  {:04X}:{:04X} | UP=0x{:04X} U=0x{:04X} | in={} out={} feat={} | iface={} | {}\r\n",
             e.vid,
             e.pid,
             e.usage_page,
@@ -612,8 +715,41 @@ fn run_cli_dump_hid() {
             e.feature_len,
             extract_hid_interface_tag(&e.path_str),
             prod
-        );
+        ));
     }
+    out
+}
+
+fn copy_text_to_clipboard(text: &str) -> bool {
+    let wide = to_wide(text);
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(null_mut()) == 0 {
+            return false;
+        }
+        EmptyClipboard();
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+        if hmem.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        GlobalUnlock(hmem);
+        // CF_UNICODETEXT = 13
+        let ok = !SetClipboardData(13, hmem).is_null();
+        CloseClipboard();
+        ok
+    }
+}
+
+fn run_cli_dump_hid() {
+    attach_cli_console();
+    print!("{}", format_hid_dump_report());
 }
 
 fn run_cli_probe() {
@@ -643,39 +779,43 @@ fn run_cli_probe() {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.is_empty() {
-        let mut handled_cli = false;
-        let has_probe = args.iter().any(|a| a == "--probe");
-        let has_dump = args.iter().any(|a| a == "--dump-hid");
-        for arg in &args {
-            match arg.as_str() {
-                "--version" | "-V" => {
-                    run_cli_version();
-                    return;
+        if args.iter().any(|a| a == "--wait-update") {
+            thread::sleep(Duration::from_millis(800));
+        } else {
+            let mut handled_cli = false;
+            let has_probe = args.iter().any(|a| a == "--probe");
+            let has_dump = args.iter().any(|a| a == "--dump-hid");
+            for arg in &args {
+                match arg.as_str() {
+                    "--version" | "-V" => {
+                        run_cli_version();
+                        return;
+                    }
+                    "--help" | "-h" => {
+                        run_cli_help();
+                        return;
+                    }
+                    "--reset-config" => {
+                        run_cli_reset_config();
+                        return;
+                    }
+                    "--check-update" => {
+                        run_cli_check_update();
+                        return;
+                    }
+                    "--probe" | "--dump-hid" => handled_cli = true,
+                    _ => {}
                 }
-                "--help" | "-h" => {
-                    run_cli_help();
-                    return;
-                }
-                "--reset-config" => {
-                    run_cli_reset_config();
-                    return;
-                }
-                "--check-update" => {
-                    run_cli_check_update();
-                    return;
-                }
-                "--probe" | "--dump-hid" => handled_cli = true,
-                _ => {}
             }
-        }
-        if handled_cli {
-            if has_probe {
-                run_cli_probe();
+            if handled_cli {
+                if has_probe {
+                    run_cli_probe();
+                }
+                if has_dump {
+                    run_cli_dump_hid();
+                }
+                return;
             }
-            if has_dump {
-                run_cli_dump_hid();
-            }
-            return;
         }
     }
 
@@ -692,6 +832,8 @@ fn main() {
         }
         return;
     }
+
+    cleanup_old_binary();
 
     let mut config = AppConfig::load();
     ensure_default_autostart(&mut config);
@@ -753,7 +895,9 @@ fn main() {
             b.set_appearance(
                 config.show_taskbar_bar,
                 config.compact_bar,
+                config.monochrome_bar,
                 config.low_battery_threshold,
+                &config.device_thresholds,
                 config.taskbar_position,
                 config.taskbar_monitor,
             );
@@ -770,8 +914,10 @@ fn main() {
             bar,
             shared: Arc::clone(&shared),
             update_slot: Arc::new(Mutex::new(None)),
+            self_update_slot: Arc::new(Mutex::new(None)),
             available_update: None,
             update_checking: false,
+            update_installing: false,
             last_balloon_was_update: false,
             wm_taskbar_created,
             last_poll_completed: Instant::now() - Duration::from_secs(60),
@@ -908,7 +1054,9 @@ unsafe extern "system" fn host_wnd_proc(
             bar.set_appearance(
                 app.config.show_taskbar_bar,
                 app.config.compact_bar,
+                app.config.monochrome_bar,
                 app.config.low_battery_threshold,
+                &app.config.device_thresholds,
                 app.config.taskbar_position,
                 app.config.taskbar_monitor,
             );
@@ -925,6 +1073,10 @@ unsafe extern "system" fn host_wnd_proc(
         }
         WM_APP_UPDATE_RESULT => {
             app.handle_update_result();
+            0
+        }
+        WM_APP_SELF_UPDATE_DONE => {
+            app.handle_self_update_done();
             0
         }
         WM_APP_BAR_ZORDER => {

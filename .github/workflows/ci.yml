@@ -66,3 +66,22 @@ jobs:
             target/release/battray.exe
             target/release/SHA256SUMS.txt
           generate_release_notes: true
+
+  winget-release:
+    needs: build-and-test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    steps:
+      - name: Submit Winget update when token is configured
+        if: env.WINGET_TOKEN != ''
+        uses: vedantmgoyal9/winget-releaser@main
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        with:
+          identifier: MertBak.BatTray
+          token: ${{ secrets.WINGET_TOKEN }}
+      - name: Skip Winget auto-release (no WINGET_TOKEN)
+        if: env.WINGET_TOKEN == ''
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: echo "WINGET_TOKEN secret not configured; skipping automatic winget-pkgs PR."

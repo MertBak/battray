@@ -186,6 +186,10 @@ impl BatteryHistory {
                     || l.contains("gladius")
                 {
                     1.25
+                } else if l.contains("op1w") || l.contains("xm2w") {
+                    1.35
+                } else if l.contains("ultralight") || l.contains("finalmouse") {
+                    1.30
                 } else {
                     1.45
                 }

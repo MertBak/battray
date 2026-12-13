@@ -32,12 +32,13 @@ use crate::i18n::{
 use crate::icon::{battery_bar_rgb, kind_accent_rgb};
 use crate::model::{BatteryEta, ChargeStatus, DeviceBattery, DeviceKind};
 use crate::tray::{
-    CMD_CHECK_UPDATES, CMD_DEV_DOWN_BASE, CMD_DEV_RENAME_BASE, CMD_DEV_UP_BASE, CMD_INTERVAL_30,
-    CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN,
-    CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
-    CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_OPEN_UPDATE, CMD_POS_LEFT,
-    CMD_POS_RIGHT, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_COMPACT,
-    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES,
+    CMD_CHECK_UPDATES, CMD_DEV_DOWN_BASE, CMD_DEV_RENAME_BASE, CMD_DEV_THRESH_BASE,
+    CMD_DEV_UP_BASE, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300,
+    CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR,
+    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE,
+    CMD_OPEN_UPDATE, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_TOGGLE_AUTOSTART,
+    CMD_TOGGLE_BAR, CMD_TOGGLE_COMPACT, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_MONOCHROME,
+    CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_SOUND,
 };
 use crate::updater::UpdateInfo;
 
@@ -141,6 +142,7 @@ enum HoverTarget {
     CardUp(usize),
     CardDown(usize),
     CardRename(usize),
+    CardThresh(usize),
     SettingItem(usize),
 }
 
@@ -158,6 +160,7 @@ struct PopupState {
     autostart_on: bool,
     available_update: Option<UpdateInfo>,
     checking_updates: bool,
+    installing_update: bool,
     monitor_count: usize,
     last_updated: String,
     visible: bool,
@@ -171,6 +174,7 @@ struct PopupState {
     card_up_rects: Vec<Option<RECT>>,
     card_down_rects: Vec<Option<RECT>>,
     card_rename_rects: Vec<Option<RECT>>,
+    card_thresh_rects: Vec<Option<RECT>>,
     setting_hits: Vec<HitBox>,
     clicked_pin_index: Option<usize>,
 }
@@ -225,6 +229,7 @@ impl PopupWindow {
                 autostart_on: false,
                 available_update: None,
                 checking_updates: false,
+                installing_update: false,
                 monitor_count: 1,
                 last_updated: String::from("--:--:--"),
                 visible: false,
@@ -238,6 +243,7 @@ impl PopupWindow {
                 card_up_rects: Vec::new(),
                 card_down_rects: Vec::new(),
                 card_rename_rects: Vec::new(),
+                card_thresh_rects: Vec::new(),
                 setting_hits: Vec::new(),
                 clicked_pin_index: None,
             });
@@ -259,6 +265,7 @@ impl PopupWindow {
         autostart_on: bool,
         available_update: Option<&UpdateInfo>,
         checking_updates: bool,
+        installing_update: bool,
         monitor_count: usize,
     ) {
         self.state.devices = devices.to_vec();
@@ -267,6 +274,7 @@ impl PopupWindow {
         self.state.autostart_on = autostart_on;
         self.state.available_update = available_update.cloned();
         self.state.checking_updates = checking_updates;
+        self.state.installing_update = installing_update;
         self.state.monitor_count = monitor_count.max(1);
 
         if self.state.visible {
@@ -345,7 +353,7 @@ fn compute_popup_size(state: &PopupState, dpi: u32) -> (i32, i32) {
         }
         PopupView::Settings => {
             let extra_mon = if state.monitor_count > 1 { s(34) } else { 0 };
-            let total_h = s(492) + extra_mon;
+            let total_h = s(560) + extra_mon;
             (width, total_h)
         }
     }
@@ -534,6 +542,14 @@ unsafe extern "system" fn popup_wnd_proc(
                         );
                     }
                 }
+                HoverTarget::CardThresh(idx) => unsafe {
+                    PostMessageW(
+                        state.owner_hwnd,
+                        WM_APP_POPUP_COMMAND,
+                        (CMD_DEV_THRESH_BASE + idx as u32) as usize,
+                        0,
+                    );
+                },
                 HoverTarget::Card(idx) => {
                     state.clicked_pin_index = Some(idx);
                     unsafe {
@@ -596,6 +612,11 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
                     && pt_in_rect(r, x, y)
                 {
                     return HoverTarget::CardRename(i);
+                }
+                if let Some(Some(r)) = state.card_thresh_rects.get(i)
+                    && pt_in_rect(r, x, y)
+                {
+                    return HoverTarget::CardThresh(i);
                 }
                 if pt_in_rect(&state.card_rects[i], x, y) {
                     return HoverTarget::Card(i);
@@ -1034,6 +1055,7 @@ unsafe fn paint_devices_view(
         state.card_up_rects.clear();
         state.card_down_rects.clear();
         state.card_rename_rects.clear();
+        state.card_thresh_rects.clear();
         let mut y = header_h + s(12);
         let card_h = s(92);
         let gap = s(8);
@@ -1351,6 +1373,45 @@ unsafe fn paint_devices_view(
                     state.card_up_rects.push(None);
                 }
 
+                // Per-device alert threshold pill (left of Up/Down/Rename)
+                let leftmost = state
+                    .card_up_rects
+                    .last()
+                    .and_then(|o| o.map(|r| r.left))
+                    .or_else(|| state.card_down_rects.last().and_then(|o| o.map(|r| r.left)))
+                    .unwrap_or(ren_rc.left);
+                let th_w = s(32);
+                let th_rc = RECT {
+                    left: leftmost - s(4) - th_w,
+                    top: ren_rc.top + s(1),
+                    right: leftmost - s(4),
+                    bottom: ren_rc.bottom - s(1),
+                };
+                let is_custom_th = state.config.device_thresholds.contains_key(&dev.id);
+                let th_val = state.config.low_threshold_for(&dev.id);
+                let th_bg = if is_custom_th {
+                    theme.pill_active_bg
+                } else if state.hover == HoverTarget::CardThresh(idx) {
+                    theme.btn_hover
+                } else {
+                    theme.pill_bg
+                };
+                let th_fg = if is_custom_th {
+                    theme.pill_active_fg
+                } else {
+                    theme.text_muted
+                };
+                draw_round_box(mem_dc, &th_rc, s(5), th_bg, None);
+                let mut th_txt = th_rc;
+                draw_text(
+                    mem_dc,
+                    &format!("{}%", th_val),
+                    &mut th_txt,
+                    th_fg,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+                state.card_thresh_rects.push(Some(th_rc));
+
                 y += card_h + gap;
             }
         }
@@ -1592,6 +1653,16 @@ unsafe fn paint_settings_view(
             &mut state.setting_hits,
         );
         y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.monochrome_bar_label,
+            state.config.monochrome_bar,
+            CMD_TOGGLE_MONOCHROME,
+            state.hover,
+            &mut state.setting_hits,
+        );
+        y += s(34);
 
         // Position row (Right / Left)
         {
@@ -1823,6 +1894,16 @@ unsafe fn paint_settings_view(
             state.hover,
             &mut state.setting_hits,
         );
+        y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.low_sound_label,
+            state.config.low_battery_sound,
+            CMD_TOGGLE_SOUND,
+            state.hover,
+            &mut state.setting_hits,
+        );
         y += s(40);
 
         // === SECTION: SYSTEM ===
@@ -1948,15 +2029,44 @@ unsafe fn paint_settings_view(
             &mut state.setting_hits,
         );
 
-        // Footer Update button
-        let upd_btn = RECT {
+        // Footer: Left = Report Device, Right = Update / Check for Updates
+        let footer_gap = s(8);
+        let rep_w = s(112);
+        let rep_btn = RECT {
             left: pad_x,
+            top: h - s(40),
+            right: pad_x + rep_w,
+            bottom: h - s(10),
+        };
+        let upd_btn = RECT {
+            left: rep_btn.right + footer_gap,
             top: h - s(40),
             right: w - pad_x,
             bottom: h - s(10),
         };
         SelectObject(mem_dc, font_pill);
-        if let Some(ref info) = state.available_update {
+        let rep_idx = push_hit(&mut state.setting_hits, rep_btn, CMD_REPORT_DEVICE, true);
+        draw_pill_btn(
+            mem_dc,
+            &rep_btn,
+            s_tr.btn_report_device,
+            false,
+            state.hover == HoverTarget::SettingItem(rep_idx),
+            theme,
+            s,
+        );
+        if state.installing_update {
+            let idx = push_hit(&mut state.setting_hits, upd_btn, 0, false);
+            draw_pill_btn(
+                mem_dc,
+                &upd_btn,
+                s_tr.menu_updating,
+                true,
+                state.hover == HoverTarget::SettingItem(idx),
+                theme,
+                s,
+            );
+        } else if let Some(ref info) = state.available_update {
             let lbl = format!("{} ({})", s_tr.menu_update_available, info.tag);
             let idx = push_hit(&mut state.setting_hits, upd_btn, CMD_OPEN_UPDATE, true);
             draw_pill_btn(

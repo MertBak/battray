@@ -23,9 +23,9 @@
 
 Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-| Metric | BatTray v1.5.2 (Release) |
+| Metric | BatTray v1.6.0 (Release) |
 | :--- | :--- |
-| **Executable Size** | **~496 KB** (single standalone `.exe` with embedded multi-res icon) |
+| **Executable Size** | **~582 KB** (single standalone `.exe` with embedded multi-res icon) |
 | **Private RAM** | **~1.8 – 2.2 MB** (~7 GDI / ~8 USER handles) |
 | **Idle CPU** | **0.0%** (event-driven `Condvar` + Win32 message loop) |
 | **GPU / VRAM** | **0%** (pure CPU per-pixel layered GDI, zero D3D/WebView) |
@@ -35,11 +35,11 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 
 ## Features
 
-- **Native Expanded & Compact Taskbar Widget (Multi-Monitor + Left/Right Placement)**: Docked directly inside `Shell_TrayWnd` (`WS_CHILD | WS_EX_LAYERED` + `UpdateLayeredWindow`) with per-pixel transparency — shows each wireless device side-by-side with a crisp vector icon, live percentage, charging bolt, and optional progress bar (switchable to **Compact Taskbar Mode**). Choose **Left** or **Right** taskbar placement and pick which monitor displays the widget on multi-monitor setups. Stays visible when opening Volume, Network, Notification Center, or Start Menu, and hides automatically with fullscreen games and auto-hidden taskbars.
-- **Redesigned Windows 11 Fluent Flyout, In-App Settings (`⚙`), Persistent ETA & Sparkline**: Left-click the taskbar widget to view full device names, connection types (`2.4 GHz`, `Bluetooth`, `USB`), progress bars, **persistent estimated remaining battery time** (`~12h left` or `Measuring...` until the first discharge drop, with EMA drain rates saved across restarts in `%APPDATA%\BatTray\history.ini`), **Since Last Charge** duration, a **mini battery discharge sparkline**, and quick per-card actions (`↑` `↓` `✎`). Click `⚙` in the flyout header to configure appearance, monitor/position, notifications, polling interval, language, and autostart in a modern Fluent Settings panel without cluttering the right-click menu.
-- **Smart Hybrid Polling**: Defaults to a battery-friendly **180-second** quiet interval (`30s / 60s / 180s / 300s`) paired with **instant event-driven refreshes** on USB/Bluetooth connect/disconnect (`WM_DEVICECHANGE`), sleep wake (`WM_POWERBROADCAST`), popup open, and middle-click.
-- **Seamless Wired/Wireless Deduplication & Sleep Caching**: Plugging a wireless mouse into USB to charge automatically merges the sleeping `2.4 GHz` dongle and active `USB · Charging` interface into a single entry, and preserves the last known percentage while a mouse sleeps instead of flashing `0%`.
-- **Smart Notifications, Game Quiet Mode & 7 Languages**: Get low-battery alerts (`10% / 15% / 20% / 30%`), optional **Full-Charge (100%) alerts**, and **Quiet Mode in Fullscreen Games** to suppress non-critical alerts while gaming. Switch language live (**Auto / English / Türkçe / Deutsch / Español / Русский / 日本語**) or toggle **Start with Windows** (`HKCU\...\Run`, enabled automatically on first launch with no admin rights required).
+- **Native Expanded, Compact & Monochrome Taskbar Widget (Multi-Monitor + Left/Right Placement)**: Docked directly inside `Shell_TrayWnd` (`WS_CHILD | WS_EX_LAYERED` + `UpdateLayeredWindow`) with per-pixel transparency — shows each wireless device side-by-side with a crisp vector icon, live percentage, charging bolt, and optional progress bar (switchable to **Compact Taskbar Mode** or **Monochrome Taskbar Mode** matching Windows 11 system icons). Choose **Left** or **Right** taskbar placement and pick which monitor displays the widget on multi-monitor setups.
+- **Redesigned Windows 11 Fluent Flyout, In-App Settings (`⚙`), Persistent ETA & Sparkline**: Left-click the taskbar widget to view full device names, connection types (`2.4 GHz`, `Bluetooth`, `USB`), progress bars, **persistent estimated remaining battery time** (`~12h left` once calibrated or `~43h (est.)` before the first live drop, saved across restarts in `%APPDATA%\BatTray\history.ini`), **Since Last Charge** duration, a **mini battery discharge sparkline**, per-device alert threshold pills (`10/15/20/30%`), and quick card actions (`↑` `↓` `✎`).
+- **One-Click SHA-256 Self-Updater & One-Click Report Device**: Built on Windows' native `winhttp.dll` + pure-Rust SHA-256 verification (zero extra crates) — click the update button to download, verify `SHA256SUMS.txt`, atomically swap `battray.exe`, and relaunch automatically. Missing a device? Click **Report Device** in Settings to copy a privacy-safe HID dump to your clipboard and open a pre-filled GitHub issue.
+- **Smart Hybrid Polling & Deduplication**: Defaults to a battery-friendly **180-second** quiet interval (`30s / 60s / 180s / 300s`) paired with **instant event-driven refreshes** on USB/Bluetooth connect/disconnect (`WM_DEVICECHANGE`), sleep wake (`WM_POWERBROADCAST`), popup open, and middle-click, plus wired/wireless merging and sleep caching.
+- **Per-Device Alerts, Sound, Game Quiet Mode & 7 Languages**: Customize low-battery thresholds globally or **per device** (`10% / 15% / 20% / 30%`), toggle optional **Low-Battery Sound** and **Full-Charge (100%) alerts**, enable **Quiet Mode in Fullscreen Games**, switch language live (**Auto / English / Türkçe / Deutsch / Español / Русский / 日本語**), or toggle **Start with Windows**.
 - **Lightweight Update Notifications**: Built on Windows' native `winhttp.dll` (zero extra crates) — silently checks GitHub Releases at most once every 24 hours on startup (or on demand via **Check for Updates**) and lets you open new releases in one click.
 
 ---
@@ -55,6 +55,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 | **Corsair Mice & Headsets** | **Mice:** Dark Core RGB Pro / SE, Ironclaw, Harpoon, Katar Pro, Sabre RGB Pro, M65 Ultra, Nightsabre, Darkstar, Scimitar Elite, M75 Air / Wireless & Slipstream Receiver (`1BA6`) · **Headsets:** Void / Void Pro / Void Elite / HS70 (18 PIDs) | Direct Corsair Bragi (`0xFF42`, `0x08 0x02 0x0F/0x10`) & Void (`0xFFC5`) HID — no iCUE required |
 | **HyperX Headsets** | Cloud II Wireless (HP & Kingston), Cloud III S Wireless, Cloud Alpha Wireless, Cloud Alpha 2 Wireless, Cloud Flight Wireless | Direct HID (`0x06/0xFF/0xBB`, `0x0C`, `0x50`, `0x21`) |
 | **Logitech Wireless** | **Mice & Keyboards:** G Pro X Superlight / 2, G502 Lightspeed, G305, MX Master, MX Keys · **Headsets:** G535 (`0AC4`), G733, G435, PRO X 2 Lightspeed (Lightspeed / Bolt / Unifying) | HID++ 2.0 (`0x1004`, `0x1000`, `0x1001`) & Legacy Headset HID |
+| **Endgame Gear / Finalmouse / Akko / Keychron** | **Mice:** Endgame Gear (`OP1w 4k`, `XM2w 4k`, `XM2we`), Finalmouse (`UltralightX` 2.4 GHz & wired), Keychron (`M2`/`M3`/`M4`/`M6`/`M7` 2.4 GHz) · **Keyboards:** Akko / MonsGeek / EPOMAKER (`VID 3151` 2.4 GHz) | Direct Vendor HID (`0x3367`, `0x361D`, `0x3151`, `0x3434`) |
 | **Controllers (PlayStation / Xbox / Switch)** | Sony DualSense (`0CE6`), DualSense Edge (`0DF2`), DualShock 4 (`05C4`/`09CC`), Xbox Wireless Controller (2.4 GHz XInput & BLE GATT), Nintendo Switch Pro Controller (`057E:2009`) | Overlapped HID + XInput + BLE GATT |
 | **Bluetooth Classic (HFP)** | AirPods, Galaxy Buds, Sony WH/WF series, JBL, Bose, Sennheiser, and any HFP battery-reporting audio device | Windows PnP `DEVPKEY_Bluetooth_Battery` |
 | **Bluetooth LE (GATT)** | Xbox Wireless Controllers, BLE mice, Keychron & BLE keyboards, BLE earbuds | Native `bluetoothapis.dll` GATT Battery Service (`0x180F` / `0x2A19`) |
@@ -72,7 +73,8 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 ## Quick Start
 
 ### Download & Run
-1. Download `battray.exe` from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or build from source below).
+1. Download `battray.exe` from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
+   - **Scoop:** `scoop bucket add battray https://github.com/MertBak/battray` then `scoop install battray`
    - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.
 3. Left-click the widget and press **`⚙`** (or right-click → **Settings...**) to configure taskbar position/monitor, notifications, refresh interval (`180s` default), language (`Auto / English / Türkçe / ...`), **Start with Windows**, or check for updates.

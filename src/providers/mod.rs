@@ -1,5 +1,6 @@
 pub mod asus;
 pub mod bluetooth;
+pub mod community;
 pub mod compx;
 pub mod controllers;
 pub mod corsair;
@@ -114,6 +115,7 @@ impl DevicePoller {
         devices.extend(hyperx::poll_hyperx(&hid_devices));
         devices.extend(sony::poll_sony(&hid_devices));
         devices.extend(logitech::poll_logitech(&hid_devices));
+        devices.extend(community::poll_community(&hid_devices));
 
         let hid_containers: HashSet<String> = devices
             .iter()

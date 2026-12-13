@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **BatTray**!
 
 ## Architecture Overview
 
-BatTray is intentionally built with **zero runtime dependencies** beyond `windows-sys` to keep memory usage under 2 MB and binary size around ~496 KB.
+BatTray is intentionally built with **zero runtime dependencies** beyond `windows-sys` to keep memory usage under 2 MB and binary size around ~582 KB.
 
 ```
 src/
@@ -18,7 +18,7 @@ src/
 ├── popup.rs           # Native Windows 11 Fluent flyout card (Devices + in-app Settings view, ETA, sparkline)
 ├── rename_dialog.rs   # Native Win32 modal dialog for custom device aliases
 ├── tray.rs            # Shell_NotifyIconW manager, clean context menu, low/full-battery alerts & game quiet mode
-├── updater.rs         # Native WinHTTP GitHub Releases version check (zero extra crates)
+├── updater.rs         # Native WinHTTP GitHub Releases check + pure-Rust SHA-256 self-updater (zero extra crates)
 └── providers/
     ├── mod.rs         # Provider orchestration, physical device deduplication, sleep caching & persistent ETA
     ├── razer.rs       # Razer 90-byte HID feature report protocol (25+ wireless mice & wireless headsets)
@@ -30,6 +30,7 @@ src/
     ├── sony.rs        # DualSense / DualSense Edge / DualShock 4 (USB & Bluetooth HID)
     ├── controllers.rs # Xbox 2.4 GHz Wireless Adapter (XInput) & Nintendo Switch Pro Controller
     ├── logitech.rs    # Logitech HID++ 2.0 + legacy headset HID (mice, keyboards, G535/G733/G435/PRO X 2)
+    ├── community.rs   # Endgame Gear (0x3367), Finalmouse (0x361D), Akko/MonsGeek (0x3151) & Keychron mice (0x3434)
     └── bluetooth.rs   # Windows PnP DEVPKEY_Bluetooth_Battery + BLE GATT (0x180F/0x2A19)
 ```
 

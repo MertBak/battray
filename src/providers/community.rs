@@ -1,0 +1,379 @@
+use std::collections::HashSet;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::hid_util::{HidDeviceEntry, HidHandle};
+use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
+
+const VID_ENDGAME_GEAR: u16 = 0x3367;
+const VID_FINALMOUSE: u16 = 0x361D;
+const VID_YICHIP_AKKO: u16 = 0x3151;
+const VID_KEYCHRON: u16 = 0x3434;
+
+/// Parse Endgame Gear (`0x3367`) feature report response (`A1 01 ... [battery_byte at offset 16]`).
+pub(crate) fn parse_endgame_gear_reply(buf: &[u8]) -> Option<u8> {
+    let start = if buf.first() == Some(&0x00) { 1 } else { 0 };
+    let pkt = buf.get(start..)?;
+    if pkt.len() <= 16 || pkt[0] != 0xA1 || pkt[1] != 0x01 {
+        return None;
+    }
+    let pct = pkt[16];
+    (pct <= 100).then_some(pct)
+}
+
+/// Convert millivolts (3500..=4200 mV) to 0..=100% using a piecewise Li-Ion discharge curve.
+pub(crate) fn mv_to_percent(mv: u16) -> u8 {
+    const CURVE: &[(u16, u8)] = &[
+        (4150, 100),
+        (4050, 88),
+        (3950, 72),
+        (3860, 52),
+        (3780, 32),
+        (3700, 15),
+        (3550, 3),
+        (3500, 0),
+    ];
+    if mv >= CURVE[0].0 {
+        return 100;
+    }
+    if mv <= CURVE[CURVE.len() - 1].0 {
+        return 0;
+    }
+    for w in CURVE.windows(2) {
+        let (v_hi, p_hi) = w[0];
+        let (v_lo, p_lo) = w[1];
+        if mv >= v_lo {
+            let num = (mv - v_lo) as u32 * (p_hi - p_lo) as u32;
+            let den = (v_hi - v_lo) as u32;
+            return p_lo + (num / den) as u8;
+        }
+    }
+    0
+}
+
+/// Parse Finalmouse ULX (`0x361D`) voltage reply containing `[0x05, 0x04, 0x05, 0x02, lo, hi]`.
+pub(crate) fn parse_finalmouse_voltage_reply(buf: &[u8]) -> Option<u8> {
+    let start = if buf.first() == Some(&0x00) { 1 } else { 0 };
+    let pkt = buf.get(start..)?;
+    let pos = pkt.windows(4).position(|w| w == [0x05, 0x04, 0x05, 0x02])?;
+    let lo = *pkt.get(pos + 4)?;
+    let hi = *pkt.get(pos + 5)?;
+    let mv = u16::from_le_bytes([lo, hi]);
+    if !(3200..=4400).contains(&mv) {
+        return None;
+    }
+    Some(mv_to_percent(mv))
+}
+
+/// Parse Akko / MonsGeek / EPOMAKER (`0x3151`) Yichip/RongYuan feature report.
+pub(crate) fn parse_yichip_3151_reply(buf: &[u8]) -> Option<(u8, ChargeStatus)> {
+    if buf.len() < 6 {
+        return None;
+    }
+    // Skip leading report ID (0x00, 0xF7, or 0x83) if present
+    let pkt = if matches!(buf[0], 0x00 | 0xF7 | 0x83) && buf.len() >= 7 {
+        &buf[1..]
+    } else {
+        buf
+    };
+    if pkt.iter().all(|&b| b == 0) {
+        return None;
+    }
+    let pct = pkt[1];
+    if pct > 100 {
+        return None;
+    }
+    let charging = pkt.get(5).copied().unwrap_or(0) == 1;
+    let status = if charging {
+        if pct >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((pct, status))
+}
+
+/// Parse Keychron M-series (`0x3434`) wireless mouse battery reply (`0xB4`).
+pub(crate) fn parse_keychron_mouse_reply(buf: &[u8]) -> Option<(u8, ChargeStatus)> {
+    let start = if buf.first() == Some(&0x00) { 1 } else { 0 };
+    let pkt = buf.get(start..)?;
+    if pkt.len() < 4 || pkt[0] != 0xB4 {
+        return None;
+    }
+    let pct = pkt[1];
+    if pct > 100 {
+        return None;
+    }
+    let charging = pkt[2] == 1;
+    let status = if charging {
+        if pct >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((pct, status))
+}
+
+fn is_keychron_mouse_name(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l.contains("mouse")
+        || l.contains("m2")
+        || l.contains("m3")
+        || l.contains("m4")
+        || l.contains("m6")
+        || l.contains("m7")
+        || l.contains("lemokey")
+}
+
+fn poll_endgame_gear(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
+    if entry.feature_len < 17 {
+        return None;
+    }
+    let handle = HidHandle::open_feature(&entry.path)?;
+    let len = (entry.feature_len as usize).clamp(64, 65);
+    let mut req = vec![0u8; len];
+    let has_rep_id = len >= 65;
+    let off = usize::from(has_rep_id);
+    req[off] = 0xA1;
+    req[off + 1] = 0xB4;
+    if !handle.set_feature(&req) {
+        return None;
+    }
+    thread::sleep(Duration::from_millis(200));
+
+    let mut resp = vec![0u8; len];
+    for attempt in 0..2 {
+        if handle.get_feature(&mut resp) {
+            if let Some(pct) = parse_endgame_gear_reply(&resp) {
+                let name = if entry.product.trim().is_empty() {
+                    "Endgame Gear Wireless Mouse".to_string()
+                } else {
+                    entry.product.trim().to_string()
+                };
+                return Some(DeviceBattery {
+                    id: format!("endgame:{:04x}", entry.pid),
+                    name,
+                    kind: DeviceKind::Mouse,
+                    connection: ConnectionType::Wireless24G,
+                    percent: Some(pct),
+                    status: ChargeStatus::Discharging,
+                    container_id: entry.container_id.clone(),
+                    eta_minutes: None,
+                    since_charge_mins: None,
+                    history_points: Vec::new(),
+                    last_seen: Instant::now(),
+                });
+            }
+            // Retry once if status byte was 0x03 (busy)
+            let s_idx = usize::from(resp.first() == Some(&0x00)) + 1;
+            if attempt == 0 && resp.get(s_idx) == Some(&0x03) {
+                thread::sleep(Duration::from_millis(180));
+                continue;
+            }
+        }
+        break;
+    }
+    None
+}
+
+fn poll_finalmouse(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
+    let handle = HidHandle::open_rw_overlapped(&entry.path)?;
+    handle.flush_queue();
+    let out_len = (entry.output_len as usize).max(64);
+    let mut req = vec![0u8; out_len];
+    req[0] = 0x00;
+    req[1] = 0x05;
+    req[2] = 0x04;
+    if !handle.write_overlapped(&req, 150) {
+        return None;
+    }
+    let mut resp = vec![0u8; (entry.input_len as usize).max(64)];
+    let n = handle.read_overlapped(&mut resp, 180)?;
+    let pct = parse_finalmouse_voltage_reply(&resp[..n])?;
+    let is_wired = entry.pid == 0x0102 || entry.product.to_ascii_lowercase().contains("wired");
+    let name = if entry.product.trim().is_empty() {
+        "Finalmouse UltralightX".to_string()
+    } else {
+        entry.product.trim().to_string()
+    };
+    Some(DeviceBattery {
+        id: format!("finalmouse:{:04x}", entry.pid),
+        name,
+        kind: DeviceKind::Mouse,
+        connection: if is_wired {
+            ConnectionType::Usb
+        } else {
+            ConnectionType::Wireless24G
+        },
+        percent: Some(pct),
+        status: if is_wired {
+            ChargeStatus::Charging
+        } else {
+            ChargeStatus::Discharging
+        },
+        container_id: entry.container_id.clone(),
+        eta_minutes: None,
+        since_charge_mins: None,
+        history_points: Vec::new(),
+        last_seen: Instant::now(),
+    })
+}
+
+fn poll_yichip_3151(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
+    if entry.feature_len < 8 {
+        return None;
+    }
+    let handle = HidHandle::open_feature(&entry.path)?;
+    let len = (entry.feature_len as usize).clamp(8, 65);
+    for &report_id in &[0xF7u8, 0x83u8] {
+        let mut buf = vec![0u8; len];
+        buf[0] = report_id;
+        if handle.get_feature(&mut buf)
+            && let Some((pct, status)) = parse_yichip_3151_reply(&buf)
+        {
+            let name = if entry.product.trim().is_empty() {
+                "Akko / MonsGeek Wireless".to_string()
+            } else {
+                entry.product.trim().to_string()
+            };
+            return Some(DeviceBattery {
+                id: format!("yichip:{:04x}", entry.pid),
+                name,
+                kind: DeviceKind::Keyboard,
+                connection: ConnectionType::Wireless24G,
+                percent: Some(pct),
+                status,
+                container_id: entry.container_id.clone(),
+                eta_minutes: None,
+                since_charge_mins: None,
+                history_points: Vec::new(),
+                last_seen: Instant::now(),
+            });
+        }
+    }
+    None
+}
+
+fn poll_keychron_mouse(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
+    let handle = HidHandle::open_rw_overlapped(&entry.path)?;
+    handle.flush_queue();
+    let out_len = (entry.output_len as usize).max(64);
+    let mut req = vec![0u8; out_len];
+    req[0] = 0xB3;
+    req[1] = 0x06;
+    if !handle.write_overlapped(&req, 150) {
+        return None;
+    }
+    let mut resp = vec![0u8; (entry.input_len as usize).max(64)];
+    let n = handle.read_overlapped(&mut resp, 180)?;
+    let (pct, status) = parse_keychron_mouse_reply(&resp[..n])?;
+    let name = if entry.product.trim().is_empty() {
+        "Keychron Wireless Mouse".to_string()
+    } else {
+        entry.product.trim().to_string()
+    };
+    Some(DeviceBattery {
+        id: format!("keychron:{:04x}", entry.pid),
+        name,
+        kind: DeviceKind::Mouse,
+        connection: ConnectionType::Wireless24G,
+        percent: Some(pct),
+        status,
+        container_id: entry.container_id.clone(),
+        eta_minutes: None,
+        since_charge_mins: None,
+        history_points: Vec::new(),
+        last_seen: Instant::now(),
+    })
+}
+
+pub fn poll_community(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<(u16, u16)> = HashSet::new();
+
+    for entry in hid_devices {
+        if seen.contains(&(entry.vid, entry.pid)) {
+            continue;
+        }
+        let dev = match entry.vid {
+            VID_ENDGAME_GEAR if matches!(entry.usage_page, 0xFF01 | 0xFF02) => {
+                poll_endgame_gear(entry)
+            }
+            VID_FINALMOUSE if entry.usage_page == 0xFF00 && entry.usage == 0x0001 => {
+                poll_finalmouse(entry)
+            }
+            VID_YICHIP_AKKO if entry.usage_page == 0xFFFF => poll_yichip_3151(entry),
+            VID_KEYCHRON
+                if entry.usage_page >= 0xFF00 && is_keychron_mouse_name(&entry.product) =>
+            {
+                poll_keychron_mouse(entry)
+            }
+            _ => None,
+        };
+        if let Some(d) = dev {
+            seen.insert((entry.vid, entry.pid));
+            out.push(d);
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_endgame_gear_battery_report() {
+        let mut pkt = [0u8; 65];
+        pkt[1] = 0xA1;
+        pkt[2] = 0x01;
+        pkt[17] = 72;
+        assert_eq!(parse_endgame_gear_reply(&pkt), Some(72));
+
+        pkt[2] = 0x03; // busy
+        assert_eq!(parse_endgame_gear_reply(&pkt), None);
+    }
+
+    #[test]
+    fn parses_finalmouse_voltage_to_percent() {
+        let mut pkt = [0u8; 64];
+        pkt[0] = 0x05;
+        pkt[1] = 0x04;
+        pkt[2] = 0x05;
+        pkt[3] = 0x02;
+        let mv: u16 = 4196;
+        let bytes = mv.to_le_bytes();
+        pkt[4] = bytes[0];
+        pkt[5] = bytes[1];
+        assert_eq!(parse_finalmouse_voltage_reply(&pkt), Some(100));
+
+        let mv_mid: u16 = 3860;
+        let bytes_mid = mv_mid.to_le_bytes();
+        pkt[4] = bytes_mid[0];
+        pkt[5] = bytes_mid[1];
+        assert_eq!(parse_finalmouse_voltage_reply(&pkt), Some(52));
+    }
+
+    #[test]
+    fn parses_yichip_3151_and_keychron_mouse_replies() {
+        let yichip = [0xF7, 0x01, 84, 0x00, 0x00, 0x00, 0x01];
+        assert_eq!(
+            parse_yichip_3151_reply(&yichip),
+            Some((84, ChargeStatus::Charging))
+        );
+        assert_eq!(parse_yichip_3151_reply(&[0u8; 8]), None);
+
+        let keychron = [0xB4, 65, 0x00, 0x00];
+        assert_eq!(
+            parse_keychron_mouse_reply(&keychron),
+            Some((65, ChargeStatus::Discharging))
+        );
+    }
+}

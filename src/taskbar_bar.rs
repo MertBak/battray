@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 
@@ -475,7 +476,9 @@ struct BarState {
     devices: Vec<DeviceBattery>,
     enabled: bool,
     compact_mode: bool,
+    monochrome: bool,
     low_battery_threshold: u8,
+    device_thresholds: HashMap<String, u8>,
     position: TaskbarPosition,
     monitor_idx: u8,
     visible: bool,
@@ -489,6 +492,7 @@ struct BarState {
     last_y: i32,
     last_light: bool,
     last_compact: bool,
+    last_monochrome: bool,
     last_low_thresh: u8,
     last_position: TaskbarPosition,
     last_monitor: u8,
@@ -544,7 +548,9 @@ impl TaskbarWidget {
                 devices: Vec::new(),
                 enabled,
                 compact_mode: false,
+                monochrome: false,
                 low_battery_threshold: 20,
+                device_thresholds: HashMap::new(),
                 position: TaskbarPosition::Right,
                 monitor_idx: 0,
                 visible: false,
@@ -558,6 +564,7 @@ impl TaskbarWidget {
                 last_y: i32::MIN,
                 last_light: is_system_light_theme(),
                 last_compact: false,
+                last_monochrome: false,
                 last_low_thresh: 20,
                 last_position: TaskbarPosition::Right,
                 last_monitor: 0,
@@ -577,17 +584,22 @@ impl TaskbarWidget {
         !self.state.docked_parent.is_null()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn set_appearance(
         &mut self,
         enabled: bool,
         compact_mode: bool,
+        monochrome: bool,
         low_battery_threshold: u8,
+        device_thresholds: &HashMap<String, u8>,
         position: TaskbarPosition,
         monitor_idx: u8,
     ) {
         self.state.enabled = enabled;
         self.state.compact_mode = compact_mode;
+        self.state.monochrome = monochrome;
         self.state.low_battery_threshold = low_battery_threshold;
+        self.state.device_thresholds = device_thresholds.clone();
         self.state.position = position;
         self.state.monitor_idx = monitor_idx;
         if !enabled {
@@ -768,6 +780,7 @@ impl TaskbarWidget {
         }
 
         let appearance_changed = self.state.compact_mode != self.state.last_compact
+            || self.state.monochrome != self.state.last_monochrome
             || self.state.low_battery_threshold != self.state.last_low_thresh
             || self.state.position != self.state.last_position
             || self.state.monitor_idx != self.state.last_monitor;
@@ -783,6 +796,7 @@ impl TaskbarWidget {
             self.state.last_h = bar_h;
             self.state.last_light = light;
             self.state.last_compact = self.state.compact_mode;
+            self.state.last_monochrome = self.state.monochrome;
             self.state.last_low_thresh = self.state.low_battery_threshold;
             self.state.last_position = self.state.position;
             self.state.last_monitor = self.state.monitor_idx;
@@ -1135,29 +1149,38 @@ fn paint_layered_bar(
             cursor_x += chip_w + chip_gap;
             state.chip_rects.push(r);
 
+            let dev_low_thresh = state
+                .device_thresholds
+                .get(&dev.id)
+                .copied()
+                .unwrap_or(low_thresh);
             let is_low = !dev.is_charging()
                 && !dev.is_sleeping()
-                && matches!(dev.percent, Some(p) if p <= low_thresh);
+                && matches!(dev.percent, Some(p) if p <= dev_low_thresh);
             let hovered = state.hovered_chip == Some(i);
             draw_chip_bg(&mut canvas, &r, radius, light, hovered, is_low);
 
-            let (br, bg_c, bb) = battery_bar_rgb(dev.percent, dev.status);
+            let (br, bg_c, bb) = if state.monochrome && !is_low {
+                if light { (36, 36, 44) } else { (236, 238, 244) }
+            } else {
+                battery_bar_rgb(dev.percent, dev.status)
+            };
 
             // Device vector icon on the left side of the chip
             let icon_x = r.left + s(if compact { 6 } else { 7 });
             let bottom_reserve = if compact { 0 } else { s(4) };
             let icon_y = r.top + (r.bottom - r.top - bottom_reserve - icon_sz) / 2;
             let icon_mask = render_icon_mask(icon_sz, dev.kind);
-            let (ir, ig, ib, ia) = if dev.is_charging() {
-                (56, 189, 248, 255)
+            let (ir, ig, ib, ia) = if is_low {
+                (248, 113, 113, 255)
             } else if dev.is_sleeping() {
                 if light {
                     (110, 115, 128, 200)
                 } else {
                     (165, 170, 184, 200)
                 }
-            } else if is_low {
-                (248, 113, 113, 255)
+            } else if dev.is_charging() && !state.monochrome {
+                (56, 189, 248, 255)
             } else if light {
                 (28, 28, 34, 245)
             } else {
@@ -1175,11 +1198,11 @@ fn paint_layered_bar(
             let txt_w = (r.right - s(if compact { 4 } else { 6 }) - txt_x).max(s(22));
             let txt_h = (r.bottom - r.top - if compact { s(2) } else { s(5) }).max(s(14));
             let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, false);
-            let (tr, tg, tb, ta) = if dev.is_charging() {
+            let (tr, tg, tb, ta) = if is_low {
                 if light {
-                    (2, 132, 199, 255)
+                    (220, 38, 38, 255)
                 } else {
-                    (125, 211, 252, 255)
+                    (252, 165, 165, 255)
                 }
             } else if dev.is_sleeping() {
                 if light {
@@ -1187,11 +1210,11 @@ fn paint_layered_bar(
                 } else {
                     (170, 175, 188, 210)
                 }
-            } else if is_low {
+            } else if dev.is_charging() && !state.monochrome {
                 if light {
-                    (220, 38, 38, 255)
+                    (2, 132, 199, 255)
                 } else {
-                    (252, 165, 165, 255)
+                    (125, 211, 252, 255)
                 }
             } else if light {
                 (24, 24, 28, 255)
