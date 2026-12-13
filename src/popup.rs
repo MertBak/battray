@@ -1608,9 +1608,9 @@ unsafe fn paint_settings_view(
 
         SelectObject(mem_dc, font_pill);
         let mut v_rc = RECT {
-            left: w - s(70),
+            left: w - s(84),
             top: s(10),
-            right: w - pad_x,
+            right: w - pad_x - s(2),
             bottom: s(38),
         };
         draw_text(
@@ -1973,64 +1973,6 @@ unsafe fn paint_settings_view(
             }
             y += s(34);
         }
-        // Theme row (Auto / Dark / Light / OLED)
-        {
-            let row_rc = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(30),
-            };
-            draw_round_box(
-                mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
-            SelectObject(mem_dc, font_row);
-            let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: row_rc.left + s(100),
-                bottom: row_rc.bottom,
-            };
-            draw_text(
-                mem_dc,
-                s_tr.theme_label,
-                &mut l_rc,
-                theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            SelectObject(mem_dc, font_pill);
-            let pw = s(50);
-            let mut rx = row_rc.right - s(8);
-            for (cmd, pref, lbl) in [
-                (CMD_THEME_OLED, ThemePref::Oled, s_tr.theme_oled),
-                (CMD_THEME_LIGHT, ThemePref::Light, s_tr.theme_light),
-                (CMD_THEME_DARK, ThemePref::Dark, s_tr.theme_dark),
-                (CMD_THEME_AUTO, ThemePref::Auto, s_tr.theme_auto),
-            ] {
-                let pr = RECT {
-                    left: rx - pw,
-                    top: row_rc.top + s(4),
-                    right: rx,
-                    bottom: row_rc.bottom - s(4),
-                };
-                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &pr,
-                    lbl,
-                    state.config.theme == pref,
-                    state.hover == HoverTarget::SettingItem(idx),
-                    theme,
-                    s,
-                );
-                rx = pr.left - s(4);
-            }
-            y += s(34);
-        }
 
         y += s(6);
         // === SECTION: NOTIFICATIONS ===
@@ -2196,64 +2138,6 @@ unsafe fn paint_settings_view(
                     &pr,
                     lbl,
                     state.config.poll_interval_secs == secs,
-                    state.hover == HoverTarget::SettingItem(idx),
-                    theme,
-                    s,
-                );
-                rx = pr.left - s(4);
-            }
-            y += s(34);
-        }
-        // Theme row (Auto / Dark / Light / OLED)
-        {
-            let row_rc = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(30),
-            };
-            draw_round_box(
-                mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
-            SelectObject(mem_dc, font_row);
-            let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: row_rc.left + s(100),
-                bottom: row_rc.bottom,
-            };
-            draw_text(
-                mem_dc,
-                s_tr.theme_label,
-                &mut l_rc,
-                theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            SelectObject(mem_dc, font_pill);
-            let pw = s(50);
-            let mut rx = row_rc.right - s(8);
-            for (cmd, pref, lbl) in [
-                (CMD_THEME_OLED, ThemePref::Oled, s_tr.theme_oled),
-                (CMD_THEME_LIGHT, ThemePref::Light, s_tr.theme_light),
-                (CMD_THEME_DARK, ThemePref::Dark, s_tr.theme_dark),
-                (CMD_THEME_AUTO, ThemePref::Auto, s_tr.theme_auto),
-            ] {
-                let pr = RECT {
-                    left: rx - pw,
-                    top: row_rc.top + s(4),
-                    right: rx,
-                    bottom: row_rc.bottom - s(4),
-                };
-                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &pr,
-                    lbl,
-                    state.config.theme == pref,
                     state.hover == HoverTarget::SettingItem(idx),
                     theme,
                     s,
