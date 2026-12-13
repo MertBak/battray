@@ -4,12 +4,12 @@ Thank you for your interest in contributing to **BatTray**!
 
 ## Architecture Overview
 
-BatTray is intentionally built with **zero runtime dependencies** beyond `windows-sys` to keep memory usage under 2 MB and binary size around ~593 KB.
+BatTray is intentionally built with **zero runtime dependencies** beyond `windows-sys` to keep memory usage under 2 MB and binary size around ~603 KB.
 
 ```
 src/
 ├── main.rs            # Single-instance host window, CLI flags, PnP/Power watchers, polling worker
-├── config.rs          # Zero-dependency INI persistence + HKCU autostart + Windows theme detection
+├── config.rs          # Zero-dependency INI persistence + HKCU autostart + Windows theme & accent detection
 ├── history.rs         # Persistent EMA drain-rate ETA, since-last-charge & sparkline history (%APPDATA%\BatTray\history.ini)
 ├── i18n.rs            # Auto / EN / TR / DE / ES / RU / JA localization
 ├── hid_util.rs        # Win32 SetupAPI + hid.dll + Overlapped async HID I/O helpers

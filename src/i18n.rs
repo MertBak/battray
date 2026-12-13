@@ -186,6 +186,9 @@ pub struct Strings {
     pub theme_dark: &'static str,
     pub theme_light: &'static str,
     pub theme_oled: &'static str,
+    pub accent_label: &'static str,
+    pub glass_effect_label: &'static str,
+    pub hide_sleeping_label: &'static str,
 }
 
 const TR: Strings = Strings {
@@ -279,6 +282,9 @@ const TR: Strings = Strings {
     theme_dark: "Koyu",
     theme_light: "Açık",
     theme_oled: "OLED",
+    accent_label: "Vurgu",
+    glass_effect_label: "Cam Efekti (Acrylic)",
+    hide_sleeping_label: "Uyuyanı Çubukta Gizle",
 };
 
 const EN: Strings = Strings {
@@ -372,6 +378,9 @@ const EN: Strings = Strings {
     theme_dark: "Dark",
     theme_light: "Light",
     theme_oled: "OLED",
+    accent_label: "Accent",
+    glass_effect_label: "Glass Effect (Acrylic)",
+    hide_sleeping_label: "Hide Sleeping on Bar",
 };
 
 const DE: Strings = Strings {
@@ -465,6 +474,9 @@ const DE: Strings = Strings {
     theme_dark: "Dunkel",
     theme_light: "Hell",
     theme_oled: "OLED",
+    accent_label: "Akzent",
+    glass_effect_label: "Glaseffekt (Acrylic)",
+    hide_sleeping_label: "Schlafende ausblenden",
 };
 
 const ES: Strings = Strings {
@@ -558,6 +570,9 @@ const ES: Strings = Strings {
     theme_dark: "Oscuro",
     theme_light: "Claro",
     theme_oled: "OLED",
+    accent_label: "Acento",
+    glass_effect_label: "Efecto Cristal",
+    hide_sleeping_label: "Ocultar en reposo",
 };
 
 const RU: Strings = Strings {
@@ -651,6 +666,9 @@ const RU: Strings = Strings {
     theme_dark: "Тёмн.",
     theme_light: "Светл.",
     theme_oled: "OLED",
+    accent_label: "Акцент",
+    glass_effect_label: "Эффект стекла",
+    hide_sleeping_label: "Скрывать спящие",
 };
 
 const JA: Strings = Strings {
@@ -744,6 +762,9 @@ const JA: Strings = Strings {
     theme_dark: "ダーク",
     theme_light: "ライト",
     theme_oled: "OLED",
+    accent_label: "アクセント",
+    glass_effect_label: "ガラス効果 (Acrylic)",
+    hide_sleeping_label: "スリープ中を非表示",
 };
 
 pub fn tr() -> &'static Strings {

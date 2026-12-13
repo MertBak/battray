@@ -91,6 +91,45 @@ impl ThemePref {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccentPref {
+    Auto,
+    Cyan,
+    Purple,
+    Green,
+    Orange,
+    Rose,
+}
+
+impl AccentPref {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AccentPref::Auto => "auto",
+            AccentPref::Cyan => "cyan",
+            AccentPref::Purple => "purple",
+            AccentPref::Green => "green",
+            AccentPref::Orange => "orange",
+            AccentPref::Rose => "rose",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("cyan") {
+            AccentPref::Cyan
+        } else if s.eq_ignore_ascii_case("purple") {
+            AccentPref::Purple
+        } else if s.eq_ignore_ascii_case("green") {
+            AccentPref::Green
+        } else if s.eq_ignore_ascii_case("orange") {
+            AccentPref::Orange
+        } else if s.eq_ignore_ascii_case("rose") {
+            AccentPref::Rose
+        } else {
+            AccentPref::Auto
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub poll_interval_secs: u64,
@@ -98,7 +137,10 @@ pub struct AppConfig {
     pub compact_bar: bool,
     pub taskbar_style: TaskbarStyle,
     pub monochrome_bar: bool,
+    pub hide_sleeping_bar: bool,
     pub theme: ThemePref,
+    pub accent: AccentPref,
+    pub glass_effect: bool,
     pub taskbar_position: TaskbarPosition,
     pub taskbar_monitor: u8,
     pub multi_icon_mode: bool,
@@ -128,7 +170,10 @@ impl Default for AppConfig {
             compact_bar: false,
             taskbar_style: TaskbarStyle::Full,
             monochrome_bar: false,
+            hide_sleeping_bar: false,
             theme: ThemePref::Auto,
+            accent: AccentPref::Auto,
+            glass_effect: false,
             taskbar_position: TaskbarPosition::Right,
             taskbar_monitor: 0,
             multi_icon_mode: false,
@@ -235,7 +280,12 @@ impl AppConfig {
                     saw_taskbar_style = true;
                 }
                 "monochrome_bar" => cfg.monochrome_bar = v == "1" || v.eq_ignore_ascii_case("true"),
+                "hide_sleeping_bar" => {
+                    cfg.hide_sleeping_bar = v == "1" || v.eq_ignore_ascii_case("true")
+                }
                 "theme" => cfg.theme = ThemePref::from_str(v),
+                "accent" => cfg.accent = AccentPref::from_str(v),
+                "glass_effect" => cfg.glass_effect = v == "1" || v.eq_ignore_ascii_case("true"),
                 "taskbar_position" => cfg.taskbar_position = TaskbarPosition::from_str(v),
                 "taskbar_monitor" => {
                     if let Ok(m) = v.parse::<u8>() {
@@ -352,7 +402,16 @@ impl AppConfig {
             "monochrome_bar={}\n",
             if self.monochrome_bar { 1 } else { 0 }
         ));
+        out.push_str(&format!(
+            "hide_sleeping_bar={}\n",
+            if self.hide_sleeping_bar { 1 } else { 0 }
+        ));
         out.push_str(&format!("theme={}\n", self.theme.as_str()));
+        out.push_str(&format!("accent={}\n", self.accent.as_str()));
+        out.push_str(&format!(
+            "glass_effect={}\n",
+            if self.glass_effect { 1 } else { 0 }
+        ));
         out.push_str(&format!(
             "taskbar_position={}\n",
             self.taskbar_position.as_str()
@@ -572,8 +631,24 @@ pub fn is_apps_light_theme() -> bool {
     read_personalize_dword("AppsUseLightTheme").unwrap_or(0) != 0
 }
 
+/// Read Windows DWM accent color as `0x00RRGGBB` if configured in the registry.
+pub fn windows_accent_rgb() -> Option<u32> {
+    let abgr = read_hkcu_dword("Software\\Microsoft\\Windows\\DWM", "AccentColor")?;
+    let r = abgr & 0xFF;
+    let g = (abgr >> 8) & 0xFF;
+    let b = (abgr >> 16) & 0xFF;
+    Some((r << 16) | (g << 8) | b)
+}
+
 fn read_personalize_dword(name: &str) -> Option<u32> {
-    let subkey = to_wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    read_hkcu_dword(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        name,
+    )
+}
+
+fn read_hkcu_dword(subkey_path: &str, name: &str) -> Option<u32> {
+    let subkey = to_wide(subkey_path);
     let value_name = to_wide(name);
     let mut hkey = std::ptr::null_mut();
     unsafe {
@@ -747,7 +822,10 @@ mod tests {
             compact_bar: true,
             taskbar_style: TaskbarStyle::PercentOnly,
             monochrome_bar: true,
+            hide_sleeping_bar: true,
             theme: ThemePref::Oled,
+            accent: AccentPref::Purple,
+            glass_effect: true,
             low_battery_sound: true,
             global_hotkey_enabled: false,
             export_status_json: true,
@@ -763,7 +841,10 @@ mod tests {
         assert!(parsed.compact_bar);
         assert_eq!(parsed.taskbar_style, TaskbarStyle::PercentOnly);
         assert!(parsed.monochrome_bar);
+        assert!(parsed.hide_sleeping_bar);
         assert_eq!(parsed.theme, ThemePref::Oled);
+        assert_eq!(parsed.accent, AccentPref::Purple);
+        assert!(parsed.glass_effect);
         assert!(parsed.low_battery_sound);
         assert!(!parsed.global_hotkey_enabled);
         assert!(parsed.export_status_json);

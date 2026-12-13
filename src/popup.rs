@@ -18,14 +18,18 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, GWLP_USERDATA, GetClientRect,
-    GetCursorPos, GetWindowLongPtrW, IDC_ARROW, IDC_HAND, LoadCursorW, MoveWindow, PostMessageW,
-    RegisterClassW, SW_HIDE, SW_SHOW, SetCursor, SetForegroundWindow, SetWindowLongPtrW,
-    ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, GWL_EXSTYLE, GWLP_USERDATA,
+    GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowLongW, IDC_ARROW, IDC_HAND, LWA_ALPHA,
+    LoadCursorW, MoveWindow, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOW, SetCursor,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowLongW, ShowWindow,
+    WA_INACTIVE, WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::config::{AppConfig, TaskbarPosition, TaskbarStyle, ThemePref, is_apps_light_theme};
+use crate::config::{
+    AccentPref, AppConfig, TaskbarPosition, TaskbarStyle, ThemePref, is_apps_light_theme,
+    windows_accent_rgb,
+};
 use crate::i18n::{
     LangPref, device_kind_label, format_charge_eta, format_duration_short, format_eta,
     format_percent, tr,
@@ -33,15 +37,17 @@ use crate::i18n::{
 use crate::icon::{battery_bar_rgb, kind_accent_rgb};
 use crate::model::{BatteryEta, ChargeStatus, DeviceBattery, DeviceKind};
 use crate::tray::{
-    CMD_CHECK_UPDATES, CMD_DEV_DOWN_BASE, CMD_DEV_RENAME_BASE, CMD_DEV_THRESH_BASE,
-    CMD_DEV_UP_BASE, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300,
-    CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR,
-    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE,
-    CMD_OPEN_UPDATE, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_STYLE_COMPACT,
-    CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT,
-    CMD_THEME_OLED, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_EXPORT_JSON,
-    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY,
-    CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_SOUND,
+    CMD_ACCENT_AUTO, CMD_ACCENT_CYAN, CMD_ACCENT_GREEN, CMD_ACCENT_ORANGE, CMD_ACCENT_PURPLE,
+    CMD_ACCENT_ROSE, CMD_CHECK_UPDATES, CMD_DEV_DOWN_BASE, CMD_DEV_RENAME_BASE,
+    CMD_DEV_THRESH_BASE, CMD_DEV_UP_BASE, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180,
+    CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA,
+    CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20,
+    CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_OPEN_UPDATE, CMD_POS_LEFT, CMD_POS_RIGHT,
+    CMD_REPORT_DEVICE, CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_THEME_AUTO,
+    CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
+    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING,
+    CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES,
+    CMD_TOGGLE_SOUND,
 };
 use crate::updater::UpdateInfo;
 
@@ -82,12 +88,73 @@ struct ThemeColors {
     eta_fg: COLORREF,
 }
 
+fn resolve_accent_rgb(pref: AccentPref, is_light: bool) -> (u8, u8, u8) {
+    match pref {
+        AccentPref::Auto => {
+            if let Some(rgb24) = windows_accent_rgb() {
+                (
+                    ((rgb24 >> 16) & 0xFF) as u8,
+                    ((rgb24 >> 8) & 0xFF) as u8,
+                    (rgb24 & 0xFF) as u8,
+                )
+            } else if is_light {
+                (37, 99, 235)
+            } else {
+                (56, 189, 248)
+            }
+        }
+        AccentPref::Cyan => {
+            if is_light {
+                (14, 116, 144)
+            } else {
+                (56, 189, 248)
+            }
+        }
+        AccentPref::Purple => {
+            if is_light {
+                (124, 58, 237)
+            } else {
+                (167, 139, 250)
+            }
+        }
+        AccentPref::Green => {
+            if is_light {
+                (22, 163, 74)
+            } else {
+                (74, 222, 128)
+            }
+        }
+        AccentPref::Orange => {
+            if is_light {
+                (217, 119, 6)
+            } else {
+                (251, 146, 60)
+            }
+        }
+        AccentPref::Rose => {
+            if is_light {
+                (225, 29, 72)
+            } else {
+                (251, 113, 133)
+            }
+        }
+    }
+}
+
 impl ThemeColors {
-    fn for_pref(pref: ThemePref) -> Self {
+    fn for_pref(pref: ThemePref, accent_pref: AccentPref) -> Self {
         let is_light = match pref {
             ThemePref::Auto => is_apps_light_theme(),
             ThemePref::Light => true,
             ThemePref::Dark | ThemePref::Oled => false,
+        };
+        let (ar, ag, ab) = resolve_accent_rgb(accent_pref, is_light);
+        let accent = rgb(ar, ag, ab);
+        let luma = (ar as u32 * 299 + ag as u32 * 587 + ab as u32 * 114) / 1000;
+        let pill_active_fg = if luma >= 150 {
+            rgb(15, 23, 42)
+        } else {
+            rgb(255, 255, 255)
         };
         if is_light {
             Self {
@@ -95,7 +162,7 @@ impl ThemeColors {
                 bg: rgb(246, 247, 250),
                 card_bg: rgb(255, 255, 255),
                 card_hover: rgb(239, 243, 250),
-                card_pinned_border: rgb(37, 99, 235),
+                card_pinned_border: accent,
                 card_border: rgb(226, 228, 235),
                 text_primary: rgb(24, 24, 27),
                 text_secondary: rgb(82, 82, 91),
@@ -104,9 +171,9 @@ impl ThemeColors {
                 divider: rgb(228, 230, 236),
                 btn_hover: rgb(229, 233, 242),
                 pill_bg: rgb(236, 238, 244),
-                pill_active_bg: rgb(37, 99, 235),
-                pill_active_fg: rgb(255, 255, 255),
-                accent: rgb(37, 99, 235),
+                pill_active_bg: accent,
+                pill_active_fg,
+                accent,
                 eta_fg: rgb(22, 163, 74),
             }
         } else if pref == ThemePref::Oled {
@@ -115,7 +182,7 @@ impl ThemeColors {
                 bg: rgb(9, 10, 14),
                 card_bg: rgb(20, 22, 29),
                 card_hover: rgb(29, 32, 42),
-                card_pinned_border: rgb(56, 189, 248),
+                card_pinned_border: accent,
                 card_border: rgb(42, 46, 58),
                 text_primary: rgb(244, 244, 247),
                 text_secondary: rgb(166, 168, 182),
@@ -124,9 +191,9 @@ impl ThemeColors {
                 divider: rgb(32, 35, 46),
                 btn_hover: rgb(44, 48, 62),
                 pill_bg: rgb(30, 33, 44),
-                pill_active_bg: rgb(56, 189, 248),
-                pill_active_fg: rgb(15, 23, 42),
-                accent: rgb(56, 189, 248),
+                pill_active_bg: accent,
+                pill_active_fg,
+                accent,
                 eta_fg: rgb(74, 222, 128),
             }
         } else {
@@ -135,7 +202,7 @@ impl ThemeColors {
                 bg: rgb(26, 27, 32),
                 card_bg: rgb(36, 38, 45),
                 card_hover: rgb(45, 47, 56),
-                card_pinned_border: rgb(56, 189, 248),
+                card_pinned_border: accent,
                 card_border: rgb(54, 56, 66),
                 text_primary: rgb(244, 244, 247),
                 text_secondary: rgb(166, 168, 182),
@@ -144,9 +211,9 @@ impl ThemeColors {
                 divider: rgb(48, 50, 60),
                 btn_hover: rgb(56, 58, 70),
                 pill_bg: rgb(48, 50, 60),
-                pill_active_bg: rgb(56, 189, 248),
-                pill_active_fg: rgb(15, 23, 42),
-                accent: rgb(56, 189, 248),
+                pill_active_bg: accent,
+                pill_active_fg,
+                accent,
                 eta_fg: rgb(74, 222, 128),
             }
         }
@@ -278,7 +345,7 @@ impl PopupWindow {
 
             let ptr = &mut *state as *mut PopupState as isize;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
-            apply_dwm_style(hwnd, !is_apps_light_theme());
+            apply_dwm_style(hwnd, !is_apps_light_theme(), false);
 
             Some(Self { hwnd, state })
         }
@@ -308,7 +375,8 @@ impl PopupWindow {
         if self.state.visible {
             apply_dwm_style(
                 self.hwnd,
-                !ThemeColors::for_pref(self.state.config.theme).light,
+                !ThemeColors::for_pref(self.state.config.theme, self.state.config.accent).light,
+                self.state.config.glass_effect,
             );
             self.reposition_near_tray(false);
             unsafe {
@@ -343,7 +411,8 @@ impl PopupWindow {
         self.state.hover = HoverTarget::None;
         apply_dwm_style(
             self.hwnd,
-            !ThemeColors::for_pref(self.state.config.theme).light,
+            !ThemeColors::for_pref(self.state.config.theme, self.state.config.accent).light,
+            self.state.config.glass_effect,
         );
         self.reposition_near_tray(true);
         self.state.visible = true;
@@ -388,7 +457,7 @@ fn compute_popup_size(state: &PopupState, dpi: u32) -> (i32, i32) {
         }
         PopupView::Settings => {
             let extra_mon = if state.monitor_count > 1 { s(34) } else { 0 };
-            let total_h = s(662) + extra_mon;
+            let total_h = s(764) + extra_mon;
             (width, total_h)
         }
     }
@@ -425,8 +494,23 @@ fn reposition_popup_hwnd(hwnd: HWND, state: &PopupState, use_cursor: bool) {
     }
 }
 
-fn apply_dwm_style(hwnd: HWND, dark: bool) {
+fn apply_dwm_style(hwnd: HWND, dark: bool, glass: bool) {
     unsafe {
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+        if glass {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_LAYERED as i32);
+            SetLayeredWindowAttributes(hwnd, 0, 232, LWA_ALPHA);
+        } else {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style & !(WS_EX_LAYERED as i32));
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        }
+        let backdrop: i32 = if glass { 3 } else { 1 };
+        DwmSetWindowAttribute(
+            hwnd,
+            38u32, // DWMWA_SYSTEMBACKDROP_TYPE (3 = Acrylic, 1 = None)
+            (&backdrop as *const i32) as *const _,
+            size_of::<i32>() as u32,
+        );
         let corner: i32 = DWMWCP_ROUND;
         DwmSetWindowAttribute(
             hwnd,
@@ -970,7 +1054,7 @@ unsafe fn paint_popup(hwnd: HWND, state: &mut PopupState) {
 
         let dpi = GetDpiForWindow(hwnd).max(96);
         let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
-        let theme = ThemeColors::for_pref(state.config.theme);
+        let theme = ThemeColors::for_pref(state.config.theme, state.config.accent);
 
         let bg_brush = CreateSolidBrush(theme.bg);
         FillRect(mem_dc, &rc, bg_brush);
@@ -1832,6 +1916,99 @@ unsafe fn paint_settings_view(
             }
             y += s(34);
         }
+        // Accent row (Auto / Cyan / Purple / Green / Orange / Rose)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(112),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.accent_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            let d = s(18);
+            let mut rx = row_rc.right - s(8);
+            let auto_rgb = resolve_accent_rgb(AccentPref::Auto, theme.light);
+            for (cmd, apref, (sr, sg, sb)) in [
+                (CMD_ACCENT_ROSE, AccentPref::Rose, (251u8, 113u8, 133u8)),
+                (CMD_ACCENT_ORANGE, AccentPref::Orange, (251, 146, 60)),
+                (CMD_ACCENT_GREEN, AccentPref::Green, (74, 222, 128)),
+                (CMD_ACCENT_PURPLE, AccentPref::Purple, (167, 139, 250)),
+                (CMD_ACCENT_CYAN, AccentPref::Cyan, (56, 189, 248)),
+                (CMD_ACCENT_AUTO, AccentPref::Auto, auto_rgb),
+            ] {
+                let pr = RECT {
+                    left: rx - d,
+                    top: row_rc.top + (row_rc.bottom - row_rc.top - d) / 2,
+                    right: rx,
+                    bottom: row_rc.top + (row_rc.bottom - row_rc.top - d) / 2 + d,
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                let active = state.config.accent == apref;
+                let hovered = state.hover == HoverTarget::SettingItem(idx);
+                let border_col = if active {
+                    theme.text_primary
+                } else if hovered {
+                    theme.text_secondary
+                } else {
+                    theme.card_border
+                };
+                let pen = CreatePen(
+                    PS_SOLID,
+                    if active || hovered { s(2).max(2) } else { 1 },
+                    border_col,
+                );
+                let brush = CreateSolidBrush(rgb(sr, sg, sb));
+                let old_pen = SelectObject(mem_dc, pen);
+                let old_brush = SelectObject(mem_dc, brush);
+                Ellipse(mem_dc, pr.left, pr.top, pr.right, pr.bottom);
+                SelectObject(mem_dc, old_brush);
+                SelectObject(mem_dc, old_pen);
+                DeleteObject(brush);
+                DeleteObject(pen);
+                rx = pr.left - s(6);
+            }
+            y += s(34);
+        }
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.glass_effect_label,
+            state.config.glass_effect,
+            CMD_TOGGLE_GLASS,
+            state.hover,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.hide_sleeping_label,
+            state.config.hide_sleeping_bar,
+            CMD_TOGGLE_HIDE_SLEEPING,
+            state.hover,
+            &mut state.setting_hits,
+        );
+        y += s(34);
         draw_toggle_row(
             mem_dc,
             y,

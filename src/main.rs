@@ -49,7 +49,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use config::{
-    AppConfig, TaskbarPosition, TaskbarStyle, ThemePref, apply_user_device_prefs,
+    AccentPref, AppConfig, TaskbarPosition, TaskbarStyle, ThemePref, apply_user_device_prefs,
     ensure_default_autostart, is_autostart_enabled, reset_config_file, set_autostart_enabled,
 };
 use hid_util::enumerate_hid_devices;
@@ -64,7 +64,8 @@ use taskbar_bar::{
     TaskbarWidget, WM_APP_BAR_LEFT_CLICK, WM_APP_BAR_MIDDLE_CLICK, WM_APP_BAR_RIGHT_CLICK,
 };
 use tray::{
-    CMD_CHECK_UPDATES, CMD_DEV_DOWN_BASE, CMD_DEV_DOWN_MAX, CMD_DEV_RENAME_BASE,
+    CMD_ACCENT_AUTO, CMD_ACCENT_CYAN, CMD_ACCENT_GREEN, CMD_ACCENT_ORANGE, CMD_ACCENT_PURPLE,
+    CMD_ACCENT_ROSE, CMD_CHECK_UPDATES, CMD_DEV_DOWN_BASE, CMD_DEV_DOWN_MAX, CMD_DEV_RENAME_BASE,
     CMD_DEV_RENAME_MAX, CMD_DEV_RESET_NAME_BASE, CMD_DEV_RESET_NAME_MAX, CMD_DEV_THRESH_BASE,
     CMD_DEV_THRESH_MAX, CMD_DEV_UP_BASE, CMD_DEV_UP_MAX, CMD_EXIT, CMD_INTERVAL_30,
     CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN,
@@ -74,8 +75,9 @@ use tray::{
     CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_THEME_AUTO, CMD_THEME_DARK,
     CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_COMPACT,
     CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY,
-    CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY,
-    CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_SOUND, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
+    CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
+    CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_SOUND, CMD_UNPIN,
+    TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
     SelfUpdateResult, UpdateCheckResult, UpdateInfo, check_for_update, cleanup_old_binary,
@@ -155,6 +157,14 @@ struct AppState {
     last_balloon_was_update: bool,
     wm_taskbar_created: u32,
     last_poll_completed: Instant,
+}
+
+fn bar_devices_for(visible: &[DeviceBattery], hide_sleeping: bool) -> Vec<DeviceBattery> {
+    visible
+        .iter()
+        .filter(|d| !hide_sleeping || !d.is_sleeping())
+        .cloned()
+        .collect()
 }
 
 impl AppState {
@@ -328,7 +338,8 @@ impl AppState {
                 self.config.taskbar_position,
                 self.config.taskbar_monitor,
             );
-            bar.update_devices(&visible);
+            let bar_devs = bar_devices_for(&visible, self.config.hide_sleeping_bar);
+            bar.update_devices(&bar_devs);
         }
         if let Some(ref mut popup) = self.popup {
             popup.update_data(
@@ -412,6 +423,46 @@ impl AppState {
             }
             CMD_THEME_OLED => {
                 self.config.theme = ThemePref::Oled;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_ACCENT_AUTO => {
+                self.config.accent = AccentPref::Auto;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_ACCENT_CYAN => {
+                self.config.accent = AccentPref::Cyan;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_ACCENT_PURPLE => {
+                self.config.accent = AccentPref::Purple;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_ACCENT_GREEN => {
+                self.config.accent = AccentPref::Green;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_ACCENT_ORANGE => {
+                self.config.accent = AccentPref::Orange;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_ACCENT_ROSE => {
+                self.config.accent = AccentPref::Rose;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_GLASS => {
+                self.config.glass_effect = !self.config.glass_effect;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_HIDE_SLEEPING => {
+                self.config.hide_sleeping_bar = !self.config.hide_sleeping_bar;
                 self.config.save();
                 self.apply_latest_to_ui();
             }
@@ -1226,7 +1277,8 @@ unsafe extern "system" fn host_wnd_proc(
                 app.config.taskbar_position,
                 app.config.taskbar_monitor,
             );
-            bar.update_devices(&visible);
+            let bar_devs = bar_devices_for(&visible, app.config.hide_sleeping_bar);
+            bar.update_devices(&bar_devs);
         }
         return 0;
     }
