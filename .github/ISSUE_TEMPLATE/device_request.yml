@@ -1,0 +1,41 @@
+name: Request New Wireless Device Support
+description: Suggest a wireless mouse, headset, keyboard, or controller to add to BatTray.
+title: "[Device Request]: "
+labels: ["device-request"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please share your device details and the output of `.\battray.exe --dump-hid` (it never prints serial numbers).
+  - type: input
+    id: brand
+    attributes:
+      label: Brand
+      placeholder: e.g., Logitech, ASUS ROG, Lamzu, Keychron, HyperX
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Exact Model Name
+      placeholder: e.g., Lamzu Maya X 8K, HyperX Cloud III S Wireless
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection Type
+      options:
+        - 2.4 GHz Wireless Dongle
+        - Bluetooth
+        - USB Wired (Charging)
+    validations:
+      required: true
+  - type: textarea
+    id: dump_hid
+    attributes:
+      label: Output of `battray.exe --probe --dump-hid`
+      description: Run `.\battray.exe --probe --dump-hid` in PowerShell while your device is turned on and paste the output here.
+      render: text
+    validations:
+      required: true

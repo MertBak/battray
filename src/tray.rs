@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::config::{
     AppConfig, is_autostart_enabled, is_system_light_theme, promote_unconfigured_tray_icons,
 };
-use crate::i18n::{LangPref, format_percent, tr};
+use crate::i18n::{LangPref, format_eta, format_percent, tr};
 use crate::icon::create_battery_icon;
 use crate::model::{ChargeStatus, DeviceBattery};
 use crate::updater::UpdateInfo;
@@ -29,7 +29,12 @@ pub const CMD_REFRESH: u32 = 1001;
 pub const CMD_TOGGLE_BAR: u32 = 1002;
 pub const CMD_TOGGLE_MULTI: u32 = 1003;
 pub const CMD_TOGGLE_NOTIFY: u32 = 1004;
+pub const CMD_TOGGLE_COMPACT: u32 = 1005;
 pub const CMD_OPEN_UPDATE: u32 = 1010;
+pub const CMD_LOW_THRESH_10: u32 = 1011;
+pub const CMD_LOW_THRESH_15: u32 = 1012;
+pub const CMD_LOW_THRESH_20: u32 = 1013;
+pub const CMD_LOW_THRESH_30: u32 = 1014;
 pub const CMD_CHECK_UPDATES: u32 = 1022;
 pub const CMD_INTERVAL_30: u32 = 1030;
 pub const CMD_INTERVAL_60: u32 = 1060;
@@ -38,10 +43,22 @@ pub const CMD_INTERVAL_300: u32 = 1300;
 pub const CMD_LANG_AUTO: u32 = 1050;
 pub const CMD_LANG_TR: u32 = 1051;
 pub const CMD_LANG_EN: u32 = 1052;
+pub const CMD_LANG_DE: u32 = 1053;
+pub const CMD_LANG_ES: u32 = 1054;
+pub const CMD_LANG_RU: u32 = 1055;
+pub const CMD_LANG_JA: u32 = 1056;
 pub const CMD_TOGGLE_AUTOSTART: u32 = 1020;
 pub const CMD_UNPIN: u32 = 1025;
 pub const CMD_TOGGLE_DEVICE_BASE: u32 = 2000;
 pub const CMD_TOGGLE_DEVICE_MAX: u32 = 2015;
+pub const CMD_DEV_UP_BASE: u32 = 2100;
+pub const CMD_DEV_UP_MAX: u32 = 2115;
+pub const CMD_DEV_DOWN_BASE: u32 = 2200;
+pub const CMD_DEV_DOWN_MAX: u32 = 2215;
+pub const CMD_DEV_RENAME_BASE: u32 = 2300;
+pub const CMD_DEV_RENAME_MAX: u32 = 2315;
+pub const CMD_DEV_RESET_NAME_BASE: u32 = 2400;
+pub const CMD_DEV_RESET_NAME_MAX: u32 = 2415;
 pub const CMD_EXIT: u32 = 1099;
 
 const PRIMARY_UID: u32 = 1;
@@ -282,38 +299,105 @@ impl TrayManager {
             );
             add_item(
                 hmenu,
+                CMD_TOGGLE_COMPACT,
+                s.menu_compact_bar,
+                cfg.compact_bar,
+            );
+            add_item(
+                hmenu,
                 CMD_TOGGLE_MULTI,
                 s.menu_multi_tray,
                 cfg.multi_icon_mode,
             );
 
-            // Visible Devices submenu (clean per-device show/hide toggle)
+            // Manage Devices submenu (per-device visibility, ordering, and renaming)
             let dev_sub = CreatePopupMenu();
             if !dev_sub.is_null() {
                 if all_devices.is_empty() {
                     let w = to_wide(s.menu_no_devices_item);
                     AppendMenuW(dev_sub, MF_STRING | MF_GRAYED, 0, w.as_ptr());
                 } else {
+                    let dev_count = all_devices.len().min(16);
                     for (idx, d) in all_devices.iter().take(16).enumerate() {
                         let visible = !cfg.hidden_devices.contains(&d.id);
-                        add_item(
-                            dev_sub,
-                            CMD_TOGGLE_DEVICE_BASE + idx as u32,
-                            &d.name,
-                            visible,
-                        );
+                        let item_sub = CreatePopupMenu();
+                        if !item_sub.is_null() {
+                            add_item(
+                                item_sub,
+                                CMD_TOGGLE_DEVICE_BASE + idx as u32,
+                                s.menu_dev_show,
+                                visible,
+                            );
+                            AppendMenuW(item_sub, MF_SEPARATOR, 0, null_mut());
+                            let up_w = to_wide(s.menu_dev_move_up);
+                            AppendMenuW(
+                                item_sub,
+                                MF_STRING | if idx == 0 { MF_GRAYED } else { 0 },
+                                (CMD_DEV_UP_BASE + idx as u32) as usize,
+                                up_w.as_ptr(),
+                            );
+                            let down_w = to_wide(s.menu_dev_move_down);
+                            AppendMenuW(
+                                item_sub,
+                                MF_STRING | if idx + 1 >= dev_count { MF_GRAYED } else { 0 },
+                                (CMD_DEV_DOWN_BASE + idx as u32) as usize,
+                                down_w.as_ptr(),
+                            );
+                            AppendMenuW(item_sub, MF_SEPARATOR, 0, null_mut());
+                            add_item(
+                                item_sub,
+                                CMD_DEV_RENAME_BASE + idx as u32,
+                                s.menu_dev_rename,
+                                false,
+                            );
+                            if cfg.device_aliases.contains_key(&d.id) {
+                                add_item(
+                                    item_sub,
+                                    CMD_DEV_RESET_NAME_BASE + idx as u32,
+                                    s.menu_dev_reset_name,
+                                    false,
+                                );
+                            }
+                            let label_prefix = if visible { "" } else { "○ " };
+                            let d_label = to_wide(&format!("{}{}", label_prefix, d.name));
+                            AppendMenuW(dev_sub, MF_POPUP, item_sub as usize, d_label.as_ptr());
+                        }
                     }
                 }
                 let dev_label = to_wide(s.menu_devices);
                 AppendMenuW(hmenu, MF_POPUP, dev_sub as usize, dev_label.as_ptr());
             }
 
-            add_item(
-                hmenu,
-                CMD_TOGGLE_NOTIFY,
-                s.menu_low_notify,
-                cfg.low_battery_notify,
-            );
+            // Low Battery Alert submenu (Enable + threshold 10% / 15% / 20% / 30%)
+            let low_sub = CreatePopupMenu();
+            if !low_sub.is_null() {
+                add_item(
+                    low_sub,
+                    CMD_TOGGLE_NOTIFY,
+                    s.menu_low_notify_enabled,
+                    cfg.low_battery_notify,
+                );
+                AppendMenuW(low_sub, MF_SEPARATOR, 0, null_mut());
+                for (cmd_id, thresh) in [
+                    (CMD_LOW_THRESH_10, 10u8),
+                    (CMD_LOW_THRESH_15, 15u8),
+                    (CMD_LOW_THRESH_20, 20u8),
+                    (CMD_LOW_THRESH_30, 30u8),
+                ] {
+                    add_item(
+                        low_sub,
+                        cmd_id,
+                        &format_percent(thresh),
+                        cfg.low_battery_threshold == thresh,
+                    );
+                }
+                let low_label = to_wide(&format!(
+                    "{} (≤ {})",
+                    s.menu_low_notify_root,
+                    format_percent(cfg.low_battery_threshold)
+                ));
+                AppendMenuW(hmenu, MF_POPUP, low_sub as usize, low_label.as_ptr());
+            }
 
             // Refresh interval submenu
             let sub = CreatePopupMenu();
@@ -366,6 +450,30 @@ impl TrayManager {
                     CMD_LANG_EN,
                     s.menu_lang_en,
                     cfg.language == LangPref::En,
+                );
+                add_item(
+                    lang_sub,
+                    CMD_LANG_DE,
+                    s.menu_lang_de,
+                    cfg.language == LangPref::De,
+                );
+                add_item(
+                    lang_sub,
+                    CMD_LANG_ES,
+                    s.menu_lang_es,
+                    cfg.language == LangPref::Es,
+                );
+                add_item(
+                    lang_sub,
+                    CMD_LANG_RU,
+                    s.menu_lang_ru,
+                    cfg.language == LangPref::Ru,
+                );
+                add_item(
+                    lang_sub,
+                    CMD_LANG_JA,
+                    s.menu_lang_ja,
+                    cfg.language == LangPref::Ja,
                 );
                 let lang_label = to_wide(s.menu_language);
                 AppendMenuW(hmenu, MF_POPUP, lang_sub as usize, lang_label.as_ptr());
@@ -443,6 +551,10 @@ fn format_single_tooltip(d: &DeviceBattery) -> String {
     let extra = match d.status {
         ChargeStatus::Charging => " ⚡".to_string(),
         ChargeStatus::Sleeping => format!(" ({})", s.sleeping),
+        ChargeStatus::Discharging => match d.eta_minutes {
+            Some(mins) => format!(" ({})", format_eta(mins)),
+            None => String::new(),
+        },
         _ => String::new(),
     };
     format!("{}: {}{} ({})", d.name, pct, extra, d.connection.label())

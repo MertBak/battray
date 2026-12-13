@@ -49,6 +49,8 @@ pub struct DeviceBattery {
     pub status: ChargeStatus,
     /// Optional ContainerId GUID string for cross-provider deduplication (e.g., DualSense HID + BT)
     pub container_id: Option<String>,
+    /// Estimated remaining battery time in minutes while discharging (None when unknown/charging)
+    pub eta_minutes: Option<u32>,
     pub last_seen: Instant,
 }
 

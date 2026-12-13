@@ -393,6 +393,139 @@ const KNOWN_ASUS_MICE: &[AsusMouseSpec] = &[
     },
 ];
 
+struct AsusKeyboardSpec {
+    pid: u16,
+    name: &'static str,
+    endpoint: &'static str,
+    report_id: u8,
+    pct_offset: usize,
+    connection: ConnectionType,
+}
+
+const KNOWN_ASUS_KEYBOARDS: &[AsusKeyboardSpec] = &[
+    // ROG Omni Receiver shared keyboard endpoint
+    AsusKeyboardSpec {
+        pid: 0x1ACE,
+        name: "ASUS ROG Omni Keyboard",
+        endpoint: "mi_02&col02",
+        report_id: 0x02,
+        pct_offset: 6,
+        connection: ConnectionType::Wireless24G,
+    },
+    AsusKeyboardSpec {
+        pid: 0x1A85,
+        name: "ROG Azoth",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 6,
+        connection: ConnectionType::Wireless24G,
+    },
+    AsusKeyboardSpec {
+        pid: 0x1A83,
+        name: "ROG Azoth",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 6,
+        connection: ConnectionType::Usb,
+    },
+    AsusKeyboardSpec {
+        pid: 0x1B3F,
+        name: "ROG Azoth Extreme",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 6,
+        connection: ConnectionType::Wireless24G,
+    },
+    AsusKeyboardSpec {
+        pid: 0x1CEF,
+        name: "ROG Azoth Extreme SE",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 6,
+        connection: ConnectionType::Wireless24G,
+    },
+    AsusKeyboardSpec {
+        pid: 0x1C25,
+        name: "ROG Azoth X",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 6,
+        connection: ConnectionType::Wireless24G,
+    },
+    AsusKeyboardSpec {
+        pid: 0x1C24,
+        name: "ROG Azoth X",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 6,
+        connection: ConnectionType::Usb,
+    },
+    AsusKeyboardSpec {
+        pid: 0x1AAE,
+        name: "ROG Strix Scope II 96 Wireless",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 6,
+        connection: ConnectionType::Wireless24G,
+    },
+    AsusKeyboardSpec {
+        pid: 0x1B78,
+        name: "ROG Strix Scope II 96 RX Wireless",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 6,
+        connection: ConnectionType::Wireless24G,
+    },
+    AsusKeyboardSpec {
+        pid: 0x1A07,
+        name: "ROG Strix Scope RX TKL Wireless",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 6,
+        connection: ConnectionType::Wireless24G,
+    },
+    AsusKeyboardSpec {
+        pid: 0x1A05,
+        name: "ROG Strix Scope RX TKL Wireless",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 6,
+        connection: ConnectionType::Usb,
+    },
+    AsusKeyboardSpec {
+        pid: 0x193E,
+        name: "ROG Falchion",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 11,
+        connection: ConnectionType::Wireless24G,
+    },
+    AsusKeyboardSpec {
+        pid: 0x193C,
+        name: "ROG Falchion",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 11,
+        connection: ConnectionType::Usb,
+    },
+    AsusKeyboardSpec {
+        pid: 0x1B04,
+        name: "ROG Falchion RX",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 11,
+        connection: ConnectionType::Wireless24G,
+    },
+    AsusKeyboardSpec {
+        pid: 0x196B,
+        name: "ROG Claymore II",
+        endpoint: "mi_01",
+        report_id: 0x00,
+        pct_offset: 6,
+        connection: ConnectionType::Wireless24G,
+    },
+];
+
 fn parse_asus_battery_packet(
     resp: &[u8],
     format: AsusBatteryFormat,
@@ -424,6 +557,117 @@ fn parse_asus_battery_packet(
     };
 
     Some((Some(pct), status))
+}
+
+fn parse_asus_keyboard_packet(
+    resp: &[u8],
+    pct_offset: usize,
+) -> Option<(Option<u8>, ChargeStatus)> {
+    if resp.len() <= pct_offset.max(9) || resp[1] != 0x12 || resp[2] != 0x01 {
+        return None;
+    }
+    let raw_pct = resp[pct_offset];
+    let charging = resp[9] == 1;
+    if raw_pct == 0 && !charging {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    let pct = raw_pct.min(100);
+    let status = if charging {
+        if pct >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(pct), status))
+}
+
+fn query_asus_keyboard(
+    dev: &HidDeviceEntry,
+    report_id: u8,
+    pct_offset: usize,
+) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+
+    let out_len = dev.output_len as usize;
+    let in_len = dev.input_len as usize;
+    if out_len < 12 || in_len < 12 {
+        return None;
+    }
+
+    let mut req = vec![0u8; out_len];
+    req[0] = report_id;
+    req[1] = 0x12;
+    req[2] = 0x01;
+
+    let mut resp = vec![0u8; in_len];
+    for _ in 0..2 {
+        if !handle.write_overlapped(&req, 300) {
+            return None;
+        }
+        for _ in 0..5 {
+            let Some(n) = handle.read_overlapped(&mut resp, 300) else {
+                break;
+            };
+            if let Some(parsed) = parse_asus_keyboard_packet(&resp[..n], pct_offset) {
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
+fn poll_asus_keyboards(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+    let mut out = Vec::new();
+    let mut resolved_pids = HashSet::new();
+
+    for dev in hid_devices {
+        if dev.vid != ASUS_VID || resolved_pids.contains(&dev.pid) {
+            continue;
+        }
+        if dev.output_len < 64 || dev.input_len < 64 {
+            continue;
+        }
+        let path_lower = dev.path_str.to_ascii_lowercase();
+        let Some(spec) = KNOWN_ASUS_KEYBOARDS
+            .iter()
+            .find(|k| k.pid == dev.pid && path_lower.contains(k.endpoint))
+        else {
+            continue;
+        };
+
+        let Some((percent, status)) = query_asus_keyboard(dev, spec.report_id, spec.pct_offset)
+        else {
+            continue;
+        };
+        if percent.is_none() && dev.pid == 0x1ACE {
+            // Do not show phantom Omni Keyboard on mouse-only Omni Receivers
+            continue;
+        }
+
+        resolved_pids.insert(dev.pid);
+        let name = if !dev.product.is_empty() && dev.pid != 0x1ACE {
+            dev.product.clone()
+        } else {
+            spec.name.to_string()
+        };
+        out.push(DeviceBattery {
+            id: format!("asus:kb:{:04x}", dev.pid),
+            name,
+            kind: DeviceKind::Keyboard,
+            connection: spec.connection,
+            percent,
+            status,
+            container_id: dev.container_id.clone(),
+            eta_minutes: None,
+            last_seen: Instant::now(),
+        });
+    }
+
+    out
 }
 
 fn query_asus_mouse(
@@ -471,6 +715,12 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 
     for dev in hid_devices {
         if dev.vid != ASUS_VID || WIRED_ONLY_PIDS.contains(&dev.pid) {
+            continue;
+        }
+        if KNOWN_ASUS_KEYBOARDS
+            .iter()
+            .any(|k| k.pid == dev.pid && k.pid != 0x1ACE)
+        {
             continue;
         }
         if resolved_pids.contains(&dev.pid) {
@@ -541,6 +791,7 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                         percent: None,
                         status: ChargeStatus::Sleeping,
                         container_id: dev.container_id.clone(),
+                        eta_minutes: None,
                         last_seen: Instant::now(),
                     },
                 ));
@@ -571,6 +822,7 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             percent,
             status,
             container_id: dev.container_id.clone(),
+            eta_minutes: None,
             last_seen: Instant::now(),
         });
     }
@@ -590,6 +842,7 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         out.retain(|d| !(d.id == "asus:1ace" && d.is_sleeping()));
     }
 
+    out.extend(poll_asus_keyboards(hid_devices));
     out
 }
 
@@ -644,6 +897,34 @@ mod tests {
         assert_eq!(
             parse_asus_battery_packet(&pkt, AsusBatteryFormat::DirectPercent),
             Some((None, ChargeStatus::Sleeping))
+        );
+    }
+
+    #[test]
+    fn parse_asus_keyboard_packets() {
+        let mut azoth = [0u8; 65];
+        azoth[1] = 0x12;
+        azoth[2] = 0x01;
+        azoth[6] = 88;
+        azoth[9] = 0;
+        assert_eq!(
+            parse_asus_keyboard_packet(&azoth, 6),
+            Some((Some(88), ChargeStatus::Discharging))
+        );
+
+        azoth[9] = 1;
+        assert_eq!(
+            parse_asus_keyboard_packet(&azoth, 6),
+            Some((Some(88), ChargeStatus::Charging))
+        );
+
+        let mut falchion = [0u8; 65];
+        falchion[1] = 0x12;
+        falchion[2] = 0x01;
+        falchion[11] = 62;
+        assert_eq!(
+            parse_asus_keyboard_packet(&falchion, 11),
+            Some((Some(62), ChargeStatus::Discharging))
         );
     }
 }

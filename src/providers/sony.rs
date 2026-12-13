@@ -203,6 +203,7 @@ pub fn poll_sony(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             percent,
             status,
             container_id: dev.container_id.clone(),
+            eta_minutes: None,
             last_seen: Instant::now(),
         });
     }

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
@@ -8,11 +8,13 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use crate::i18n::LangPref;
+use crate::model::DeviceBattery;
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub poll_interval_secs: u64,
     pub show_taskbar_bar: bool,
+    pub compact_bar: bool,
     pub multi_icon_mode: bool,
     pub low_battery_notify: bool,
     pub low_battery_threshold: u8,
@@ -22,6 +24,8 @@ pub struct AppConfig {
     pub language: LangPref,
     pub pinned_device_id: Option<String>,
     pub hidden_devices: HashSet<String>,
+    pub device_aliases: HashMap<String, String>,
+    pub device_order: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -29,6 +33,7 @@ impl Default for AppConfig {
         Self {
             poll_interval_secs: 180,
             show_taskbar_bar: true,
+            compact_bar: false,
             multi_icon_mode: false,
             low_battery_notify: true,
             low_battery_threshold: 20,
@@ -38,7 +43,36 @@ impl Default for AppConfig {
             language: LangPref::Auto,
             pinned_device_id: None,
             hidden_devices: HashSet::new(),
+            device_aliases: HashMap::new(),
+            device_order: Vec::new(),
         }
+    }
+}
+
+pub fn sanitize_alias(s: &str) -> String {
+    s.chars()
+        .filter(|&c| c != '|' && c != '=' && c != '\r' && c != '\n')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+pub fn apply_user_device_prefs(devices: &mut [DeviceBattery], cfg: &AppConfig) {
+    for dev in devices.iter_mut() {
+        if let Some(alias) = cfg.device_aliases.get(&dev.id) {
+            let clean = alias.trim();
+            if !clean.is_empty() {
+                dev.name = clean.to_string();
+            }
+        }
+    }
+    if !cfg.device_order.is_empty() {
+        devices.sort_by_key(|d| {
+            cfg.device_order
+                .iter()
+                .position(|id| id == &d.id)
+                .unwrap_or(usize::MAX)
+        });
     }
 }
 
@@ -91,6 +125,7 @@ impl AppConfig {
                 "show_taskbar_bar" => {
                     cfg.show_taskbar_bar = v == "1" || v.eq_ignore_ascii_case("true")
                 }
+                "compact_bar" => cfg.compact_bar = v == "1" || v.eq_ignore_ascii_case("true"),
                 "multi_icon_mode" => {
                     cfg.multi_icon_mode = v == "1" || v.eq_ignore_ascii_case("true")
                 }
@@ -129,6 +164,27 @@ impl AppConfig {
                         }
                     }
                 }
+                "device_aliases" => {
+                    for entry in v.split('|') {
+                        let Some((id, alias)) = entry.split_once('=') else {
+                            continue;
+                        };
+                        let id = id.trim();
+                        let alias = sanitize_alias(alias);
+                        if !id.is_empty() && !alias.is_empty() {
+                            cfg.device_aliases.insert(id.to_string(), alias);
+                        }
+                    }
+                }
+                "device_order" => {
+                    cfg.device_order.clear();
+                    for part in v.split(',') {
+                        let p = part.trim();
+                        if !p.is_empty() && !cfg.device_order.iter().any(|x| x == p) {
+                            cfg.device_order.push(p.to_string());
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -142,6 +198,10 @@ impl AppConfig {
         out.push_str(&format!(
             "show_taskbar_bar={}\n",
             if self.show_taskbar_bar { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
+            "compact_bar={}\n",
+            if self.compact_bar { 1 } else { 0 }
         ));
         out.push_str(&format!(
             "multi_icon_mode={}\n",
@@ -176,6 +236,27 @@ impl AppConfig {
             let mut hidden: Vec<&str> = self.hidden_devices.iter().map(|s| s.as_str()).collect();
             hidden.sort_unstable();
             out.push_str(&format!("hidden_devices={}\n", hidden.join(",")));
+        }
+        if !self.device_aliases.is_empty() {
+            let mut pairs: Vec<String> = self
+                .device_aliases
+                .iter()
+                .filter_map(|(id, alias)| {
+                    let clean = sanitize_alias(alias);
+                    if id.trim().is_empty() || clean.is_empty() {
+                        None
+                    } else {
+                        Some(format!("{}={}", id.trim(), clean))
+                    }
+                })
+                .collect();
+            pairs.sort_unstable();
+            if !pairs.is_empty() {
+                out.push_str(&format!("device_aliases={}\n", pairs.join("|")));
+            }
+        }
+        if !self.device_order.is_empty() {
+            out.push_str(&format!("device_order={}\n", self.device_order.join(",")));
         }
         out
     }
@@ -469,5 +550,69 @@ mod tests {
         ));
         assert!(!is_dev_build_path(r"C:\Users\user\Desktop\BatTray.exe"));
         assert!(!is_dev_build_path(r"C:\Users\user\Downloads\battray.exe"));
+    }
+
+    #[test]
+    fn compact_aliases_and_order_roundtrip() {
+        let mut cfg = AppConfig {
+            compact_bar: true,
+            device_order: vec!["sony:0ce6:usb".into(), "razer:00c1".into()],
+            ..Default::default()
+        };
+        cfg.device_aliases
+            .insert("razer:00c1".into(), "Main Mouse=Pro|1".into());
+
+        let ini = cfg.to_ini();
+        let parsed = AppConfig::parse_ini(&ini);
+        assert!(parsed.compact_bar);
+        assert_eq!(
+            parsed.device_aliases.get("razer:00c1").map(String::as_str),
+            Some("Main MousePro1")
+        );
+        assert_eq!(
+            parsed.device_order,
+            vec!["sony:0ce6:usb".to_string(), "razer:00c1".to_string()]
+        );
+    }
+
+    #[test]
+    fn apply_user_device_prefs_renames_and_reorders() {
+        use crate::model::{ChargeStatus, ConnectionType, DeviceKind};
+        use std::time::Instant;
+
+        let mut cfg = AppConfig::default();
+        cfg.device_aliases
+            .insert("b".into(), "Custom Headset".into());
+        cfg.device_order = vec!["b".into(), "a".into()];
+
+        let mut devs = vec![
+            DeviceBattery {
+                id: "a".into(),
+                name: "Mouse".into(),
+                kind: DeviceKind::Mouse,
+                connection: ConnectionType::Wireless24G,
+                percent: Some(80),
+                status: ChargeStatus::Discharging,
+                container_id: None,
+                eta_minutes: None,
+                last_seen: Instant::now(),
+            },
+            DeviceBattery {
+                id: "b".into(),
+                name: "Headset".into(),
+                kind: DeviceKind::Headset,
+                connection: ConnectionType::Wireless24G,
+                percent: Some(60),
+                status: ChargeStatus::Discharging,
+                container_id: None,
+                eta_minutes: None,
+                last_seen: Instant::now(),
+            },
+        ];
+
+        apply_user_device_prefs(&mut devs, &cfg);
+        assert_eq!(devs[0].id, "b");
+        assert_eq!(devs[0].name, "Custom Headset");
+        assert_eq!(devs[1].id, "a");
     }
 }

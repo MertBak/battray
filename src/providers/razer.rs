@@ -305,6 +305,7 @@ pub fn poll_razer(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     percent: None,
                     status: ChargeStatus::Sleeping,
                     container_id: dev.container_id.clone(),
+                    eta_minutes: None,
                     last_seen: Instant::now(),
                 });
             }
@@ -343,6 +344,7 @@ pub fn poll_razer(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             percent,
             status: charge_status,
             container_id: dev.container_id.clone(),
+            eta_minutes: None,
             last_seen: Instant::now(),
         });
     }

@@ -13,19 +13,21 @@ src/
 ├── i18n.rs            # Auto / English / Turkish localization
 ├── hid_util.rs        # Win32 SetupAPI + hid.dll + Overlapped async HID I/O helpers
 ├── icon.rs            # Pixel-perfect 32-bit ARGB dynamic tray icon renderer
-├── taskbar_bar.rs     # Native Shell_TrayWnd docked WS_CHILD | WS_EX_LAYERED taskbar widget
-├── popup.rs           # Native Windows 11 DWM rounded flyout card (double-buffered GDI)
-├── tray.rs            # Shell_NotifyIconW manager, native context menu, low-battery alerts
+├── taskbar_bar.rs     # Native Shell_TrayWnd docked WS_CHILD | WS_EX_LAYERED taskbar widget (Standard & Compact)
+├── popup.rs           # Native Windows 11 DWM rounded flyout card with remaining-time ETA
+├── rename_dialog.rs   # Native Win32 modal dialog for custom device aliases
+├── tray.rs            # Shell_NotifyIconW manager, context menu, low-battery alerts
 ├── updater.rs         # Native WinHTTP GitHub Releases version check (zero extra crates)
 └── providers/
-    ├── mod.rs         # Provider orchestration, physical device deduplication, sleep caching
+    ├── mod.rs         # Provider orchestration, physical device deduplication, sleep caching & ETA tracking
     ├── razer.rs       # Razer 90-byte HID feature report protocol (25+ wireless mice)
-    ├── asus.rs        # ASUS ROG / TUF wireless mice & ROG Omni Receiver (0x12 0x07 HID)
-    ├── compx.rs       # CompX (0xFF02) & Aurora (0xFFFF) mice (Lamzu, Pulsar, VXE/VGN, ATK, Attack Shark, etc.)
+    ├── asus.rs        # ASUS ROG / TUF wireless mice, ROG keyboards & ROG Omni Receiver (0x12 0x07 / 0x01)
+    ├── compx.rs       # CompX (0xFF02), Aurora (0xFFFF) & Glorious (0x258A) wireless mice
     ├── steelseries.rs # SteelSeries headsets (Nova/Arctis) & wireless mice (Aerox 3/5/9, Prime, Rival 3/650)
     ├── corsair.rs     # Corsair Void/HS70 headsets & Bragi/Slipstream wireless mice
-    ├── hyperx.rs      # HyperX Cloud II Wireless & Cloud Alpha Wireless headsets
+    ├── hyperx.rs      # HyperX Cloud II / III S / Alpha / Alpha 2 / Flight wireless headsets
     ├── sony.rs        # DualSense / DualSense Edge / DualShock 4 (USB & Bluetooth HID)
+    ├── controllers.rs # Xbox 2.4 GHz Wireless Adapter (XInput) & Nintendo Switch Pro Controller
     ├── logitech.rs    # Logitech HID++ 2.0 (Unified Battery / Status / Voltage)
     └── bluetooth.rs   # Windows PnP DEVPKEY_Bluetooth_Battery + BLE GATT (0x180F/0x2A19)
 ```

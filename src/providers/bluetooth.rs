@@ -564,6 +564,7 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
                 ChargeStatus::Unknown
             },
             container_id: Some(g.container_id),
+            eta_minutes: None,
             last_seen: Instant::now(),
         });
     }

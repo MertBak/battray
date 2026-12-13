@@ -1,0 +1,31 @@
+name: Bug Report
+description: Report a bug, incorrect battery reading, or UI issue in BatTray.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: BatTray Version
+      placeholder: e.g., v1.4.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows Version
+      placeholder: e.g., Windows 11 24H2 / 26H2
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and steps to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: probe_output
+    attributes:
+      label: Output of `.\battray.exe --probe` (if applicable)
+      render: text

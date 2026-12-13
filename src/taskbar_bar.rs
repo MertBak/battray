@@ -474,6 +474,8 @@ struct BarState {
     docked_parent: HWND,
     devices: Vec<DeviceBattery>,
     enabled: bool,
+    compact_mode: bool,
+    low_battery_threshold: u8,
     visible: bool,
     intentionally_hiding: bool,
     hovered_chip: Option<usize>,
@@ -484,6 +486,8 @@ struct BarState {
     last_x: i32,
     last_y: i32,
     last_light: bool,
+    last_compact: bool,
+    last_low_thresh: u8,
 }
 
 pub struct TaskbarWidget {
@@ -535,6 +539,8 @@ impl TaskbarWidget {
                 docked_parent,
                 devices: Vec::new(),
                 enabled,
+                compact_mode: false,
+                low_battery_threshold: 20,
                 visible: false,
                 intentionally_hiding: false,
                 hovered_chip: None,
@@ -545,6 +551,8 @@ impl TaskbarWidget {
                 last_x: i32::MIN,
                 last_y: i32::MIN,
                 last_light: is_system_light_theme(),
+                last_compact: false,
+                last_low_thresh: 20,
             });
 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut BarState) as isize);
@@ -561,8 +569,10 @@ impl TaskbarWidget {
         !self.state.docked_parent.is_null()
     }
 
-    pub fn set_enabled(&mut self, enabled: bool) {
+    pub fn set_appearance(&mut self, enabled: bool, compact_mode: bool, low_battery_threshold: u8) {
         self.state.enabled = enabled;
+        self.state.compact_mode = compact_mode;
+        self.state.low_battery_threshold = low_battery_threshold;
         if !enabled {
             self.hide();
         } else {
@@ -673,7 +683,8 @@ impl TaskbarWidget {
         let bar_h = (tb_h - scale(10)).clamp(scale(28), scale(40));
 
         let count = self.state.devices.len().min(5);
-        let chip_gap = scale(6);
+        let compact = self.state.compact_mode;
+        let chip_gap = scale(if compact { 4 } else { 6 });
         let pad_x = scale(2);
         let bar_w = if count == 0 {
             scale(74)
@@ -683,7 +694,7 @@ impl TaskbarWidget {
                 .devices
                 .iter()
                 .take(count)
-                .map(|d| chip_width_for(d, dpi))
+                .map(|d| chip_width_for(d, dpi, compact))
                 .sum();
             pad_x * 2 + sum_w + ((count as i32 - 1).max(0)) * chip_gap
         };
@@ -731,12 +742,21 @@ impl TaskbarWidget {
             self.state.visible = true;
         }
 
-        if force_redraw || geom_changed || !was_visible || light != self.state.last_light {
+        let appearance_changed = self.state.compact_mode != self.state.last_compact
+            || self.state.low_battery_threshold != self.state.last_low_thresh;
+        if force_redraw
+            || geom_changed
+            || !was_visible
+            || light != self.state.last_light
+            || appearance_changed
+        {
             self.state.last_x = x;
             self.state.last_y = y;
             self.state.last_w = bar_w;
             self.state.last_h = bar_h;
             self.state.last_light = light;
+            self.state.last_compact = self.state.compact_mode;
+            self.state.last_low_thresh = self.state.low_battery_threshold;
             paint_layered_bar(
                 self.hwnd,
                 &mut self.state,
@@ -988,8 +1008,10 @@ fn paint_layered_bar(
     state.chip_rects.clear();
 
     let count = state.devices.len().min(5);
+    let compact = state.compact_mode;
+    let low_thresh = state.low_battery_threshold;
     let pad_x = s(2);
-    let chip_gap = s(6);
+    let chip_gap = s(if compact { 4 } else { 6 });
     let radius = s(7) as f32;
 
     if count == 0 {
@@ -1001,7 +1023,7 @@ fn paint_layered_bar(
         };
         state.chip_rects.push(r);
         let hovered = state.hovered_chip == Some(0);
-        draw_chip_bg(&mut canvas, &r, radius, light, hovered);
+        draw_chip_bg(&mut canvas, &r, radius, light, hovered, false);
         let mask = render_text_mask(r.right - r.left, r.bottom - r.top, s(12), "BatTray", true);
         let (tr, tg, tb) = if light { (45, 45, 55) } else { (220, 222, 230) };
         canvas.blit_mask_rect(
@@ -1016,12 +1038,12 @@ fn paint_layered_bar(
             220,
         );
     } else {
-        let icon_sz = s(17).max(14);
+        let icon_sz = s(if compact { 16 } else { 17 }).max(14);
         let font_px = s(13).max(11);
         let mut cursor_x = pad_x;
 
         for (i, dev) in state.devices.iter().take(count).enumerate() {
-            let chip_w = chip_width_for(dev, dpi);
+            let chip_w = chip_width_for(dev, dpi, compact);
             let r = RECT {
                 left: cursor_x,
                 top: s(1),
@@ -1031,14 +1053,18 @@ fn paint_layered_bar(
             cursor_x += chip_w + chip_gap;
             state.chip_rects.push(r);
 
+            let is_low = !dev.is_charging()
+                && !dev.is_sleeping()
+                && matches!(dev.percent, Some(p) if p <= low_thresh);
             let hovered = state.hovered_chip == Some(i);
-            draw_chip_bg(&mut canvas, &r, radius, light, hovered);
+            draw_chip_bg(&mut canvas, &r, radius, light, hovered, is_low);
 
             let (br, bg_c, bb) = battery_bar_rgb(dev.percent, dev.status);
 
             // Device vector icon on the left side of the chip
-            let icon_x = r.left + s(7);
-            let icon_y = r.top + (r.bottom - r.top - s(4) - icon_sz) / 2;
+            let icon_x = r.left + s(if compact { 6 } else { 7 });
+            let bottom_reserve = if compact { 0 } else { s(4) };
+            let icon_y = r.top + (r.bottom - r.top - bottom_reserve - icon_sz) / 2;
             let icon_mask = render_icon_mask(icon_sz, dev.kind);
             let (ir, ig, ib, ia) = if dev.is_charging() {
                 (56, 189, 248, 255)
@@ -1048,7 +1074,7 @@ fn paint_layered_bar(
                 } else {
                     (165, 170, 184, 200)
                 }
-            } else if matches!(dev.percent, Some(p) if p <= 20) {
+            } else if is_low {
                 (248, 113, 113, 255)
             } else if light {
                 (28, 28, 34, 245)
@@ -1063,9 +1089,9 @@ fn paint_layered_bar(
                 Some(p) => format!("{}%", p),
                 None => "—".to_string(),
             };
-            let txt_x = icon_x + icon_sz + s(5);
-            let txt_w = (r.right - s(6) - txt_x).max(s(22));
-            let txt_h = (r.bottom - r.top - s(5)).max(s(14));
+            let txt_x = icon_x + icon_sz + s(if compact { 4 } else { 5 });
+            let txt_w = (r.right - s(if compact { 4 } else { 6 }) - txt_x).max(s(22));
+            let txt_h = (r.bottom - r.top - if compact { s(2) } else { s(5) }).max(s(14));
             let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, false);
             let (tr, tg, tb, ta) = if dev.is_charging() {
                 if light {
@@ -1079,7 +1105,7 @@ fn paint_layered_bar(
                 } else {
                     (170, 175, 188, 210)
                 }
-            } else if matches!(dev.percent, Some(p) if p <= 20) {
+            } else if is_low {
                 if light {
                     (220, 38, 38, 255)
                 } else {
@@ -1092,31 +1118,33 @@ fn paint_layered_bar(
             };
             canvas.blit_mask_rect(&txt_mask, txt_w, txt_h, txt_x, r.top + s(1), tr, tg, tb, ta);
 
-            // Crisp bottom battery level bar inside the chip
-            let bar_x0 = (r.left + s(7)) as f32;
-            let bar_x1 = (r.right - s(7)) as f32;
-            let bar_y1 = (r.bottom - s(3)) as f32;
-            let bar_y0 = bar_y1 - s(3).max(2) as f32;
-            let (tkr, tkg, tkb, tka) = if light {
-                (0, 0, 0, 38)
-            } else {
-                (255, 255, 255, 42)
-            };
-            canvas.fill_rounded_rect(bar_x0, bar_y0, bar_x1, bar_y1, 1.5, tkr, tkg, tkb, tka);
-            if let Some(p) = dev.percent {
-                let full_w = bar_x1 - bar_x0;
-                let fill_w = (full_w * (p as f32 / 100.0)).max(3.0).min(full_w);
-                canvas.fill_rounded_rect(
-                    bar_x0,
-                    bar_y0,
-                    bar_x0 + fill_w,
-                    bar_y1,
-                    1.5,
-                    br,
-                    bg_c,
-                    bb,
-                    245,
-                );
+            // Crisp bottom battery level bar inside the chip (omitted in Compact Mode)
+            if !compact {
+                let bar_x0 = (r.left + s(7)) as f32;
+                let bar_x1 = (r.right - s(7)) as f32;
+                let bar_y1 = (r.bottom - s(3)) as f32;
+                let bar_y0 = bar_y1 - s(3).max(2) as f32;
+                let (tkr, tkg, tkb, tka) = if light {
+                    (0, 0, 0, 38)
+                } else {
+                    (255, 255, 255, 42)
+                };
+                canvas.fill_rounded_rect(bar_x0, bar_y0, bar_x1, bar_y1, 1.5, tkr, tkg, tkb, tka);
+                if let Some(p) = dev.percent {
+                    let full_w = bar_x1 - bar_x0;
+                    let fill_w = (full_w * (p as f32 / 100.0)).max(3.0).min(full_w);
+                    canvas.fill_rounded_rect(
+                        bar_x0,
+                        bar_y0,
+                        bar_x0 + fill_w,
+                        bar_y1,
+                        1.5,
+                        br,
+                        bg_c,
+                        bb,
+                        245,
+                    );
+                }
             }
         }
     }
@@ -1172,25 +1200,43 @@ fn paint_layered_bar(
     }
 }
 
-fn chip_width_for(dev: &DeviceBattery, dpi: u32) -> i32 {
+fn chip_width_for(dev: &DeviceBattery, dpi: u32, compact: bool) -> i32 {
     let base = match dev.percent {
         Some(p) if p >= 100 => 78,
         Some(p) if p >= 10 => 70,
         Some(_) => 62,
         None => 56,
     };
+    let compact_adj = if compact { -8 } else { 0 };
     let extra = if dev.is_charging() { 16 } else { 0 };
-    (((base + extra) as f32) * (dpi as f32) / 96.0).round() as i32
+    (((base + compact_adj + extra) as f32) * (dpi as f32) / 96.0).round() as i32
 }
 
-fn draw_chip_bg(canvas: &mut Canvas, r: &RECT, radius: f32, light: bool, hovered: bool) {
-    let (fr, fg, fb, fa) = match (light, hovered) {
-        (false, false) => (255, 255, 255, 16),
-        (false, true) => (255, 255, 255, 34),
-        (true, false) => (0, 0, 0, 12),
-        (true, true) => (0, 0, 0, 26),
+fn draw_chip_bg(
+    canvas: &mut Canvas,
+    r: &RECT,
+    radius: f32,
+    light: bool,
+    hovered: bool,
+    is_low: bool,
+) {
+    let (fr, fg, fb, fa) = if is_low {
+        if hovered {
+            (239, 68, 68, 52)
+        } else {
+            (239, 68, 68, 34)
+        }
+    } else {
+        match (light, hovered) {
+            (false, false) => (255, 255, 255, 16),
+            (false, true) => (255, 255, 255, 34),
+            (true, false) => (0, 0, 0, 12),
+            (true, true) => (0, 0, 0, 26),
+        }
     };
-    let (br, bg, bb, ba) = if light {
+    let (br, bg, bb, ba) = if is_low {
+        (248, 113, 113, if hovered { 130 } else { 90 })
+    } else if light {
         (0, 0, 0, if hovered { 34 } else { 18 })
     } else {
         (255, 255, 255, if hovered { 42 } else { 22 })

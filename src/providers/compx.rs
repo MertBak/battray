@@ -17,6 +17,36 @@ const COMPX_VENDOR_IDS: &[u16] = &[
 ];
 
 const AURORA_VENDOR_IDS: &[u16] = &[0x3554, 0x373E, 0x37B0];
+const GLORIOUS_VID: u16 = 0x258A;
+
+struct GloriousSpec {
+    pid_wireless: u16,
+    pid_wired: u16,
+    name: &'static str,
+}
+
+const KNOWN_GLORIOUS_MICE: &[GloriousSpec] = &[
+    GloriousSpec {
+        pid_wireless: 0x2022,
+        pid_wired: 0x2011,
+        name: "Glorious Model O Wireless",
+    },
+    GloriousSpec {
+        pid_wireless: 0x2024,
+        pid_wired: 0x2013,
+        name: "Glorious Model O- Wireless",
+    },
+    GloriousSpec {
+        pid_wireless: 0x2023,
+        pid_wired: 0x2012,
+        name: "Glorious Model D Wireless",
+    },
+    GloriousSpec {
+        pid_wireless: 0x2025,
+        pid_wired: 0x2014,
+        name: "Glorious Model D- Wireless",
+    },
+];
 
 const USAGE_PAGE_COMPX: u16 = 0xFF02;
 const USAGE_PAGE_AURORA: u16 = 0xFFFF;
@@ -349,6 +379,50 @@ fn query_aurora(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
     None
 }
 
+fn parse_glorious_feature_reply(buf: &[u8], is_wired: bool) -> Option<(Option<u8>, ChargeStatus)> {
+    if buf.len() < 9 {
+        return None;
+    }
+    if buf[1] == 0xA4 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    if buf[1] != 0xA1 || buf[6] != 0x83 {
+        return None;
+    }
+    let pct = buf[8].clamp(1, 100);
+    let status = if is_wired {
+        if pct >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(pct), status))
+}
+
+fn query_glorious(dev: &HidDeviceEntry, is_wired: bool) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_feature(&dev.path)?;
+    let feat_len = (dev.feature_len as usize).max(65);
+
+    let mut req = vec![0u8; feat_len];
+    req[3] = 0x02;
+    req[4] = 0x02;
+    req[6] = 0x83;
+    if !handle.set_feature(&req) {
+        return None;
+    }
+
+    std::thread::sleep(std::time::Duration::from_millis(45));
+
+    let mut resp = vec![0u8; feat_len];
+    if !handle.get_feature(&mut resp) {
+        return None;
+    }
+    parse_glorious_feature_reply(&resp, is_wired)
+}
+
 pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut resolved = HashSet::new();
@@ -363,9 +437,44 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             continue;
         }
 
+        let path_lower = dev.path_str.to_ascii_lowercase();
+
+        // Glorious Model O / O- / D / D- Wireless (VID 0x258A on mi_02)
+        if let Some(gspec) = KNOWN_GLORIOUS_MICE.iter().find(|g| {
+            dev.vid == GLORIOUS_VID && (g.pid_wireless == dev.pid || g.pid_wired == dev.pid)
+        }) {
+            if !path_lower.contains("mi_02") || dev.feature_len < 65 {
+                continue;
+            }
+            let is_wired = dev.pid == gspec.pid_wired;
+            if let Some((percent, status)) = query_glorious(dev, is_wired) {
+                resolved.insert(key);
+                let name = if !dev.product.is_empty() {
+                    dev.product.clone()
+                } else {
+                    gspec.name.to_string()
+                };
+                out.push(DeviceBattery {
+                    id: format!("glorious:{:04x}", dev.pid),
+                    name,
+                    kind: DeviceKind::Mouse,
+                    connection: if is_wired {
+                        ConnectionType::Usb
+                    } else {
+                        ConnectionType::Wireless24G
+                    },
+                    percent,
+                    status,
+                    container_id: dev.container_id.clone(),
+                    eta_minutes: None,
+                    last_seen: Instant::now(),
+                });
+            }
+            continue;
+        }
+
         let is_compx_vid = COMPX_VENDOR_IDS.contains(&dev.vid) || matches_brand_name(&prod_lower);
         let is_aurora_vid = AURORA_VENDOR_IDS.contains(&dev.vid) || prod_lower.contains("lamzu");
-        let path_lower = dev.path_str.to_ascii_lowercase();
 
         let reading = if is_compx_vid
             && dev.usage_page == USAGE_PAGE_COMPX
@@ -404,6 +513,7 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             percent,
             status,
             container_id: dev.container_id.clone(),
+            eta_minutes: None,
             last_seen: Instant::now(),
         });
     }
@@ -485,6 +595,28 @@ mod tests {
         assert_eq!(
             parse_aurora_packet(&legacy_pkt),
             Some((Some(82), ChargeStatus::Charging))
+        );
+    }
+
+    #[test]
+    fn parse_glorious_feature_reply_states() {
+        let mut pkt = [0u8; 65];
+        pkt[1] = 0xA1;
+        pkt[6] = 0x83;
+        pkt[8] = 63;
+        assert_eq!(
+            parse_glorious_feature_reply(&pkt, false),
+            Some((Some(63), ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            parse_glorious_feature_reply(&pkt, true),
+            Some((Some(63), ChargeStatus::Charging))
+        );
+
+        pkt[1] = 0xA4;
+        assert_eq!(
+            parse_glorious_feature_reply(&pkt, false),
+            Some((None, ChargeStatus::Sleeping))
         );
     }
 }

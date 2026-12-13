@@ -28,7 +28,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const VK_ESCAPE: usize = 0x1B;
 
 use crate::config::is_apps_light_theme;
-use crate::i18n::{device_kind_label, format_percent, tr};
+use crate::i18n::{device_kind_label, format_eta, format_percent, tr};
 use crate::icon::{battery_bar_rgb, kind_accent_rgb};
 use crate::model::{ChargeStatus, DeviceBattery, DeviceKind};
 
@@ -799,6 +799,12 @@ unsafe fn paint_popup(hwnd: HWND, state: &mut PopupState) {
                     ChargeStatus::Sleeping => {
                         sub.push_str(" · ");
                         sub.push_str(s_tr.sleeping);
+                    }
+                    ChargeStatus::Discharging => {
+                        if let Some(mins) = dev.eta_minutes {
+                            sub.push_str(" · ");
+                            sub.push_str(&format_eta(mins));
+                        }
                     }
                     _ => {}
                 }

@@ -14,6 +14,12 @@ enum HyperXProto {
     Cloud2Wireless,
     /// HyperX Cloud Alpha Wireless (HP 03F0:098D)
     CloudAlphaWireless,
+    /// HyperX Cloud III S Wireless (HP 03F0:02CC, usage_page 0x01C0)
+    Cloud3SWireless,
+    /// HyperX Cloud Alpha 2 Wireless (HP 03F0:08BE, usage_page 0xFF13)
+    CloudAlpha2Wireless,
+    /// HyperX Cloud Flight Wireless (Kingston 0951:16C4, 0951:1723)
+    CloudFlight,
 }
 
 struct HyperXSpec {
@@ -48,10 +54,39 @@ const KNOWN_HYPERX: &[HyperXSpec] = &[
         name: "HyperX Cloud Alpha Wireless",
         proto: HyperXProto::CloudAlphaWireless,
     },
+    HyperXSpec {
+        vid: HP_HYPERX_VID,
+        pid: 0x02CC,
+        name: "HyperX Cloud III S Wireless",
+        proto: HyperXProto::Cloud3SWireless,
+    },
+    HyperXSpec {
+        vid: HP_HYPERX_VID,
+        pid: 0x08BE,
+        name: "HyperX Cloud Alpha 2 Wireless",
+        proto: HyperXProto::CloudAlpha2Wireless,
+    },
+    HyperXSpec {
+        vid: KINGSTON_HYPERX_VID,
+        pid: 0x16C4,
+        name: "HyperX Cloud Flight Wireless",
+        proto: HyperXProto::CloudFlight,
+    },
+    HyperXSpec {
+        vid: KINGSTON_HYPERX_VID,
+        pid: 0x1723,
+        name: "HyperX Cloud Flight Wireless",
+        proto: HyperXProto::CloudFlight,
+    },
 ];
 
 fn parse_cloud2_level(resp: &[u8]) -> Option<u8> {
-    if resp.len() >= 8 && resp[0] == 0x06 && resp[1] == 0xFF && resp[2] == 0xBB && resp[3] == 0x02 {
+    if resp.len() >= 8
+        && (resp[0] == 0x06 || resp[0] == 0x0B)
+        && resp[1] == 0xFF
+        && resp[2] == 0xBB
+        && resp[3] == 0x02
+    {
         Some(resp[7].min(100))
     } else {
         None
@@ -59,7 +94,12 @@ fn parse_cloud2_level(resp: &[u8]) -> Option<u8> {
 }
 
 fn parse_cloud2_charging(resp: &[u8]) -> Option<bool> {
-    if resp.len() >= 5 && resp[0] == 0x06 && resp[1] == 0xFF && resp[2] == 0xBB && resp[3] == 0x03 {
+    if resp.len() >= 5
+        && (resp[0] == 0x06 || resp[0] == 0x0B)
+        && resp[1] == 0xFF
+        && resp[2] == 0xBB
+        && resp[3] == 0x03
+    {
         Some(resp[4] == 1)
     } else {
         None
@@ -182,6 +222,226 @@ fn poll_cloud_alpha(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> 
     Some((Some(pct), status))
 }
 
+fn parse_cloud3s_reply(resp: &[u8], expected_op: u8) -> Option<u8> {
+    if resp.len() >= 7
+        && resp[0] == 0x0C
+        && resp[1] == 0x02
+        && resp[2] == 0x03
+        && resp[5] == expected_op
+    {
+        Some(resp[6])
+    } else {
+        None
+    }
+}
+
+fn cloud3s_query(handle: &HidHandle, out_len: usize, in_len: usize, opcode: u8) -> Option<Vec<u8>> {
+    let mut req = vec![0u8; out_len];
+    req[0] = 0x0C;
+    req[1] = 0x02;
+    req[2] = 0x03;
+    req[3] = 0x01; // read
+    req[5] = opcode;
+    if !handle.write_overlapped(&req, 250) {
+        return None;
+    }
+    let mut resp = vec![0u8; in_len];
+    for _ in 0..4 {
+        let Some(n) = handle.read_overlapped(&mut resp, 300) else {
+            break;
+        };
+        if parse_cloud3s_reply(&resp[..n], opcode).is_some() {
+            resp.truncate(n);
+            return Some(resp);
+        }
+    }
+    None
+}
+
+fn poll_cloud3s(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+
+    let out_len = dev.output_len as usize;
+    let in_len = dev.input_len as usize;
+    if out_len < 64 || in_len < 7 {
+        return None;
+    }
+
+    let link = cloud3s_query(&handle, out_len, in_len, 0x02)?;
+    if parse_cloud3s_reply(&link, 0x02)? != 0x02 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+
+    let batt = cloud3s_query(&handle, out_len, in_len, 0x06)?;
+    let pct = parse_cloud3s_reply(&batt, 0x06)?;
+    if pct > 100 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+
+    let charging = cloud3s_query(&handle, out_len, in_len, 0x48)
+        .and_then(|r| parse_cloud3s_reply(&r, 0x48))
+        .is_some_and(|v| v == 0x01);
+
+    let status = if charging {
+        if pct >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(pct), status))
+}
+
+fn parse_alpha2_reply(resp: &[u8], expected_cmd: u8, expected_sub: u8) -> Option<&[u8]> {
+    let body = if resp.len() >= 5 && resp[0] == 0x00 && resp[1] == expected_cmd {
+        &resp[1..]
+    } else if resp.len() >= 4 && resp[0] == expected_cmd {
+        resp
+    } else {
+        return None;
+    };
+    if body.len() >= 4 && body[1] == expected_sub {
+        Some(body)
+    } else {
+        None
+    }
+}
+
+fn alpha2_query(
+    handle: &HidHandle,
+    out_len: usize,
+    in_len: usize,
+    cmd: u8,
+    sub: u8,
+) -> Option<Vec<u8>> {
+    let mut req = vec![0u8; out_len];
+    if out_len >= 65 {
+        req[0] = 0x00;
+        req[1] = cmd;
+        req[2] = sub;
+    } else {
+        req[0] = cmd;
+        req[1] = sub;
+    }
+    if !handle.write_overlapped(&req, 250) {
+        return None;
+    }
+    let mut resp = vec![0u8; in_len];
+    for _ in 0..4 {
+        let Some(n) = handle.read_overlapped(&mut resp, 300) else {
+            break;
+        };
+        if let Some(body) = parse_alpha2_reply(&resp[..n], cmd + 1, sub) {
+            return Some(body.to_vec());
+        }
+    }
+    None
+}
+
+fn poll_cloud_alpha2(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+
+    let out_len = dev.output_len as usize;
+    let in_len = dev.input_len as usize;
+    if out_len < 64 || in_len < 12 {
+        return None;
+    }
+
+    let conn = alpha2_query(&handle, out_len, in_len, 0x52, 0x01)?;
+    if conn.get(2).copied().unwrap_or(0) == 0x00 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+
+    let batt = alpha2_query(&handle, out_len, in_len, 0x50, 0x02)?;
+    let pct = *batt.get(2)?;
+    if pct > 100 {
+        return None;
+    }
+    let charging = batt.get(3).copied().unwrap_or(0) == 0x01;
+    let status = if charging {
+        if pct >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(pct), status))
+}
+
+fn parse_cloud_flight_packet(resp: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
+    let mv = if resp.len() >= 6 && resp[0] == 0x00 && resp[1] == 0x21 {
+        ((resp[4] as u16) << 8) | (resp[5] as u16)
+    } else if (resp.len() >= 15 && resp[0] == 0x21) || (resp.len() >= 5 && resp[0] != 0x00) {
+        ((resp[3] as u16) << 8) | (resp[4] as u16)
+    } else {
+        return None;
+    };
+
+    if mv == 0 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    if mv > 0x100B {
+        return Some((Some(99), ChargeStatus::Charging));
+    }
+    // Li-Po discharge curve 3300 mV (0%) .. 4100 mV (100%)
+    const FLIGHT_CURVE: &[(u16, u8)] = &[
+        (3300, 0),
+        (3500, 10),
+        (3650, 25),
+        (3740, 45),
+        (3830, 65),
+        (3930, 82),
+        (4030, 95),
+        (4100, 100),
+    ];
+    let pct = if mv <= FLIGHT_CURVE[0].0 {
+        0
+    } else if mv >= FLIGHT_CURVE[FLIGHT_CURVE.len() - 1].0 {
+        100
+    } else {
+        let mut out_pct = 50;
+        for win in FLIGHT_CURVE.windows(2) {
+            let (v0, p0) = win[0];
+            let (v1, p1) = win[1];
+            if mv <= v1 {
+                out_pct = p0 + (((mv - v0) as u32 * (p1 - p0) as u32) / (v1 - v0) as u32) as u8;
+                break;
+            }
+        }
+        out_pct
+    };
+    Some((Some(pct), ChargeStatus::Discharging))
+}
+
+fn poll_cloud_flight(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+
+    let out_len = dev.output_len as usize;
+    let in_len = dev.input_len as usize;
+    if out_len < 20 || in_len < 15 {
+        return None;
+    }
+
+    let mut req = vec![0u8; out_len];
+    req[0] = 0x21;
+    req[1] = 0xFF;
+    req[2] = 0x05;
+    if !handle.write_overlapped(&req, 250) {
+        return None;
+    }
+
+    let mut resp = vec![0u8; in_len];
+    let n = handle.read_overlapped(&mut resp, 450)?;
+    parse_cloud_flight_packet(&resp[..n])
+}
+
 pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -205,6 +465,21 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     continue;
                 }
             }
+            HyperXProto::Cloud3SWireless => {
+                if dev.usage_page != 0x01C0 || dev.usage != 0x0001 || dev.output_len < 64 {
+                    continue;
+                }
+            }
+            HyperXProto::CloudAlpha2Wireless => {
+                if dev.usage_page != 0xFF13 || dev.usage != 0xFF00 || dev.output_len < 64 {
+                    continue;
+                }
+            }
+            HyperXProto::CloudFlight => {
+                if dev.usage_page < 0xFF00 || dev.output_len < 20 || dev.input_len < 15 {
+                    continue;
+                }
+            }
         }
 
         if !seen.insert((dev.vid, dev.pid)) {
@@ -214,6 +489,9 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         let res = match spec.proto {
             HyperXProto::Cloud2Wireless => poll_cloud2(dev),
             HyperXProto::CloudAlphaWireless => poll_cloud_alpha(dev),
+            HyperXProto::Cloud3SWireless => poll_cloud3s(dev),
+            HyperXProto::CloudAlpha2Wireless => poll_cloud_alpha2(dev),
+            HyperXProto::CloudFlight => poll_cloud_flight(dev),
         };
 
         if let Some((percent, status)) = res {
@@ -230,6 +508,7 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 percent,
                 status,
                 container_id: dev.container_id.clone(),
+                eta_minutes: None,
                 last_seen: Instant::now(),
             });
         }
@@ -252,5 +531,37 @@ mod tests {
 
         let dis = [0x06, 0xFF, 0xBB, 0x03, 0x00, 0, 0, 0];
         assert_eq!(parse_cloud2_charging(&dis), Some(false));
+    }
+
+    #[test]
+    fn parse_cloud3s_and_alpha2_reports() {
+        let c3_batt = [0x0C, 0x02, 0x03, 0x01, 0x00, 0x06, 84, 0x0F, 0xA0];
+        assert_eq!(parse_cloud3s_reply(&c3_batt, 0x06), Some(84));
+
+        let a2_batt = [0x51, 0x02, 67, 0x01, 0x00, 0x00, 0x80, 0x0E];
+        let body = parse_alpha2_reply(&a2_batt, 0x51, 0x02).unwrap();
+        assert_eq!(body[2], 67);
+        assert_eq!(body[3], 1);
+    }
+
+    #[test]
+    fn parse_cloud_flight_voltage_and_charging() {
+        // 3930 mV (0x0F5A) -> 82%
+        let mut pkt = [0u8; 20];
+        pkt[0] = 0x21;
+        pkt[3] = 0x0F;
+        pkt[4] = 0x5A;
+        assert_eq!(
+            parse_cloud_flight_packet(&pkt),
+            Some((Some(82), ChargeStatus::Discharging))
+        );
+
+        // > 0x100B (4107 mV) -> Charging
+        pkt[3] = 0x10;
+        pkt[4] = 0x40;
+        assert_eq!(
+            parse_cloud_flight_packet(&pkt),
+            Some((Some(99), ChargeStatus::Charging))
+        );
     }
 }

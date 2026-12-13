@@ -7,6 +7,7 @@ mod icon;
 mod model;
 mod popup;
 mod providers;
+mod rename_dialog;
 mod taskbar_bar;
 mod tray;
 mod updater;
@@ -40,9 +41,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use config::{
-    AppConfig, ensure_default_autostart, is_autostart_enabled, reset_config_file,
-    set_autostart_enabled,
+    AppConfig, apply_user_device_prefs, ensure_default_autostart, is_autostart_enabled,
+    reset_config_file, set_autostart_enabled,
 };
+use hid_util::enumerate_hid_devices;
 use i18n::{LangPref, set_lang_pref, tr};
 use model::DeviceBattery;
 use popup::{PopupWindow, WM_APP_POPUP_PIN_DEVICE, WM_APP_POPUP_REFRESH, WM_APP_POPUP_TOGGLE_BAR};
@@ -51,10 +53,14 @@ use taskbar_bar::{
     TaskbarWidget, WM_APP_BAR_LEFT_CLICK, WM_APP_BAR_MIDDLE_CLICK, WM_APP_BAR_RIGHT_CLICK,
 };
 use tray::{
-    CMD_CHECK_UPDATES, CMD_EXIT, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180,
-    CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_EN, CMD_LANG_TR, CMD_OPEN_UPDATE, CMD_REFRESH,
-    CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX,
-    CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
+    CMD_CHECK_UPDATES, CMD_DEV_DOWN_BASE, CMD_DEV_DOWN_MAX, CMD_DEV_RENAME_BASE,
+    CMD_DEV_RENAME_MAX, CMD_DEV_RESET_NAME_BASE, CMD_DEV_RESET_NAME_MAX, CMD_DEV_UP_BASE,
+    CMD_DEV_UP_MAX, CMD_EXIT, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300,
+    CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR,
+    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_OPEN_UPDATE,
+    CMD_REFRESH, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_COMPACT, CMD_TOGGLE_DEVICE_BASE,
+    CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_UNPIN, TrayManager,
+    WM_APP_TRAY_CALLBACK,
 };
 use updater::{UpdateCheckResult, UpdateInfo, check_for_update, open_url_in_browser};
 
@@ -218,7 +224,11 @@ impl AppState {
     fn latest_all_devices(&self) -> (Vec<DeviceBattery>, String) {
         let (lock, _) = &*self.shared;
         match lock.lock() {
-            Ok(ctrl) => (ctrl.latest_devices.clone(), ctrl.latest_time.clone()),
+            Ok(ctrl) => {
+                let mut devs = ctrl.latest_devices.clone();
+                apply_user_device_prefs(&mut devs, &self.config);
+                (devs, ctrl.latest_time.clone())
+            }
             Err(_) => (Vec::new(), String::from("--:--:--")),
         }
     }
@@ -234,7 +244,11 @@ impl AppState {
             self.last_balloon_was_update = false;
         }
         if let Some(ref mut bar) = self.bar {
-            bar.set_enabled(self.config.show_taskbar_bar);
+            bar.set_appearance(
+                self.config.show_taskbar_bar,
+                self.config.compact_bar,
+                self.config.low_battery_threshold,
+            );
             bar.update_devices(&visible);
         }
         if let Some(ref mut popup) = self.popup {
@@ -274,6 +288,9 @@ fn run_cli_help() {
     println!(
         "  battray.exe --probe          Scan connected wireless devices and print live battery telemetry"
     );
+    println!(
+        "  battray.exe --dump-hid       List connected HID devices (VID:PID, UsagePage, report sizes) for bug reports"
+    );
     println!("  battray.exe --check-update   Check GitHub Releases for a newer BatTray version");
     println!("  battray.exe --reset-config   Reset %APPDATA%\\BatTray\\config.ini to defaults");
     println!("  battray.exe --version, -V    Print version information");
@@ -311,6 +328,56 @@ fn run_cli_check_update() {
     }
 }
 
+fn extract_hid_interface_tag(path_str: &str) -> String {
+    let lower = path_str.to_ascii_lowercase();
+    let mut parts = Vec::new();
+    if let Some(mi_idx) = lower.find("mi_") {
+        let end = (mi_idx + 5).min(lower.len());
+        parts.push(lower[mi_idx..end].to_string());
+    }
+    if let Some(col_idx) = lower.find("col") {
+        let end = (col_idx + 5).min(lower.len());
+        parts.push(lower[col_idx..end].to_string());
+    }
+    if lower.contains("bth") || lower.contains("00001124") || lower.contains("00001812") {
+        parts.push("bt".to_string());
+    }
+    if parts.is_empty() {
+        "-".to_string()
+    } else {
+        parts.join("&")
+    }
+}
+
+fn run_cli_dump_hid() {
+    attach_cli_console();
+    let mut entries = enumerate_hid_devices();
+    entries.sort_by_key(|e| (e.vid, e.pid, e.usage_page, e.usage));
+    println!(
+        "BatTray HID dump — {} interface(s) (privacy-safe, no serials):",
+        entries.len()
+    );
+    for e in &entries {
+        let prod = if e.product.is_empty() {
+            "-"
+        } else {
+            e.product.as_str()
+        };
+        println!(
+            "  {:04X}:{:04X} | UP=0x{:04X} U=0x{:04X} | in={} out={} feat={} | iface={} | {}",
+            e.vid,
+            e.pid,
+            e.usage_page,
+            e.usage,
+            e.input_len,
+            e.output_len,
+            e.feature_len,
+            extract_hid_interface_tag(&e.path_str),
+            prod
+        );
+    }
+}
+
 fn run_cli_probe() {
     attach_cli_console();
     let mut poller = DevicePoller::new();
@@ -336,29 +403,41 @@ fn run_cli_probe() {
 }
 
 fn main() {
-    for arg in std::env::args().skip(1) {
-        match arg.as_str() {
-            "--version" | "-V" => {
-                run_cli_version();
-                return;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        let mut handled_cli = false;
+        let has_probe = args.iter().any(|a| a == "--probe");
+        let has_dump = args.iter().any(|a| a == "--dump-hid");
+        for arg in &args {
+            match arg.as_str() {
+                "--version" | "-V" => {
+                    run_cli_version();
+                    return;
+                }
+                "--help" | "-h" => {
+                    run_cli_help();
+                    return;
+                }
+                "--reset-config" => {
+                    run_cli_reset_config();
+                    return;
+                }
+                "--check-update" => {
+                    run_cli_check_update();
+                    return;
+                }
+                "--probe" | "--dump-hid" => handled_cli = true,
+                _ => {}
             }
-            "--help" | "-h" => {
-                run_cli_help();
-                return;
-            }
-            "--reset-config" => {
-                run_cli_reset_config();
-                return;
-            }
-            "--probe" => {
+        }
+        if handled_cli {
+            if has_probe {
                 run_cli_probe();
-                return;
             }
-            "--check-update" => {
-                run_cli_check_update();
-                return;
+            if has_dump {
+                run_cli_dump_hid();
             }
-            _ => {}
+            return;
         }
     }
 
@@ -431,7 +510,14 @@ fn main() {
 
         let wm_taskbar_created = RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr());
         let popup = PopupWindow::new(hwnd);
-        let bar = TaskbarWidget::new(hwnd, config.show_taskbar_bar);
+        let mut bar = TaskbarWidget::new(hwnd, config.show_taskbar_bar);
+        if let Some(ref mut b) = bar {
+            b.set_appearance(
+                config.show_taskbar_bar,
+                config.compact_bar,
+                config.low_battery_threshold,
+            );
+        }
         let needs_fallback_hook = bar.as_ref().is_some_and(|b| !b.is_docked());
 
         let mut tray = TrayManager::new(hwnd);
@@ -706,6 +792,11 @@ unsafe extern "system" fn host_wnd_proc(
                     app.config.save();
                     app.apply_latest_to_ui();
                 }
+                CMD_TOGGLE_COMPACT => {
+                    app.config.compact_bar = !app.config.compact_bar;
+                    app.config.save();
+                    app.apply_latest_to_ui();
+                }
                 CMD_TOGGLE_MULTI => {
                     app.config.multi_icon_mode = !app.config.multi_icon_mode;
                     app.config.save();
@@ -715,6 +806,26 @@ unsafe extern "system" fn host_wnd_proc(
                     app.config.low_battery_notify = !app.config.low_battery_notify;
                     app.config.save();
                 }
+                CMD_LOW_THRESH_10 => {
+                    app.config.low_battery_threshold = 10;
+                    app.config.save();
+                    app.apply_latest_to_ui();
+                }
+                CMD_LOW_THRESH_15 => {
+                    app.config.low_battery_threshold = 15;
+                    app.config.save();
+                    app.apply_latest_to_ui();
+                }
+                CMD_LOW_THRESH_20 => {
+                    app.config.low_battery_threshold = 20;
+                    app.config.save();
+                    app.apply_latest_to_ui();
+                }
+                CMD_LOW_THRESH_30 => {
+                    app.config.low_battery_threshold = 30;
+                    app.config.save();
+                    app.apply_latest_to_ui();
+                }
                 CMD_INTERVAL_30 => app.update_poll_interval(30),
                 CMD_INTERVAL_60 => app.update_poll_interval(60),
                 CMD_INTERVAL_180 => app.update_poll_interval(180),
@@ -722,6 +833,10 @@ unsafe extern "system" fn host_wnd_proc(
                 CMD_LANG_AUTO => app.set_language(LangPref::Auto),
                 CMD_LANG_TR => app.set_language(LangPref::Tr),
                 CMD_LANG_EN => app.set_language(LangPref::En),
+                CMD_LANG_DE => app.set_language(LangPref::De),
+                CMD_LANG_ES => app.set_language(LangPref::Es),
+                CMD_LANG_RU => app.set_language(LangPref::Ru),
+                CMD_LANG_JA => app.set_language(LangPref::Ja),
                 CMD_TOGGLE_AUTOSTART => {
                     let next = !is_autostart_enabled();
                     set_autostart_enabled(next);
@@ -737,6 +852,68 @@ unsafe extern "system" fn host_wnd_proc(
                         if !app.config.hidden_devices.remove(&dev.id) {
                             app.config.hidden_devices.insert(dev.id.clone());
                         }
+                        app.config.save();
+                        app.apply_latest_to_ui();
+                    }
+                }
+                CMD_DEV_UP_BASE..=CMD_DEV_UP_MAX => {
+                    let idx = (cmd - CMD_DEV_UP_BASE) as usize;
+                    let (all_devs, _) = app.latest_all_devices();
+                    if idx > 0 && idx < all_devs.len() {
+                        let mut order: Vec<String> =
+                            all_devs.iter().map(|d| d.id.clone()).collect();
+                        for id in &app.config.device_order {
+                            if !order.contains(id) {
+                                order.push(id.clone());
+                            }
+                        }
+                        order.swap(idx - 1, idx);
+                        app.config.device_order = order;
+                        app.config.save();
+                        app.apply_latest_to_ui();
+                    }
+                }
+                CMD_DEV_DOWN_BASE..=CMD_DEV_DOWN_MAX => {
+                    let idx = (cmd - CMD_DEV_DOWN_BASE) as usize;
+                    let (all_devs, _) = app.latest_all_devices();
+                    if idx + 1 < all_devs.len() {
+                        let mut order: Vec<String> =
+                            all_devs.iter().map(|d| d.id.clone()).collect();
+                        for id in &app.config.device_order {
+                            if !order.contains(id) {
+                                order.push(id.clone());
+                            }
+                        }
+                        order.swap(idx, idx + 1);
+                        app.config.device_order = order;
+                        app.config.save();
+                        app.apply_latest_to_ui();
+                    }
+                }
+                CMD_DEV_RENAME_BASE..=CMD_DEV_RENAME_MAX => {
+                    let idx = (cmd - CMD_DEV_RENAME_BASE) as usize;
+                    let (all_devs, _) = app.latest_all_devices();
+                    if let Some(dev) = all_devs.get(idx) {
+                        let s = tr();
+                        if let Some(new_name) = rename_dialog::prompt_device_rename(
+                            hwnd,
+                            &dev.name,
+                            s.rename_title,
+                            s.btn_ok,
+                            s.btn_cancel,
+                        ) {
+                            app.config.device_aliases.insert(dev.id.clone(), new_name);
+                            app.config.save();
+                            app.apply_latest_to_ui();
+                        }
+                    }
+                }
+                CMD_DEV_RESET_NAME_BASE..=CMD_DEV_RESET_NAME_MAX => {
+                    let idx = (cmd - CMD_DEV_RESET_NAME_BASE) as usize;
+                    let (all_devs, _) = app.latest_all_devices();
+                    if let Some(dev) = all_devs.get(idx)
+                        && app.config.device_aliases.remove(&dev.id).is_some()
+                    {
                         app.config.save();
                         app.apply_latest_to_ui();
                     }

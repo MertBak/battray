@@ -215,6 +215,7 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     percent: Some(pct),
                     status,
                     container_id: dev.container_id.clone(),
+                    eta_minutes: None,
                     last_seen: Instant::now(),
                 });
                 if dev_idx == 0xFF {
