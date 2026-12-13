@@ -9,6 +9,8 @@ pub enum DeviceKind {
     Speaker,
     Phone,
     Bluetooth,
+    Laptop,
+    Ups,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +18,7 @@ pub enum ConnectionType {
     Wireless24G,
     Bluetooth,
     Usb,
+    Internal,
 }
 
 impl ConnectionType {
@@ -24,6 +27,7 @@ impl ConnectionType {
             ConnectionType::Wireless24G => "2.4 GHz",
             ConnectionType::Bluetooth => "Bluetooth",
             ConnectionType::Usb => "USB",
+            ConnectionType::Internal => "Internal",
         }
     }
 }

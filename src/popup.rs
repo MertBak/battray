@@ -52,6 +52,7 @@ use crate::tray::{
     CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY,
     CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
     CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND,
+    CMD_TOGGLE_SYS_BATTERY,
 };
 use crate::updater::UpdateInfo;
 
@@ -496,7 +497,7 @@ fn compute_popup_size(state: &PopupState, dpi: u32) -> (i32, i32) {
             let total_h = match state.settings_tab {
                 SettingsTab::Appearance => s(486) + extra_mon,
                 SettingsTab::Notifications => s(382),
-                SettingsTab::System => s(348),
+                SettingsTab::System => s(380),
             };
             (width, total_h)
         }
@@ -1185,6 +1186,18 @@ unsafe fn draw_device_glyph(
                 LineTo(hdc, cx, cy - s(8));
                 LineTo(hdc, cx + s(4), cy - s(4));
                 LineTo(hdc, cx - s(4), cy + s(4));
+            }
+            DeviceKind::Laptop => {
+                RoundRect(hdc, cx - s(7), cy - s(6), cx + s(7), cy + s(3), s(2), s(2));
+                MoveToEx(hdc, cx - s(9), cy + s(5), null_mut());
+                LineTo(hdc, cx + s(9), cy + s(5));
+            }
+            DeviceKind::Ups => {
+                RoundRect(hdc, cx - s(6), cy - s(8), cx + s(6), cy + s(8), s(3), s(3));
+                MoveToEx(hdc, cx + s(1), cy - s(4), null_mut());
+                LineTo(hdc, cx - s(2), cy);
+                LineTo(hdc, cx + s(2), cy);
+                LineTo(hdc, cx - s(1), cy + s(4));
             }
         }
 
@@ -2818,6 +2831,16 @@ unsafe fn paint_settings_view(
                 s_tr.menu_autostart,
                 state.autostart_on,
                 CMD_TOGGLE_AUTOSTART,
+                state.hover,
+                &mut state.setting_hits,
+            );
+            y += s(32);
+            draw_toggle_row(
+                mem_dc,
+                y,
+                s_tr.sys_battery_label,
+                state.config.show_system_battery,
+                CMD_TOGGLE_SYS_BATTERY,
                 state.hover,
                 &mut state.setting_hits,
             );

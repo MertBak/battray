@@ -83,7 +83,7 @@ use tray::{
     CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY,
     CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
     CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL,
-    CMD_TOGGLE_SOUND, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
+    CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
     SelfUpdateResult, UpdateCheckResult, UpdateInfo, check_for_update, cleanup_old_binary,
@@ -145,6 +145,7 @@ struct PollControl {
     interval_secs: u64,
     refresh_now: bool,
     stop: bool,
+    show_system_battery: bool,
     latest_devices: Vec<DeviceBattery>,
     latest_stats: HashMap<String, DeviceStats>,
     latest_time: String,
@@ -386,8 +387,15 @@ impl AppState {
                 self.start_self_update(hwnd);
             }
             CMD_REPORT_DEVICE => {
-                let report = format_hid_dump_report();
-                let _ = copy_text_to_clipboard(&report);
+                let diag = format!(
+                    "BatTray v{} | theme={} | bar={} | sys_batt={}\n{}",
+                    env!("CARGO_PKG_VERSION"),
+                    self.config.theme.as_str(),
+                    self.config.show_taskbar_bar,
+                    self.config.show_system_battery,
+                    format_hid_dump_report()
+                );
+                let _ = copy_text_to_clipboard(&diag);
                 let issue_url =
                     "https://github.com/MertBak/battray/issues/new?template=device_request.yml";
                 open_url_in_browser(issue_url);
@@ -565,6 +573,17 @@ impl AppState {
                     self.tray
                         .show_info_balloon(s_new.backup_label, s_new.import_done);
                 }
+            }
+            CMD_TOGGLE_SYS_BATTERY => {
+                self.config.show_system_battery = !self.config.show_system_battery;
+                self.config.save();
+                {
+                    let (lock, _) = &*self.shared;
+                    if let Ok(mut ctrl) = lock.lock() {
+                        ctrl.show_system_battery = self.config.show_system_battery;
+                    }
+                }
+                self.trigger_refresh();
             }
             CMD_TOGGLE_MONOCHROME => {
                 self.config.monochrome_bar = !self.config.monochrome_bar;
@@ -842,6 +861,7 @@ fn run_cli_help() {
     println!(
         "  battray.exe --dump-hid       List connected HID devices (VID:PID, UsagePage, report sizes) for bug reports"
     );
+    println!("  battray.exe --diagnostics    Print version, config summary, probe & HID dump");
     println!("  battray.exe --check-update   Check GitHub Releases for a newer BatTray version");
     println!("  battray.exe --reset-config   Reset %APPDATA%\\BatTray\\config.ini to defaults");
     println!("  battray.exe --version, -V    Print version information");
@@ -1056,6 +1076,44 @@ fn write_status_json_file(devices: &[DeviceBattery], updated: &str) {
     }
 }
 
+fn run_cli_diagnostics() {
+    attach_cli_console();
+    let cfg = AppConfig::load();
+    println!("=== BatTray {} Diagnostics ===", env!("CARGO_PKG_VERSION"));
+    println!(
+        "Config: interval={}s | bar={} | style={} | scale={} | theme={} | accent={} | glass={} | sys_batt={}",
+        cfg.poll_interval_secs,
+        cfg.show_taskbar_bar,
+        cfg.taskbar_style.as_str(),
+        cfg.taskbar_scale.as_str(),
+        cfg.theme.as_str(),
+        cfg.accent.as_str(),
+        cfg.glass_effect,
+        cfg.show_system_battery
+    );
+    println!();
+    let mut poller = DevicePoller::new_ephemeral();
+    let devs = poller.poll_all_with_options(cfg.show_system_battery);
+    println!("Detected devices ({}):", devs.len());
+    for d in &devs {
+        let pct = d
+            .percent
+            .map(|p| format!("{}%", p))
+            .unwrap_or_else(|| "—".to_string());
+        println!(
+            "  [{:?}] {} ({}) -> {} | {:?} | id={}",
+            d.kind,
+            d.name,
+            d.connection.label(),
+            pct,
+            d.status,
+            d.id
+        );
+    }
+    println!();
+    println!("{}", format_hid_dump_report());
+}
+
 fn run_cli_probe(as_json: bool) {
     attach_cli_console();
     let mut poller = DevicePoller::new_ephemeral();
@@ -1112,6 +1170,10 @@ fn main() {
                         run_cli_check_update();
                         return;
                     }
+                    "--diagnostics" => {
+                        run_cli_diagnostics();
+                        return;
+                    }
                     "--probe" | "--dump-hid" | "--json" => handled_cli = true,
                     _ => {}
                 }
@@ -1153,6 +1215,7 @@ fn main() {
             interval_secs: config.poll_interval_secs,
             refresh_now: true,
             stop: false,
+            show_system_battery: config.show_system_battery,
             latest_devices: Vec::new(),
             latest_stats: HashMap::new(),
             latest_time: String::from("--:--:--"),
@@ -1220,6 +1283,19 @@ fn main() {
         let mut tray = TrayManager::new(hwnd);
         tray.sync(&[], &config);
 
+        let cur_ver = env!("CARGO_PKG_VERSION");
+        if config.last_seen_version != cur_ver {
+            if !config.last_seen_version.is_empty() {
+                let s = tr();
+                tray.show_info_balloon(
+                    s.updated_title,
+                    &format!("{} v{}", s.updated_body_prefix, cur_ver),
+                );
+            }
+            config.last_seen_version = cur_ver.to_string();
+            config.save();
+        }
+
         let mut app = Box::new(AppState {
             config,
             tray,
@@ -1275,7 +1351,11 @@ fn main() {
         let worker = thread::spawn(move || {
             let mut poller = DevicePoller::new();
             loop {
-                let devices = poller.poll_all();
+                let include_sys = {
+                    let (lock, _) = &*worker_shared;
+                    lock.lock().map(|c| c.show_system_battery).unwrap_or(false)
+                };
+                let devices = poller.poll_all_with_options(include_sys);
                 let stats = poller.latest_stats();
                 let ts = local_time_hms();
                 {

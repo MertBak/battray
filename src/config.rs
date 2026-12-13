@@ -186,6 +186,8 @@ pub struct AppConfig {
     pub custom_sound_path: String,
     pub connect_notify: bool,
     pub repeat_critical_notify: bool,
+    pub show_system_battery: bool,
+    pub last_seen_version: String,
     pub low_battery_threshold: u8,
     pub device_thresholds: HashMap<String, u8>,
     pub full_battery_notify: bool,
@@ -224,6 +226,8 @@ impl Default for AppConfig {
             custom_sound_path: String::new(),
             connect_notify: true,
             repeat_critical_notify: true,
+            show_system_battery: false,
+            last_seen_version: String::new(),
             low_battery_threshold: 20,
             device_thresholds: HashMap::new(),
             full_battery_notify: true,
@@ -361,6 +365,17 @@ impl AppConfig {
                 "connect_notify" => cfg.connect_notify = v == "1" || v.eq_ignore_ascii_case("true"),
                 "repeat_critical_notify" => {
                     cfg.repeat_critical_notify = v == "1" || v.eq_ignore_ascii_case("true")
+                }
+                "show_system_battery" => {
+                    cfg.show_system_battery = v == "1" || v.eq_ignore_ascii_case("true")
+                }
+                "last_seen_version" => {
+                    cfg.last_seen_version = v
+                        .chars()
+                        .filter(|&c| c != '\r' && c != '\n')
+                        .collect::<String>()
+                        .trim()
+                        .to_string();
                 }
                 "low_battery_threshold" => {
                     if let Ok(n) = v.parse::<u8>()
@@ -509,6 +524,18 @@ impl AppConfig {
             "repeat_critical_notify={}\n",
             if self.repeat_critical_notify { 1 } else { 0 }
         ));
+        out.push_str(&format!(
+            "show_system_battery={}\n",
+            if self.show_system_battery { 1 } else { 0 }
+        ));
+        let clean_ver: String = self
+            .last_seen_version
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
+        if !clean_ver.trim().is_empty() {
+            out.push_str(&format!("last_seen_version={}\n", clean_ver.trim()));
+        }
         out.push_str(&format!(
             "low_battery_threshold={}\n",
             self.low_battery_threshold
@@ -912,6 +939,8 @@ mod tests {
             custom_sound_path: r"C:\Sounds\alert.wav".into(),
             connect_notify: false,
             repeat_critical_notify: false,
+            show_system_battery: true,
+            last_seen_version: "2.1.0".into(),
             global_hotkey_enabled: false,
             export_status_json: true,
             device_order: vec!["sony:0ce6:usb".into(), "razer:00c1".into()],
@@ -936,6 +965,8 @@ mod tests {
         assert_eq!(parsed.custom_sound_path, r"C:\Sounds\alert.wav");
         assert!(!parsed.connect_notify);
         assert!(!parsed.repeat_critical_notify);
+        assert!(parsed.show_system_battery);
+        assert_eq!(parsed.last_seen_version, "2.1.0");
         assert!(!parsed.global_hotkey_enabled);
         assert!(parsed.export_status_json);
         assert_eq!(parsed.low_threshold_for("razer:00c1"), 15);

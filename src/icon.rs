@@ -102,6 +102,8 @@ pub fn kind_accent_rgb(kind: DeviceKind) -> (u8, u8, u8) {
         DeviceKind::Speaker => (244, 114, 182),  // Pink
         DeviceKind::Phone => (56, 189, 248),     // Cyan
         DeviceKind::Bluetooth => (59, 130, 246), // Bluetooth Blue
+        DeviceKind::Laptop => (56, 189, 248),    // Sky Cyan
+        DeviceKind::Ups => (251, 146, 60),       // Amber Orange
     }
 }
 

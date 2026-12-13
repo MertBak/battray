@@ -6,6 +6,7 @@ pub mod controllers;
 pub mod corsair;
 pub mod hyperx;
 pub mod logitech;
+pub mod power;
 pub mod razer;
 pub mod sony;
 pub mod steelseries;
@@ -110,6 +111,10 @@ impl DevicePoller {
     }
 
     pub fn poll_all(&mut self) -> Vec<DeviceBattery> {
+        self.poll_all_with_options(false)
+    }
+
+    pub fn poll_all_with_options(&mut self, include_system_power: bool) -> Vec<DeviceBattery> {
         let hid_devices = enumerate_hid_devices();
 
         let mut devices = Vec::new();
@@ -123,6 +128,9 @@ impl DevicePoller {
         devices.extend(sony::poll_sony(&hid_devices));
         devices.extend(logitech::poll_logitech(&hid_devices));
         devices.extend(community::poll_community(&hid_devices));
+        if include_system_power {
+            devices.extend(power::poll_power(&hid_devices));
+        }
 
         let hid_containers: HashSet<String> = devices
             .iter()

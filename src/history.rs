@@ -274,6 +274,8 @@ impl BatteryHistory {
             }
             DeviceKind::Speaker => 6.5,
             DeviceKind::Phone | DeviceKind::Bluetooth => 8.0,
+            DeviceKind::Laptop => 12.0,
+            DeviceKind::Ups => 25.0,
         }
     }
 
@@ -284,6 +286,8 @@ impl BatteryHistory {
             DeviceKind::Keyboard => 35.0,
             DeviceKind::Gamepad => 45.0,
             DeviceKind::Speaker | DeviceKind::Phone | DeviceKind::Bluetooth => 50.0,
+            DeviceKind::Laptop => 55.0,
+            DeviceKind::Ups => 40.0,
         }
     }
 

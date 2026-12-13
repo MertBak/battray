@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **BatTray**!
 
 ## Architecture Overview
 
-BatTray is intentionally built with **zero runtime dependencies** beyond `windows-sys` to keep memory usage under 2 MB and binary size around ~628 KB.
+BatTray is intentionally built with **zero runtime dependencies** beyond `windows-sys` to keep memory usage under 2 MB and binary size around ~635 KB.
 
 ```
 src/
@@ -32,6 +32,7 @@ src/
     ├── controllers.rs # Xbox 2.4 GHz Wireless Adapter (XInput) & Nintendo Switch Pro Controller
     ├── logitech.rs    # Logitech HID++ 2.0 + legacy headset HID (mice, keyboards, G535/G733/G435/PRO X 2)
     ├── community.rs   # Endgame Gear, Finalmouse, Apple Magic, NuPhy, Akko/MonsGeek & Keychron mice/keyboards
+    ├── power.rs       # Optional Windows GetSystemPowerStatus (laptop) & USB HID Power (0x0084) UPS provider
     └── bluetooth.rs   # Windows PnP DEVPKEY_Bluetooth_Battery + BLE GATT (0x180F/0x2A19)
 ```
 

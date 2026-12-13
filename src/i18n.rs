@@ -213,6 +213,9 @@ pub struct Strings {
     pub import_done: &'static str,
     pub daily_avg_suffix: &'static str,
     pub charges_7d_label: &'static str,
+    pub sys_battery_label: &'static str,
+    pub updated_title: &'static str,
+    pub updated_body_prefix: &'static str,
 }
 
 const TR: Strings = Strings {
@@ -333,6 +336,9 @@ const TR: Strings = Strings {
     import_done: "Ayarlar içe aktarıldı.",
     daily_avg_suffix: "/gün",
     charges_7d_label: "7g şarj",
+    sys_battery_label: "Laptop / UPS Pili",
+    updated_title: "BatTray Güncellendi",
+    updated_body_prefix: "BatTray başarıyla güncellendi:",
 };
 
 const EN: Strings = Strings {
@@ -453,6 +459,9 @@ const EN: Strings = Strings {
     import_done: "Settings imported.",
     daily_avg_suffix: "/day",
     charges_7d_label: "7d charges",
+    sys_battery_label: "Laptop / UPS Battery",
+    updated_title: "BatTray Updated",
+    updated_body_prefix: "Successfully updated to",
 };
 
 const DE: Strings = Strings {
@@ -573,6 +582,9 @@ const DE: Strings = Strings {
     import_done: "Einstellungen importiert.",
     daily_avg_suffix: "/Tag",
     charges_7d_label: "7T Ladungen",
+    sys_battery_label: "Laptop- / USV-Akku",
+    updated_title: "BatTray aktualisiert",
+    updated_body_prefix: "Erfolgreich aktualisiert auf",
 };
 
 const ES: Strings = Strings {
@@ -693,6 +705,9 @@ const ES: Strings = Strings {
     import_done: "Ajustes importados.",
     daily_avg_suffix: "/día",
     charges_7d_label: "Cargas 7d",
+    sys_battery_label: "Batería Portátil / SAI",
+    updated_title: "BatTray actualizado",
+    updated_body_prefix: "Actualizado correctamente a",
 };
 
 const RU: Strings = Strings {
@@ -813,6 +828,9 @@ const RU: Strings = Strings {
     import_done: "Настройки импортированы.",
     daily_avg_suffix: "/день",
     charges_7d_label: "Зарядок 7д",
+    sys_battery_label: "Батарея ноутбука / ИБП",
+    updated_title: "BatTray обновлён",
+    updated_body_prefix: "Успешно обновлено до",
 };
 
 const JA: Strings = Strings {
@@ -933,6 +951,9 @@ const JA: Strings = Strings {
     import_done: "設定を読み込みました。",
     daily_avg_suffix: "/日",
     charges_7d_label: "7日間充電",
+    sys_battery_label: "ノートPC / UPS バッテリー",
+    updated_title: "BatTray 更新完了",
+    updated_body_prefix: "最新バージョンに更新されました:",
 };
 
 pub fn tr() -> &'static Strings {
@@ -956,6 +977,8 @@ pub fn device_kind_label(kind: DeviceKind) -> &'static str {
             DeviceKind::Speaker => "Hoparlör",
             DeviceKind::Phone => "Telefon",
             DeviceKind::Bluetooth => "Bluetooth",
+            DeviceKind::Laptop => "Laptop",
+            DeviceKind::Ups => "UPS",
         },
         Lang::De => match kind {
             DeviceKind::Mouse => "Maus",
@@ -965,6 +988,8 @@ pub fn device_kind_label(kind: DeviceKind) -> &'static str {
             DeviceKind::Speaker => "Lautsprecher",
             DeviceKind::Phone => "Telefon",
             DeviceKind::Bluetooth => "Bluetooth",
+            DeviceKind::Laptop => "Laptop",
+            DeviceKind::Ups => "USV",
         },
         Lang::Es => match kind {
             DeviceKind::Mouse => "Ratón",
@@ -974,6 +999,8 @@ pub fn device_kind_label(kind: DeviceKind) -> &'static str {
             DeviceKind::Speaker => "Altavoz",
             DeviceKind::Phone => "Teléfono",
             DeviceKind::Bluetooth => "Bluetooth",
+            DeviceKind::Laptop => "Portátil",
+            DeviceKind::Ups => "SAI",
         },
         Lang::Ru => match kind {
             DeviceKind::Mouse => "Мышь",
@@ -983,6 +1010,8 @@ pub fn device_kind_label(kind: DeviceKind) -> &'static str {
             DeviceKind::Speaker => "Колонка",
             DeviceKind::Phone => "Телефон",
             DeviceKind::Bluetooth => "Bluetooth",
+            DeviceKind::Laptop => "Ноутбук",
+            DeviceKind::Ups => "ИБП",
         },
         Lang::Ja => match kind {
             DeviceKind::Mouse => "マウス",
@@ -992,6 +1021,8 @@ pub fn device_kind_label(kind: DeviceKind) -> &'static str {
             DeviceKind::Speaker => "スピーカー",
             DeviceKind::Phone => "スマートフォン",
             DeviceKind::Bluetooth => "Bluetooth",
+            DeviceKind::Laptop => "ノートPC",
+            DeviceKind::Ups => "UPS",
         },
         Lang::En => match kind {
             DeviceKind::Mouse => "Mouse",
@@ -1001,6 +1032,8 @@ pub fn device_kind_label(kind: DeviceKind) -> &'static str {
             DeviceKind::Speaker => "Speaker",
             DeviceKind::Phone => "Phone",
             DeviceKind::Bluetooth => "Bluetooth",
+            DeviceKind::Laptop => "Laptop",
+            DeviceKind::Ups => "UPS",
         },
     }
 }

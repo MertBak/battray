@@ -416,6 +416,26 @@ fn render_icon_mask(icon_px: i32, kind: DeviceKind) -> Vec<u8> {
                     LineTo(hdc, cx + s(6), cy - s(6));
                     LineTo(hdc, cx - s(6), cy + s(6));
                 }
+                DeviceKind::Laptop => {
+                    RoundRect(hdc, cx - s(9), cy - s(8), cx + s(9), cy + s(4), s(3), s(3));
+                    MoveToEx(hdc, cx - s(12), cy + s(7), null_mut());
+                    LineTo(hdc, cx + s(12), cy + s(7));
+                }
+                DeviceKind::Ups => {
+                    RoundRect(
+                        hdc,
+                        cx - s(8),
+                        cy - s(10),
+                        cx + s(8),
+                        cy + s(10),
+                        s(4),
+                        s(4),
+                    );
+                    MoveToEx(hdc, cx + s(1), cy - s(6), null_mut());
+                    LineTo(hdc, cx - s(3), cy);
+                    LineTo(hdc, cx + s(2), cy);
+                    LineTo(hdc, cx - s(1), cy + s(6));
+                }
             }
 
             SelectObject(hdc, old_p);
