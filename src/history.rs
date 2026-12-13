@@ -4,13 +4,25 @@ use std::path::PathBuf;
 
 use crate::model::{BatteryEta, ChargeStatus, DeviceKind};
 
-const MAX_SAMPLES: usize = 24;
+const MAX_SAMPLES: usize = 96;
 const MAX_SPARKLINE_POINTS: usize = 12;
 const SEVEN_DAYS_SECS: u64 = 7 * 24 * 3600;
+const ONE_DAY_SECS: u64 = 24 * 3600;
+const CHARGE_EVENT_DEBOUNCE_SECS: u64 = 1800;
 const MIN_RATE_PCT_PER_HR: f32 = 0.15;
 const MAX_RATE_PCT_PER_HR: f32 = 60.0;
 const MIN_CHARGE_PCT_PER_HR: f32 = 10.0;
 const MAX_CHARGE_PCT_PER_HR: f32 = 300.0;
+
+#[derive(Debug, Clone, Default)]
+pub struct DeviceStats {
+    pub samples_24h: Vec<u8>,
+    pub samples_7d: Vec<u8>,
+    pub weekly_charges: u16,
+    pub daily_drain_pct: Option<f32>,
+    #[allow(dead_code)]
+    pub is_measured: bool,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct DeviceHistoryEntry {
@@ -18,6 +30,7 @@ pub struct DeviceHistoryEntry {
     pub drain_pct_per_hour: Option<f32>,
     pub charge_pct_per_hour: Option<f32>,
     pub samples: Vec<(u64, u8)>,
+    pub charge_events: Vec<u64>,
 }
 
 pub struct BatteryHistory {
@@ -109,6 +122,16 @@ impl BatteryHistory {
                 .next()
                 .and_then(|s| s.parse::<f32>().ok())
                 .filter(|r| (MIN_CHARGE_PCT_PER_HR..=MAX_CHARGE_PCT_PER_HR).contains(r));
+            let mut charge_events = Vec::new();
+            if let Some(ev_str) = parts.next() {
+                for item in ev_str.split(',') {
+                    if let Ok(ts) = item.trim().parse::<u64>()
+                        && ts > 0
+                    {
+                        charge_events.push(ts);
+                    }
+                }
+            }
             entries.insert(
                 key,
                 DeviceHistoryEntry {
@@ -116,6 +139,7 @@ impl BatteryHistory {
                     drain_pct_per_hour,
                     charge_pct_per_hour,
                     samples,
+                    charge_events,
                 },
             );
         }
@@ -147,13 +171,19 @@ impl BatteryHistory {
                 .iter()
                 .map(|(ts, pct)| format!("{}:{}", ts, pct))
                 .collect();
+            let events_str: Vec<String> = entry
+                .charge_events
+                .iter()
+                .map(|ts| ts.to_string())
+                .collect();
             out.push_str(&format!(
-                "{}={}|{}|{}|{}\n",
+                "{}={}|{}|{}|{}|{}\n",
                 sanitize_key(key),
                 entry.last_charged_unix,
                 rate_str,
                 samples_str.join(","),
-                charge_str
+                charge_str,
+                events_str.join(",")
             ));
         }
         out
@@ -272,6 +302,9 @@ impl BatteryHistory {
         match status {
             ChargeStatus::Full => {
                 entry.last_charged_unix = now_unix;
+                if record_charge_event(&mut entry.charge_events, now_unix) {
+                    self.dirty = true;
+                }
                 if let Some(p) = pct {
                     let changed = entry.samples.last().is_none_or(|&(_, lp)| lp != p);
                     if changed {
@@ -285,6 +318,9 @@ impl BatteryHistory {
             }
             ChargeStatus::Charging => {
                 entry.last_charged_unix = now_unix;
+                if record_charge_event(&mut entry.charge_events, now_unix) {
+                    self.dirty = true;
+                }
                 if let Some(p) = pct {
                     let mut pct_changed = false;
                     let should_push = entry
@@ -343,6 +379,9 @@ impl BatteryHistory {
                         && p > prev_p.saturating_add(4)
                     {
                         entry.last_charged_unix = now_unix;
+                        if record_charge_event(&mut entry.charge_events, now_unix) {
+                            self.dirty = true;
+                        }
                         entry.samples.clear();
                         self.dirty = true;
                     }
@@ -412,6 +451,76 @@ impl BatteryHistory {
             };
         (None, since_charge, sparkline_from(&entry.samples))
     }
+
+    pub fn stats_for(&self, key: &str, kind: DeviceKind, name: &str, now_unix: u64) -> DeviceStats {
+        let Some(entry) = self.entries.get(key) else {
+            return DeviceStats {
+                daily_drain_pct: Some(Self::baseline_drain_rate(kind, name) * 24.0),
+                ..Default::default()
+            };
+        };
+        let cutoff_24h = now_unix.saturating_sub(ONE_DAY_SECS);
+        let cutoff_7d = now_unix.saturating_sub(SEVEN_DAYS_SECS);
+        let raw_24h: Vec<u8> = entry
+            .samples
+            .iter()
+            .filter(|&&(t, _)| t >= cutoff_24h)
+            .map(|&(_, p)| p)
+            .collect();
+        let raw_7d: Vec<u8> = entry
+            .samples
+            .iter()
+            .filter(|&&(t, _)| t >= cutoff_7d)
+            .map(|&(_, p)| p)
+            .collect();
+        let weekly_charges = entry
+            .charge_events
+            .iter()
+            .filter(|&&t| t >= cutoff_7d)
+            .count()
+            .min(u16::MAX as usize) as u16;
+        let is_measured = entry.drain_pct_per_hour.is_some();
+        let eff_rate = entry
+            .drain_pct_per_hour
+            .unwrap_or_else(|| Self::baseline_drain_rate(kind, name));
+        DeviceStats {
+            samples_24h: downsample_points(&raw_24h, 24),
+            samples_7d: downsample_points(&raw_7d, 28),
+            weekly_charges,
+            daily_drain_pct: Some(eff_rate * 24.0),
+            is_measured,
+        }
+    }
+}
+
+fn record_charge_event(events: &mut Vec<u64>, now_unix: u64) -> bool {
+    let cutoff = now_unix.saturating_sub(SEVEN_DAYS_SECS);
+    events.retain(|&t| t >= cutoff);
+    if events
+        .last()
+        .is_some_and(|&prev| now_unix.saturating_sub(prev) < CHARGE_EVENT_DEBOUNCE_SECS)
+    {
+        return false;
+    }
+    events.push(now_unix);
+    if events.len() > 64 {
+        let excess = events.len() - 64;
+        events.drain(0..excess);
+    }
+    true
+}
+
+fn downsample_points(pts: &[u8], max_pts: usize) -> Vec<u8> {
+    if pts.len() <= max_pts || max_pts < 2 {
+        return pts.to_vec();
+    }
+    let last_idx = pts.len() - 1;
+    (0..max_pts)
+        .map(|i| {
+            let idx = (i * last_idx) / (max_pts - 1);
+            pts[idx]
+        })
+        .collect()
 }
 
 fn trim_samples(samples: &mut Vec<(u64, u8)>, now_unix: u64) {
@@ -534,6 +643,7 @@ mod tests {
                 drain_pct_per_hour: Some(2.5),
                 charge_pct_per_hour: Some(55.0),
                 samples: vec![(1_700_000_100, 95), (1_700_003_700, 92)],
+                charge_events: Vec::new(),
             },
         );
         let ini = hist.to_ini();
@@ -700,5 +810,52 @@ mod tests {
             ChargeStatus::Discharging,
         );
         assert!(matches!(e2, Some(BatteryEta::Measured(_))));
+    }
+
+    #[test]
+    fn tracks_weekly_charge_events_and_detailed_stats() {
+        let mut hist = BatteryHistory::ephemeral();
+        let key = "Mouse:test";
+        hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Test Mouse",
+            10_000,
+            Some(20),
+            ChargeStatus::Charging,
+        );
+        // Within 30 min debounce -> still 1 charge event
+        hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Test Mouse",
+            10_600,
+            Some(60),
+            ChargeStatus::Charging,
+        );
+        hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Test Mouse",
+            12_000,
+            Some(55),
+            ChargeStatus::Discharging,
+        );
+        // After 30 min debounce -> 2nd charge event
+        hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Test Mouse",
+            15_000,
+            Some(40),
+            ChargeStatus::Charging,
+        );
+
+        let ini = hist.to_ini();
+        let reparsed = BatteryHistory::parse_ini(&ini);
+        let st = reparsed.stats_for(key, DeviceKind::Mouse, "Test Mouse", 16_000);
+        assert_eq!(st.weekly_charges, 2);
+        assert!(st.samples_24h.len() >= 3);
+        assert!(st.daily_drain_pct.is_some());
     }
 }

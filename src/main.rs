@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod config;
+mod file_dialog;
 mod hid_util;
 mod history;
 mod i18n;
@@ -13,6 +14,7 @@ mod taskbar_bar;
 mod tray;
 mod updater;
 
+use std::collections::HashMap;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,10 +51,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use config::{
-    AccentPref, AppConfig, TaskbarPosition, TaskbarStyle, ThemePref, apply_user_device_prefs,
-    ensure_default_autostart, is_autostart_enabled, reset_config_file, set_autostart_enabled,
+    AccentPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, ThemePref,
+    apply_user_device_prefs, ensure_default_autostart, is_autostart_enabled, reset_config_file,
+    set_autostart_enabled,
 };
 use hid_util::enumerate_hid_devices;
+use history::DeviceStats;
 use i18n::{LangPref, set_lang_pref, tr};
 use model::{BatteryEta, DeviceBattery};
 use popup::{
@@ -65,19 +69,21 @@ use taskbar_bar::{
 };
 use tray::{
     CMD_ACCENT_AUTO, CMD_ACCENT_CYAN, CMD_ACCENT_GREEN, CMD_ACCENT_ORANGE, CMD_ACCENT_PURPLE,
-    CMD_ACCENT_ROSE, CMD_CHECK_UPDATES, CMD_DEV_DOWN_BASE, CMD_DEV_DOWN_MAX, CMD_DEV_RENAME_BASE,
-    CMD_DEV_RENAME_MAX, CMD_DEV_RESET_NAME_BASE, CMD_DEV_RESET_NAME_MAX, CMD_DEV_THRESH_BASE,
-    CMD_DEV_THRESH_MAX, CMD_DEV_UP_BASE, CMD_DEV_UP_MAX, CMD_EXIT, CMD_INTERVAL_30,
-    CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN,
-    CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
-    CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OPEN_SETTINGS,
-    CMD_OPEN_UPDATE, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE,
-    CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_THEME_AUTO, CMD_THEME_DARK,
-    CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_COMPACT,
+    CMD_ACCENT_ROSE, CMD_CHECK_UPDATES, CMD_CLEAR_SOUND, CMD_DEV_DOWN_BASE, CMD_DEV_DOWN_MAX,
+    CMD_DEV_RENAME_BASE, CMD_DEV_RENAME_MAX, CMD_DEV_RESET_NAME_BASE, CMD_DEV_RESET_NAME_MAX,
+    CMD_DEV_THRESH_BASE, CMD_DEV_THRESH_MAX, CMD_DEV_UP_BASE, CMD_DEV_UP_MAX, CMD_EXIT,
+    CMD_EXPORT_CONFIG, CMD_IMPORT_CONFIG, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180,
+    CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA,
+    CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20,
+    CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OPEN_SETTINGS, CMD_OPEN_UPDATE,
+    CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE, CMD_SCALE_LARGE,
+    CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT,
+    CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTOSTART,
+    CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_COMPACT, CMD_TOGGLE_CONNECT_NOTIFY,
     CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY,
     CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
-    CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_SOUND, CMD_UNPIN,
-    TrayManager, WM_APP_TRAY_CALLBACK,
+    CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL,
+    CMD_TOGGLE_SOUND, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
     SelfUpdateResult, UpdateCheckResult, UpdateInfo, check_for_update, cleanup_old_binary,
@@ -140,6 +146,7 @@ struct PollControl {
     refresh_now: bool,
     stop: bool,
     latest_devices: Vec<DeviceBattery>,
+    latest_stats: HashMap<String, DeviceStats>,
     latest_time: String,
 }
 
@@ -315,8 +322,17 @@ impl AppState {
         }
     }
 
+    fn latest_stats(&self) -> HashMap<String, DeviceStats> {
+        let (lock, _) = &*self.shared;
+        match lock.lock() {
+            Ok(ctrl) => ctrl.latest_stats.clone(),
+            Err(_) => HashMap::new(),
+        }
+    }
+
     fn apply_latest_to_ui(&mut self) {
         let (all_devices, updated) = self.latest_all_devices();
+        let stats = self.latest_stats();
         let visible: Vec<DeviceBattery> = all_devices
             .into_iter()
             .filter(|d| !self.config.hidden_devices.contains(&d.id))
@@ -332,6 +348,8 @@ impl AppState {
             bar.set_appearance(
                 self.config.show_taskbar_bar,
                 self.config.taskbar_style,
+                self.config.taskbar_scale,
+                self.config.taskbar_pill_bg,
                 self.config.monochrome_bar,
                 self.config.low_battery_threshold,
                 &self.config.device_thresholds,
@@ -344,6 +362,7 @@ impl AppState {
         if let Some(ref mut popup) = self.popup {
             popup.update_data(
                 &visible,
+                &stats,
                 &self.config,
                 &updated,
                 is_autostart_enabled(),
@@ -465,6 +484,87 @@ impl AppState {
                 self.config.hide_sleeping_bar = !self.config.hide_sleeping_bar;
                 self.config.save();
                 self.apply_latest_to_ui();
+            }
+            CMD_SCALE_SMALL => {
+                self.config.taskbar_scale = TaskbarScale::Small;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_SCALE_NORMAL => {
+                self.config.taskbar_scale = TaskbarScale::Normal;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_SCALE_LARGE => {
+                self.config.taskbar_scale = TaskbarScale::Large;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_BAR_PILL => {
+                self.config.taskbar_pill_bg = !self.config.taskbar_pill_bg;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_CONNECT_NOTIFY => {
+                self.config.connect_notify = !self.config.connect_notify;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_REPEAT_CRITICAL => {
+                self.config.repeat_critical_notify = !self.config.repeat_critical_notify;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_PICK_SOUND => {
+                let s = tr();
+                if let Some(path) = file_dialog::pick_open_file(
+                    hwnd,
+                    s.custom_sound_label,
+                    &[("WAV Audio (*.wav)", "*.wav"), ("All Files (*.*)", "*.*")],
+                ) {
+                    self.config.custom_sound_path = path.to_string_lossy().to_string();
+                    self.config.low_battery_sound = true;
+                    self.config.save();
+                    tray::play_alert_sound(&self.config.custom_sound_path);
+                    self.apply_latest_to_ui();
+                }
+            }
+            CMD_CLEAR_SOUND => {
+                self.config.custom_sound_path.clear();
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_EXPORT_CONFIG => {
+                let s = tr();
+                if let Some(path) = file_dialog::pick_save_file(
+                    hwnd,
+                    s.backup_label,
+                    "battray-config.ini",
+                    &[("INI Config (*.ini)", "*.ini"), ("All Files (*.*)", "*.*")],
+                ) && std::fs::write(&path, self.config.to_ini()).is_ok()
+                {
+                    self.last_balloon_was_update = false;
+                    self.tray.show_info_balloon(s.backup_label, s.export_done);
+                }
+            }
+            CMD_IMPORT_CONFIG => {
+                let s = tr();
+                if let Some(path) = file_dialog::pick_open_file(
+                    hwnd,
+                    s.backup_label,
+                    &[("INI Config (*.ini)", "*.ini"), ("All Files (*.*)", "*.*")],
+                ) && let Ok(text) = std::fs::read_to_string(&path)
+                {
+                    self.config = AppConfig::parse_ini(&text);
+                    self.config.save();
+                    set_lang_pref(self.config.language);
+                    sync_global_hotkey(hwnd, self.config.global_hotkey_enabled);
+                    self.apply_latest_to_ui();
+                    let s_new = tr();
+                    self.last_balloon_was_update = false;
+                    self.tray
+                        .show_info_balloon(s_new.backup_label, s_new.import_done);
+                }
             }
             CMD_TOGGLE_MONOCHROME => {
                 self.config.monochrome_bar = !self.config.monochrome_bar;
@@ -1054,6 +1154,7 @@ fn main() {
             refresh_now: true,
             stop: false,
             latest_devices: Vec::new(),
+            latest_stats: HashMap::new(),
             latest_time: String::from("--:--:--"),
         }),
         Condvar::new(),
@@ -1104,6 +1205,8 @@ fn main() {
             b.set_appearance(
                 config.show_taskbar_bar,
                 config.taskbar_style,
+                config.taskbar_scale,
+                config.taskbar_pill_bg,
                 config.monochrome_bar,
                 config.low_battery_threshold,
                 &config.device_thresholds,
@@ -1173,6 +1276,7 @@ fn main() {
             let mut poller = DevicePoller::new();
             loop {
                 let devices = poller.poll_all();
+                let stats = poller.latest_stats();
                 let ts = local_time_hms();
                 {
                     let (lock, _) = &*worker_shared;
@@ -1181,6 +1285,7 @@ fn main() {
                             break;
                         }
                         ctrl.latest_devices = devices;
+                        ctrl.latest_stats = stats;
                         ctrl.latest_time = ts;
                         ctrl.refresh_now = false;
                     }
@@ -1271,6 +1376,8 @@ unsafe extern "system" fn host_wnd_proc(
             bar.set_appearance(
                 app.config.show_taskbar_bar,
                 app.config.taskbar_style,
+                app.config.taskbar_scale,
+                app.config.taskbar_pill_bg,
                 app.config.monochrome_bar,
                 app.config.low_battery_threshold,
                 &app.config.device_thresholds,

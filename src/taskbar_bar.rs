@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::config::{TaskbarPosition, TaskbarStyle, is_system_light_theme};
+use crate::config::{TaskbarPosition, TaskbarScale, TaskbarStyle, is_system_light_theme};
 use crate::icon::battery_bar_rgb;
 use crate::model::{DeviceBattery, DeviceKind};
 
@@ -481,6 +481,8 @@ struct BarState {
     device_thresholds: HashMap<String, u8>,
     position: TaskbarPosition,
     monitor_idx: u8,
+    bar_scale: TaskbarScale,
+    pill_bg: bool,
     pulse_phase: bool,
     visible: bool,
     intentionally_hiding: bool,
@@ -497,6 +499,8 @@ struct BarState {
     last_low_thresh: u8,
     last_position: TaskbarPosition,
     last_monitor: u8,
+    last_scale: TaskbarScale,
+    last_pill_bg: bool,
 }
 
 pub struct TaskbarWidget {
@@ -554,6 +558,8 @@ impl TaskbarWidget {
                 device_thresholds: HashMap::new(),
                 position: TaskbarPosition::Right,
                 monitor_idx: 0,
+                bar_scale: TaskbarScale::Normal,
+                pill_bg: true,
                 pulse_phase: false,
                 visible: false,
                 intentionally_hiding: false,
@@ -570,6 +576,8 @@ impl TaskbarWidget {
                 last_low_thresh: 20,
                 last_position: TaskbarPosition::Right,
                 last_monitor: 0,
+                last_scale: TaskbarScale::Normal,
+                last_pill_bg: true,
             });
 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut BarState) as isize);
@@ -591,6 +599,8 @@ impl TaskbarWidget {
         &mut self,
         enabled: bool,
         style: TaskbarStyle,
+        bar_scale: TaskbarScale,
+        pill_bg: bool,
         monochrome: bool,
         low_battery_threshold: u8,
         device_thresholds: &HashMap<String, u8>,
@@ -599,6 +609,8 @@ impl TaskbarWidget {
     ) {
         self.state.enabled = enabled;
         self.state.style = style;
+        self.state.bar_scale = bar_scale;
+        self.state.pill_bg = pill_bg;
         self.state.monochrome = monochrome;
         self.state.low_battery_threshold = low_battery_threshold;
         self.state.device_thresholds = device_thresholds.clone();
@@ -719,8 +731,10 @@ impl TaskbarWidget {
         }
 
         let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
+        let sf = self.state.bar_scale.factor();
         let tb_h = tb_rc.bottom - tb_rc.top;
-        let bar_h = (tb_h - scale(10)).clamp(scale(28), scale(40));
+        let raw_bar_h = (((tb_h - scale(10)) as f32) * sf).round() as i32;
+        let bar_h = raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)));
 
         let count = self.state.devices.len().min(5);
         let style = self.state.style;
@@ -734,7 +748,7 @@ impl TaskbarWidget {
                 .devices
                 .iter()
                 .take(count)
-                .map(|d| chip_width_for(d, dpi, style))
+                .map(|d| chip_width_for(d, dpi, style, self.state.bar_scale))
                 .sum();
             pad_x * 2 + sum_w + ((count as i32 - 1).max(0)) * chip_gap
         };
@@ -790,6 +804,8 @@ impl TaskbarWidget {
         }
 
         let appearance_changed = self.state.style != self.state.last_style
+            || self.state.bar_scale != self.state.last_scale
+            || self.state.pill_bg != self.state.last_pill_bg
             || self.state.monochrome != self.state.last_monochrome
             || self.state.low_battery_threshold != self.state.last_low_thresh
             || self.state.position != self.state.last_position
@@ -806,6 +822,8 @@ impl TaskbarWidget {
             self.state.last_h = bar_h;
             self.state.last_light = light;
             self.state.last_style = self.state.style;
+            self.state.last_scale = self.state.bar_scale;
+            self.state.last_pill_bg = self.state.pill_bg;
             self.state.last_monochrome = self.state.monochrome;
             self.state.last_low_thresh = self.state.low_battery_threshold;
             self.state.last_position = self.state.position;
@@ -1130,7 +1148,16 @@ fn paint_layered_bar(
         };
         state.chip_rects.push(r);
         let hovered = state.hovered_chip == Some(0);
-        draw_chip_bg(&mut canvas, &r, radius, light, hovered, false, false);
+        draw_chip_bg(
+            &mut canvas,
+            &r,
+            radius,
+            light,
+            hovered,
+            false,
+            false,
+            state.pill_bg,
+        );
         let mask = render_text_mask(r.right - r.left, r.bottom - r.top, s(12), "BatTray", true);
         let (tr, tg, tb) = if light { (45, 45, 55) } else { (220, 222, 230) };
         canvas.blit_mask_rect(
@@ -1145,12 +1172,15 @@ fn paint_layered_bar(
             220,
         );
     } else {
-        let icon_sz = s(if compact { 16 } else { 17 }).max(14);
-        let font_px = s(13).max(11);
+        let sf = state.bar_scale.factor();
+        let icon_sz = ((s(if compact { 16 } else { 17 }) as f32) * sf).round() as i32;
+        let icon_sz = icon_sz.max(12);
+        let font_px = ((s(13) as f32) * sf).round() as i32;
+        let font_px = font_px.max(10);
         let mut cursor_x = pad_x;
 
         for (i, dev) in state.devices.iter().take(count).enumerate() {
-            let chip_w = chip_width_for(dev, dpi, style);
+            let chip_w = chip_width_for(dev, dpi, style, state.bar_scale);
             let r = RECT {
                 left: cursor_x,
                 top: s(1),
@@ -1181,6 +1211,7 @@ fn paint_layered_bar(
                 hovered,
                 is_low,
                 is_critical_pulse,
+                state.pill_bg,
             );
 
             let (br, bg_c, bb) = if state.monochrome && !is_low {
@@ -1347,7 +1378,13 @@ fn paint_layered_bar(
     }
 }
 
-fn chip_width_for(dev: &DeviceBattery, dpi: u32, style: TaskbarStyle) -> i32 {
+fn chip_width_for(
+    dev: &DeviceBattery,
+    dpi: u32,
+    style: TaskbarStyle,
+    bar_scale: TaskbarScale,
+) -> i32 {
+    let sf = bar_scale.factor();
     if style == TaskbarStyle::PercentOnly {
         let base = match dev.percent {
             Some(p) if p >= 100 => 48,
@@ -1356,7 +1393,7 @@ fn chip_width_for(dev: &DeviceBattery, dpi: u32, style: TaskbarStyle) -> i32 {
             None => 32,
         };
         let extra = if dev.is_charging() { 14 } else { 0 };
-        return (((base + extra) as f32) * (dpi as f32) / 96.0).round() as i32;
+        return ((((base + extra) as f32) * sf) * (dpi as f32) / 96.0).round() as i32;
     }
     let base = match dev.percent {
         Some(p) if p >= 100 => 78,
@@ -1370,9 +1407,10 @@ fn chip_width_for(dev: &DeviceBattery, dpi: u32, style: TaskbarStyle) -> i32 {
         0
     };
     let extra = if dev.is_charging() { 16 } else { 0 };
-    (((base + compact_adj + extra) as f32) * (dpi as f32) / 96.0).round() as i32
+    ((((base + compact_adj + extra) as f32) * sf) * (dpi as f32) / 96.0).round() as i32
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_chip_bg(
     canvas: &mut Canvas,
     r: &RECT,
@@ -1381,7 +1419,11 @@ fn draw_chip_bg(
     hovered: bool,
     is_low: bool,
     is_critical_pulse: bool,
+    show_pill_bg: bool,
 ) {
+    if !show_pill_bg && !hovered && !is_low {
+        return;
+    }
     let (fr, fg, fb, fa) = if is_low {
         if is_critical_pulse {
             (239, 68, 68, 72)

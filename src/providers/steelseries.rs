@@ -64,6 +64,21 @@ const KNOWN_STEELSERIES: &[SsSpec] = &[
         name: "Arctis Nova 7P",
         proto: SsProtocol::NovaPercentage,
     },
+    SsSpec {
+        pid: 0x22AB,
+        name: "Arctis Nova 7",
+        proto: SsProtocol::NovaPercentage,
+    },
+    SsSpec {
+        pid: 0x12E0,
+        name: "Arctis Nova Pro Wireless",
+        proto: SsProtocol::NovaDiscrete,
+    },
+    SsSpec {
+        pid: 0x12E5,
+        name: "Arctis Nova Pro Wireless X",
+        proto: SsProtocol::NovaDiscrete,
+    },
     // Arctis Nova 5 series
     SsSpec {
         pid: 0x2232,

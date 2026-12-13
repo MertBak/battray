@@ -23,6 +23,8 @@ const RAZER_HEADSET_PIDS: &[(u16, &str, u8)] = &[
     (0x053A, "Razer Kaira Pro", 0xFF),
     (0x0541, "Razer Barracuda Pro", 0xFF),
     (0x0546, "Razer Barracuda X", 0xFF),
+    (0x0555, "Razer BlackShark V2 Pro (2023)", 0xFF),
+    (0x0558, "Razer Kraken V4 Pro", 0xFF),
 ];
 
 fn guess_razer_kind(pid: u16, name: &str) -> DeviceKind {
@@ -46,6 +48,32 @@ fn guess_razer_kind(pid: u16, name: &str) -> DeviceKind {
 }
 
 const KNOWN_RAZER_DEVICES: &[RazerSpec] = &[
+    // DeathAdder V4 Pro
+    RazerSpec {
+        pid: 0x00CC,
+        name: "Razer DeathAdder V4 Pro",
+        tx_id: 0x1F,
+        connection: ConnectionType::Usb,
+    },
+    RazerSpec {
+        pid: 0x00CD,
+        name: "Razer DeathAdder V4 Pro",
+        tx_id: 0x1F,
+        connection: ConnectionType::Wireless24G,
+    },
+    // Basilisk V3 Pro 35K
+    RazerSpec {
+        pid: 0x00C4,
+        name: "Razer Basilisk V3 Pro 35K",
+        tx_id: 0x1F,
+        connection: ConnectionType::Usb,
+    },
+    RazerSpec {
+        pid: 0x00C5,
+        name: "Razer Basilisk V3 Pro 35K",
+        tx_id: 0x1F,
+        connection: ConnectionType::Wireless24G,
+    },
     // Viper V3 Pro
     RazerSpec {
         pid: 0x00C0,

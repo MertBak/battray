@@ -190,7 +190,7 @@ fn read_legacy_headset_battery(handle: &HidHandle, pid: u16) -> Option<(u8, Char
     let (feat_idx, func_sw) = match pid {
         0x0A66 => (0x07u8, 0x1Du8), // G533
         0x0AC4 => (0x05u8, 0x0Du8), // G535
-        0x0A5B | 0x0A89 | 0x0A87 | 0x0AB5 | 0x0AAA => (0x08u8, 0x0Au8),
+        0x0A5B | 0x0A89 | 0x0A87 | 0x0AB5 | 0x0AAA | 0x0AF7 | 0x0B1A | 0x0B1F => (0x08u8, 0x0Au8),
         _ => return None,
     };
     let r = hidpp_exchange(handle, 0x11, 20, 0xFF, feat_idx, func_sw, &[])?;

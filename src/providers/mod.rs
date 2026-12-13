@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::hid_util::enumerate_hid_devices;
-use crate::history::BatteryHistory;
+use crate::history::{BatteryHistory, DeviceStats};
 use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 
 /// Normalize a device name so wired USB and 2.4 GHz wireless dongle interfaces of the
@@ -84,6 +84,7 @@ fn deduplicate_physical_devices(devices: Vec<DeviceBattery>) -> Vec<DeviceBatter
 /// preserves last known battery percentage for temporarily sleeping wireless devices, and tracks persistent ETA.
 pub struct DevicePoller {
     last_known: HashMap<(DeviceKind, String), DeviceBattery>,
+    last_stats: HashMap<String, DeviceStats>,
     history: BatteryHistory,
 }
 
@@ -91,6 +92,7 @@ impl DevicePoller {
     pub fn new() -> Self {
         Self {
             last_known: HashMap::new(),
+            last_stats: HashMap::new(),
             history: BatteryHistory::load(),
         }
     }
@@ -98,8 +100,13 @@ impl DevicePoller {
     pub fn new_ephemeral() -> Self {
         Self {
             last_known: HashMap::new(),
+            last_stats: HashMap::new(),
             history: BatteryHistory::ephemeral(),
         }
+    }
+
+    pub fn latest_stats(&self) -> HashMap<String, DeviceStats> {
+        self.last_stats.clone()
     }
 
     pub fn poll_all(&mut self) -> Vec<DeviceBattery> {
@@ -161,6 +168,7 @@ impl DevicePoller {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        self.last_stats.clear();
         for dev in &mut devices {
             let key = (dev.kind, normalize_device_name(&dev.name));
             if dev.percent.is_some() {
@@ -184,6 +192,11 @@ impl DevicePoller {
             dev.eta_minutes = eta;
             dev.since_charge_mins = since_charge;
             dev.history_points = sparkline;
+            self.last_stats.insert(
+                dev.id.clone(),
+                self.history
+                    .stats_for(&history_key, dev.kind, &dev.name, now_unix),
+            );
         }
         self.history.save_if_needed(now_unix, false);
 

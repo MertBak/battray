@@ -130,12 +130,49 @@ impl AccentPref {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarScale {
+    Small,
+    Normal,
+    Large,
+}
+
+impl TaskbarScale {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskbarScale::Small => "small",
+            TaskbarScale::Normal => "normal",
+            TaskbarScale::Large => "large",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("small") {
+            TaskbarScale::Small
+        } else if s.eq_ignore_ascii_case("large") {
+            TaskbarScale::Large
+        } else {
+            TaskbarScale::Normal
+        }
+    }
+
+    pub fn factor(self) -> f32 {
+        match self {
+            TaskbarScale::Small => 0.85,
+            TaskbarScale::Normal => 1.0,
+            TaskbarScale::Large => 1.15,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub poll_interval_secs: u64,
     pub show_taskbar_bar: bool,
     pub compact_bar: bool,
     pub taskbar_style: TaskbarStyle,
+    pub taskbar_scale: TaskbarScale,
+    pub taskbar_pill_bg: bool,
     pub monochrome_bar: bool,
     pub hide_sleeping_bar: bool,
     pub theme: ThemePref,
@@ -146,6 +183,9 @@ pub struct AppConfig {
     pub multi_icon_mode: bool,
     pub low_battery_notify: bool,
     pub low_battery_sound: bool,
+    pub custom_sound_path: String,
+    pub connect_notify: bool,
+    pub repeat_critical_notify: bool,
     pub low_battery_threshold: u8,
     pub device_thresholds: HashMap<String, u8>,
     pub full_battery_notify: bool,
@@ -169,6 +209,8 @@ impl Default for AppConfig {
             show_taskbar_bar: true,
             compact_bar: false,
             taskbar_style: TaskbarStyle::Full,
+            taskbar_scale: TaskbarScale::Normal,
+            taskbar_pill_bg: true,
             monochrome_bar: false,
             hide_sleeping_bar: false,
             theme: ThemePref::Auto,
@@ -179,6 +221,9 @@ impl Default for AppConfig {
             multi_icon_mode: false,
             low_battery_notify: true,
             low_battery_sound: false,
+            custom_sound_path: String::new(),
+            connect_notify: true,
+            repeat_critical_notify: true,
             low_battery_threshold: 20,
             device_thresholds: HashMap::new(),
             full_battery_notify: true,
@@ -292,6 +337,10 @@ impl AppConfig {
                         cfg.taskbar_monitor = m.min(7);
                     }
                 }
+                "taskbar_scale" => cfg.taskbar_scale = TaskbarScale::from_str(v),
+                "taskbar_pill_bg" => {
+                    cfg.taskbar_pill_bg = v == "1" || v.eq_ignore_ascii_case("true")
+                }
                 "multi_icon_mode" => {
                     cfg.multi_icon_mode = v == "1" || v.eq_ignore_ascii_case("true")
                 }
@@ -300,6 +349,18 @@ impl AppConfig {
                 }
                 "low_battery_sound" => {
                     cfg.low_battery_sound = v == "1" || v.eq_ignore_ascii_case("true")
+                }
+                "custom_sound_path" => {
+                    cfg.custom_sound_path = v
+                        .chars()
+                        .filter(|&c| c != '\r' && c != '\n')
+                        .collect::<String>()
+                        .trim()
+                        .to_string();
+                }
+                "connect_notify" => cfg.connect_notify = v == "1" || v.eq_ignore_ascii_case("true"),
+                "repeat_critical_notify" => {
+                    cfg.repeat_critical_notify = v == "1" || v.eq_ignore_ascii_case("true")
                 }
                 "low_battery_threshold" => {
                     if let Ok(n) = v.parse::<u8>()
@@ -398,6 +459,11 @@ impl AppConfig {
             }
         ));
         out.push_str(&format!("taskbar_style={}\n", self.taskbar_style.as_str()));
+        out.push_str(&format!("taskbar_scale={}\n", self.taskbar_scale.as_str()));
+        out.push_str(&format!(
+            "taskbar_pill_bg={}\n",
+            if self.taskbar_pill_bg { 1 } else { 0 }
+        ));
         out.push_str(&format!(
             "monochrome_bar={}\n",
             if self.monochrome_bar { 1 } else { 0 }
@@ -428,6 +494,20 @@ impl AppConfig {
         out.push_str(&format!(
             "low_battery_sound={}\n",
             if self.low_battery_sound { 1 } else { 0 }
+        ));
+        let clean_sound: String = self
+            .custom_sound_path
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
+        out.push_str(&format!("custom_sound_path={}\n", clean_sound.trim()));
+        out.push_str(&format!(
+            "connect_notify={}\n",
+            if self.connect_notify { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
+            "repeat_critical_notify={}\n",
+            if self.repeat_critical_notify { 1 } else { 0 }
         ));
         out.push_str(&format!(
             "low_battery_threshold={}\n",
@@ -821,12 +901,17 @@ mod tests {
         let mut cfg = AppConfig {
             compact_bar: true,
             taskbar_style: TaskbarStyle::PercentOnly,
+            taskbar_scale: TaskbarScale::Large,
+            taskbar_pill_bg: false,
             monochrome_bar: true,
             hide_sleeping_bar: true,
             theme: ThemePref::Oled,
             accent: AccentPref::Purple,
             glass_effect: true,
             low_battery_sound: true,
+            custom_sound_path: r"C:\Sounds\alert.wav".into(),
+            connect_notify: false,
+            repeat_critical_notify: false,
             global_hotkey_enabled: false,
             export_status_json: true,
             device_order: vec!["sony:0ce6:usb".into(), "razer:00c1".into()],
@@ -840,12 +925,17 @@ mod tests {
         let parsed = AppConfig::parse_ini(&ini);
         assert!(parsed.compact_bar);
         assert_eq!(parsed.taskbar_style, TaskbarStyle::PercentOnly);
+        assert_eq!(parsed.taskbar_scale, TaskbarScale::Large);
+        assert!(!parsed.taskbar_pill_bg);
         assert!(parsed.monochrome_bar);
         assert!(parsed.hide_sleeping_bar);
         assert_eq!(parsed.theme, ThemePref::Oled);
         assert_eq!(parsed.accent, AccentPref::Purple);
         assert!(parsed.glass_effect);
         assert!(parsed.low_battery_sound);
+        assert_eq!(parsed.custom_sound_path, r"C:\Sounds\alert.wav");
+        assert!(!parsed.connect_notify);
+        assert!(!parsed.repeat_critical_notify);
         assert!(!parsed.global_hotkey_enabled);
         assert!(parsed.export_status_json);
         assert_eq!(parsed.low_threshold_for("razer:00c1"), 15);

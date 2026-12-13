@@ -1,6 +1,37 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
+use std::path::Path;
 use std::ptr::null_mut;
+use std::time::{Duration, Instant};
+
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn PlaySoundW(psz_sound: *const u16, hmod: *mut core::ffi::c_void, fdw_sound: u32) -> i32;
+}
+
+const SND_ASYNC: u32 = 0x0001;
+const SND_NODEFAULT: u32 = 0x0002;
+const SND_FILENAME: u32 = 0x0002_0000;
+
+pub fn play_alert_sound(custom_path: &str) {
+    let trimmed = custom_path.trim();
+    if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+        let w = to_wide(trimmed);
+        let ok = unsafe {
+            PlaySoundW(
+                w.as_ptr(),
+                null_mut(),
+                SND_FILENAME | SND_ASYNC | SND_NODEFAULT,
+            )
+        };
+        if ok != 0 {
+            return;
+        }
+    }
+    unsafe {
+        MessageBeep(0x0000_0030);
+    }
+}
 
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
@@ -74,6 +105,16 @@ pub const CMD_ACCENT_ORANGE: u32 = 1088;
 pub const CMD_ACCENT_ROSE: u32 = 1089;
 pub const CMD_TOGGLE_GLASS: u32 = 1043;
 pub const CMD_TOGGLE_HIDE_SLEEPING: u32 = 1049;
+pub const CMD_SCALE_SMALL: u32 = 1090;
+pub const CMD_SCALE_NORMAL: u32 = 1091;
+pub const CMD_SCALE_LARGE: u32 = 1092;
+pub const CMD_TOGGLE_BAR_PILL: u32 = 1093;
+pub const CMD_TOGGLE_CONNECT_NOTIFY: u32 = 1094;
+pub const CMD_TOGGLE_REPEAT_CRITICAL: u32 = 1095;
+pub const CMD_PICK_SOUND: u32 = 1096;
+pub const CMD_CLEAR_SOUND: u32 = 1097;
+pub const CMD_EXPORT_CONFIG: u32 = 1100;
+pub const CMD_IMPORT_CONFIG: u32 = 1101;
 pub const CMD_TOGGLE_AUTOSTART: u32 = 1020;
 pub const CMD_UNPIN: u32 = 1025;
 pub const CMD_TOGGLE_DEVICE_BASE: u32 = 2000;
@@ -123,6 +164,10 @@ pub struct TrayManager {
     notified_low: HashSet<String>,
     seen_charging: HashSet<String>,
     notified_full: HashSet<String>,
+    initialized_presence: bool,
+    prev_awake_ids: HashSet<String>,
+    prev_charging_ids: HashSet<String>,
+    last_critical_notify: HashMap<String, Instant>,
 }
 
 impl TrayManager {
@@ -133,6 +178,10 @@ impl TrayManager {
             notified_low: HashSet::new(),
             seen_charging: HashSet::new(),
             notified_full: HashSet::new(),
+            initialized_presence: false,
+            prev_awake_ids: HashSet::new(),
+            prev_charging_ids: HashSet::new(),
+            last_critical_notify: HashMap::new(),
         }
     }
 
@@ -238,16 +287,47 @@ impl TrayManager {
         let quiet = cfg.quiet_in_games && is_fullscreen_game_active();
         let s = tr();
         let mut fired = false;
+        let now = Instant::now();
+
+        let cur_awake: HashSet<String> = devices
+            .iter()
+            .filter(|d| !d.is_sleeping())
+            .map(|d| d.id.clone())
+            .collect();
+        let cur_charging: HashSet<String> = devices
+            .iter()
+            .filter(|d| d.is_charging())
+            .map(|d| d.id.clone())
+            .collect();
 
         for dev in devices {
             let Some(pct) = dev.percent else { continue };
 
-            // 1. Low-battery alert
+            // 0. Connect / wake / plug-in mini notification (suppressed on initial startup poll)
+            if self.initialized_presence && cfg.connect_notify && !quiet {
+                let newly_charging = dev.is_charging() && !self.prev_charging_ids.contains(&dev.id);
+                let newly_awake = !dev.is_sleeping() && !self.prev_awake_ids.contains(&dev.id);
+                if newly_charging {
+                    let title = format!("{}: {}", s.dev_charging_title, dev.name);
+                    let body = format!("{} — {}", dev.name, format_percent(pct));
+                    self.show_balloon(uid, &title, &body, NIIF_INFO);
+                    fired = true;
+                } else if newly_awake {
+                    let title = format!("{}: {}", s.dev_connected_title, dev.name);
+                    let body = format!("{} — {}", dev.name, format_percent(pct));
+                    self.show_balloon(uid, &title, &body, NIIF_INFO);
+                    fired = true;
+                }
+            }
+
+            // 1. Low-battery alert + repeating critical warning (<=10%, every 5 minutes)
             if cfg.low_battery_notify {
                 let threshold = cfg.low_threshold_for(&dev.id);
                 let is_low = pct <= threshold && dev.status == ChargeStatus::Discharging;
+                let is_critical = pct <= 10 && dev.status == ChargeStatus::Discharging;
                 if is_low {
-                    if !quiet && self.notified_low.insert(dev.id.clone()) {
+                    let first_low = self.notified_low.insert(dev.id.clone());
+                    if !quiet && first_low {
                         let title = format!("{}: {}", s.low_batt_title, dev.name);
                         let body = format!(
                             "{} — {} ({})",
@@ -257,10 +337,32 @@ impl TrayManager {
                         );
                         self.show_balloon(uid, &title, &body, NIIF_WARNING);
                         if cfg.low_battery_sound {
-                            unsafe {
-                                MessageBeep(0x0000_0030);
-                            }
+                            play_alert_sound(&cfg.custom_sound_path);
                         }
+                        if is_critical {
+                            self.last_critical_notify.insert(dev.id.clone(), now);
+                        }
+                        fired = true;
+                    } else if !quiet
+                        && cfg.repeat_critical_notify
+                        && is_critical
+                        && self
+                            .last_critical_notify
+                            .get(&dev.id)
+                            .is_none_or(|t| now.duration_since(*t) >= Duration::from_secs(300))
+                    {
+                        let title = format!("{}: {}", s.critical_batt_title, dev.name);
+                        let body = format!(
+                            "{} — {} ({})",
+                            dev.name,
+                            format_percent(pct),
+                            s.low_batt_body_suffix
+                        );
+                        self.show_balloon(uid, &title, &body, NIIF_WARNING);
+                        if cfg.low_battery_sound {
+                            play_alert_sound(&cfg.custom_sound_path);
+                        }
+                        self.last_critical_notify.insert(dev.id.clone(), now);
                         fired = true;
                     }
                 } else if pct > threshold.saturating_add(5)
@@ -268,6 +370,11 @@ impl TrayManager {
                     || dev.status == ChargeStatus::Full
                 {
                     self.notified_low.remove(&dev.id);
+                }
+                if !is_critical
+                    && (pct > 15 || dev.is_charging() || dev.status == ChargeStatus::Full)
+                {
+                    self.last_critical_notify.remove(&dev.id);
                 }
             }
 
@@ -291,6 +398,9 @@ impl TrayManager {
                 }
             }
         }
+        self.initialized_presence = true;
+        self.prev_awake_ids = cur_awake;
+        self.prev_charging_ids = cur_charging;
         fired
     }
 
