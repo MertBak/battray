@@ -286,12 +286,13 @@ impl BatteryHistory {
             ChargeStatus::Charging => {
                 entry.last_charged_unix = now_unix;
                 if let Some(p) = pct {
+                    let mut pct_changed = false;
                     let should_push = entry
                         .samples
                         .last()
                         .is_none_or(|&(lt, lp)| p != lp || now_unix.saturating_sub(lt) >= 180);
                     if should_push {
-                        let pct_changed = entry.samples.last().is_none_or(|&(_, lp)| lp != p);
+                        pct_changed = entry.samples.last().is_some_and(|&(_, lp)| lp != p);
                         entry.samples.push((now_unix, p));
                         if pct_changed {
                             self.dirty = true;
@@ -299,12 +300,13 @@ impl BatteryHistory {
                     }
                     trim_samples(&mut entry.samples, now_unix);
 
-                    if let Some(live_rate) = compute_live_charge_rate(&entry.samples) {
+                    if pct_changed && let Some(live_rate) = compute_live_charge_rate(&entry.samples)
+                    {
                         let was_none = entry.charge_pct_per_hour.is_none();
                         let prev = entry
                             .charge_pct_per_hour
                             .unwrap_or_else(|| Self::baseline_charge_rate(kind));
-                        let updated = (0.35 * live_rate + 0.65 * prev)
+                        let updated = (0.20 * live_rate + 0.80 * prev)
                             .clamp(MIN_CHARGE_PCT_PER_HR, MAX_CHARGE_PCT_PER_HR);
                         entry.charge_pct_per_hour = Some(updated);
                         self.dirty = true;
@@ -345,12 +347,13 @@ impl BatteryHistory {
                         self.dirty = true;
                     }
 
+                    let mut pct_changed = false;
                     let should_push = entry
                         .samples
                         .last()
                         .is_none_or(|&(lt, lp)| p != lp || now_unix.saturating_sub(lt) >= 900);
                     if should_push {
-                        let pct_changed = entry.samples.last().is_none_or(|&(_, lp)| lp != p);
+                        pct_changed = entry.samples.last().is_some_and(|&(_, lp)| lp != p);
                         entry.samples.push((now_unix, p));
                         if pct_changed {
                             self.dirty = true;
@@ -358,13 +361,14 @@ impl BatteryHistory {
                     }
                     trim_samples(&mut entry.samples, now_unix);
 
-                    if let Some(live_rate) = compute_live_drain_rate(&entry.samples) {
+                    if pct_changed && let Some(live_rate) = compute_live_drain_rate(&entry.samples)
+                    {
                         let was_none = entry.drain_pct_per_hour.is_none();
-                        let prev = entry
-                            .drain_pct_per_hour
-                            .unwrap_or_else(|| Self::baseline_drain_rate(kind, name));
-                        let updated = (0.35 * live_rate + 0.65 * prev)
-                            .clamp(MIN_RATE_PCT_PER_HR, MAX_RATE_PCT_PER_HR);
+                        let base = Self::baseline_drain_rate(kind, name);
+                        let prev = entry.drain_pct_per_hour.unwrap_or(base);
+                        let min_bound = (base * 0.35).max(MIN_RATE_PCT_PER_HR);
+                        let max_bound = (base * 3.0).min(MAX_RATE_PCT_PER_HR);
+                        let updated = (0.15 * live_rate + 0.85 * prev).clamp(min_bound, max_bound);
                         entry.drain_pct_per_hour = Some(updated);
                         self.dirty = true;
                         if was_none {
@@ -424,28 +428,45 @@ fn sparkline_from(samples: &[(u64, u8)]) -> Vec<u8> {
     samples[start..].iter().map(|&(_, p)| p).collect()
 }
 
-/// Compute live `% per hour` discharge slope from the trailing monotonically non-increasing tail.
+/// Compute live `% per hour` discharge slope using exact percentage-drop transitions
+/// in the trailing monotonically non-increasing tail (avoiding flat-heartbeat quantization drift).
 fn compute_live_drain_rate(samples: &[(u64, u8)]) -> Option<f32> {
     if samples.len() < 2 {
         return None;
     }
-    let &(t_last, p_last) = samples.last()?;
-    // Walk backwards while battery was monotonically discharging (no charge jump)
     let mut start_idx = samples.len() - 1;
     while start_idx > 0 {
-        let prev_p = samples[start_idx - 1].1;
-        let cur_p = samples[start_idx].1;
-        if prev_p < cur_p {
+        if samples[start_idx - 1].1 < samples[start_idx].1 {
             break;
         }
         start_idx -= 1;
     }
-    let (t_first, p_first) = samples[start_idx];
-    let elapsed_secs = t_last.saturating_sub(t_first);
-    let drop = p_first.saturating_sub(p_last);
-    if !((elapsed_secs >= 300 && drop >= 2) || (elapsed_secs >= 600 && drop >= 1)) {
-        return None;
-    }
+    let tail = &samples[start_idx..];
+    let transitions: Vec<(u64, u8)> = tail
+        .windows(2)
+        .filter_map(|w| (w[1].1 < w[0].1).then_some(w[1]))
+        .collect();
+
+    let (elapsed_secs, drop) = if transitions.len() >= 2 {
+        let first = transitions[0];
+        let last = transitions[transitions.len() - 1];
+        let e = last.0.saturating_sub(first.0);
+        let d = first.1.saturating_sub(last.1);
+        if e < 600 || d < 1 {
+            return None;
+        }
+        (e, d)
+    } else {
+        let first = tail.first()?;
+        let last = tail.last()?;
+        let e = last.0.saturating_sub(first.0);
+        let d = first.1.saturating_sub(last.1);
+        if e < 1200 || d < 3 {
+            return None;
+        }
+        (e, d)
+    };
+
     let rate = (drop as f64) * 3600.0 / (elapsed_secs as f64);
     let rate_f32 = rate as f32;
     (MIN_RATE_PCT_PER_HR..=MAX_RATE_PCT_PER_HR)
@@ -453,27 +474,44 @@ fn compute_live_drain_rate(samples: &[(u64, u8)]) -> Option<f32> {
         .then_some(rate_f32)
 }
 
-/// Compute live `% per hour` charging slope from the trailing monotonically non-decreasing tail.
+/// Compute live `% per hour` charging slope using exact percentage-rise transitions.
 fn compute_live_charge_rate(samples: &[(u64, u8)]) -> Option<f32> {
     if samples.len() < 2 {
         return None;
     }
-    let &(t_last, p_last) = samples.last()?;
     let mut start_idx = samples.len() - 1;
     while start_idx > 0 {
-        let prev_p = samples[start_idx - 1].1;
-        let cur_p = samples[start_idx].1;
-        if prev_p > cur_p {
+        if samples[start_idx - 1].1 > samples[start_idx].1 {
             break;
         }
         start_idx -= 1;
     }
-    let (t_first, p_first) = samples[start_idx];
-    let elapsed_secs = t_last.saturating_sub(t_first);
-    let rise = p_last.saturating_sub(p_first);
-    if !((elapsed_secs >= 180 && rise >= 2) || (elapsed_secs >= 360 && rise >= 1)) {
-        return None;
-    }
+    let tail = &samples[start_idx..];
+    let transitions: Vec<(u64, u8)> = tail
+        .windows(2)
+        .filter_map(|w| (w[1].1 > w[0].1).then_some(w[1]))
+        .collect();
+
+    let (elapsed_secs, rise) = if transitions.len() >= 2 {
+        let first = transitions[0];
+        let last = transitions[transitions.len() - 1];
+        let e = last.0.saturating_sub(first.0);
+        let r = last.1.saturating_sub(first.1);
+        if e < 180 || r < 1 {
+            return None;
+        }
+        (e, r)
+    } else {
+        let first = tail.first()?;
+        let last = tail.last()?;
+        let e = last.0.saturating_sub(first.0);
+        let r = last.1.saturating_sub(first.1);
+        if e < 360 || r < 3 {
+            return None;
+        }
+        (e, r)
+    };
+
     let rate = (rise as f64) * 3600.0 / (elapsed_secs as f64);
     let rate_f32 = rate as f32;
     (MIN_CHARGE_PCT_PER_HR..=MAX_CHARGE_PCT_PER_HR)
@@ -550,7 +588,7 @@ mod tests {
         assert_eq!(eta0, None);
         assert_eq!(since0, None);
 
-        // Discharging 96% at t=4600 (1 hour later -> 4%/hr live blended with 1.45%/hr baseline = 2.3425%/hr)
+        // Discharging 96% at t=4600 (1 hour later -> 4%/hr live blended 0.15 with 1.45%/hr baseline = 1.8325%/hr)
         let (eta1, since1, spark) = hist.record_and_compute(
             key,
             DeviceKind::Mouse,
@@ -560,8 +598,8 @@ mod tests {
             ChargeStatus::Discharging,
         );
         assert_eq!(since1, Some(60));
-        // 96% / 2.3425%/hr * 60 = ~2459 mins
-        assert_eq!(eta1, Some(BatteryEta::Measured(2459)));
+        // 96% / 1.8325%/hr * 60 = ~3143 mins
+        assert_eq!(eta1, Some(BatteryEta::Measured(3143)));
         assert_eq!(spark, vec![100, 96]);
     }
 
@@ -612,5 +650,55 @@ mod tests {
             ChargeStatus::Discharging,
         );
         assert_eq!(headset_eta, Some(BatteryEta::Estimated(1110)));
+    }
+
+    #[test]
+    fn does_not_oscillate_when_polled_repeatedly_at_same_percent() {
+        let mut hist = BatteryHistory::ephemeral();
+        let key = "Mouse:razer viper v3 pro";
+        // Initial poll at 54%
+        let (e0, _, _) = hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Razer Viper V3 Pro",
+            1000,
+            Some(54),
+            ChargeStatus::Discharging,
+        );
+        // First transition 54% -> 53% at t=1180 (only 1 transition -> stays Estimated, no spike!)
+        let (e1, _, _) = hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Razer Viper V3 Pro",
+            1180,
+            Some(53),
+            ChargeStatus::Discharging,
+        );
+        assert!(matches!(e0, Some(BatteryEta::Estimated(_))));
+        assert!(matches!(e1, Some(BatteryEta::Estimated(_))));
+
+        // Poll 15 times over an hour while still at 53% -> ETA must stay 100% constant!
+        for i in 1..=15 {
+            let (ei, _, _) = hist.record_and_compute(
+                key,
+                DeviceKind::Mouse,
+                "Razer Viper V3 Pro",
+                1180 + i * 240,
+                Some(53),
+                ChargeStatus::Discharging,
+            );
+            assert_eq!(ei, e1);
+        }
+
+        // Second real transition 53% -> 52% 45 mins after 53% -> Measured & stable
+        let (e2, _, _) = hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Razer Viper V3 Pro",
+            1180 + 2700,
+            Some(52),
+            ChargeStatus::Discharging,
+        );
+        assert!(matches!(e2, Some(BatteryEta::Measured(_))));
     }
 }
