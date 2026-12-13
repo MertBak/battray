@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 
-use crate::model::DeviceKind;
+use crate::model::{BatteryEta, DeviceKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LangPref {
@@ -683,31 +683,57 @@ pub fn format_percent(pct: u8) -> String {
     }
 }
 
-pub fn format_eta_for(l: Lang, minutes: u32) -> String {
-    if minutes >= 60 {
-        let hrs = (minutes + 30) / 60;
-        match l {
-            Lang::Tr => format!("~{} sa kaldı", hrs),
-            Lang::De => format!("noch ~{} Std.", hrs),
-            Lang::Es => format!("~{} h rest.", hrs),
-            Lang::Ru => format!("~{} ч ост.", hrs),
-            Lang::Ja => format!("残り約{}時間", hrs),
-            Lang::En => format!("~{}h left", hrs),
+pub fn format_eta_for(l: Lang, eta: BatteryEta) -> String {
+    match eta {
+        BatteryEta::Measured(minutes) => {
+            if minutes >= 60 {
+                let hrs = (minutes + 30) / 60;
+                match l {
+                    Lang::Tr => format!("~{} sa kaldı", hrs),
+                    Lang::De => format!("noch ~{} Std.", hrs),
+                    Lang::Es => format!("~{} h rest.", hrs),
+                    Lang::Ru => format!("~{} ч ост.", hrs),
+                    Lang::Ja => format!("残り約{}時間", hrs),
+                    Lang::En => format!("~{}h left", hrs),
+                }
+            } else {
+                match l {
+                    Lang::Tr => format!("~{} dk kaldı", minutes),
+                    Lang::De => format!("noch ~{} Min.", minutes),
+                    Lang::Es => format!("~{} min rest.", minutes),
+                    Lang::Ru => format!("~{} мин ост.", minutes),
+                    Lang::Ja => format!("残り約{}分", minutes),
+                    Lang::En => format!("~{}m left", minutes),
+                }
+            }
         }
-    } else {
-        match l {
-            Lang::Tr => format!("~{} dk kaldı", minutes),
-            Lang::De => format!("noch ~{} Min.", minutes),
-            Lang::Es => format!("~{} min rest.", minutes),
-            Lang::Ru => format!("~{} мин ост.", minutes),
-            Lang::Ja => format!("残り約{}分", minutes),
-            Lang::En => format!("~{}m left", minutes),
+        BatteryEta::Estimated(minutes) => {
+            if minutes >= 60 {
+                let hrs = (minutes + 30) / 60;
+                match l {
+                    Lang::Tr => format!("~{} sa (tahmini)", hrs),
+                    Lang::De => format!("~{} Std. (gesch.)", hrs),
+                    Lang::Es => format!("~{} h (est.)", hrs),
+                    Lang::Ru => format!("~{} ч (прим.)", hrs),
+                    Lang::Ja => format!("約{}時間(推定)", hrs),
+                    Lang::En => format!("~{}h (est.)", hrs),
+                }
+            } else {
+                match l {
+                    Lang::Tr => format!("~{} dk (tahmini)", minutes),
+                    Lang::De => format!("~{} Min. (gesch.)", minutes),
+                    Lang::Es => format!("~{} min (est.)", minutes),
+                    Lang::Ru => format!("~{} мин (прим.)", minutes),
+                    Lang::Ja => format!("約{}分(推定)", minutes),
+                    Lang::En => format!("~{}m (est.)", minutes),
+                }
+            }
         }
     }
 }
 
-pub fn format_eta(minutes: u32) -> String {
-    format_eta_for(lang(), minutes)
+pub fn format_eta(eta: BatteryEta) -> String {
+    format_eta_for(lang(), eta)
 }
 
 pub fn format_duration_short_for(l: Lang, minutes: u32) -> String {
@@ -766,12 +792,38 @@ mod tests {
 
     #[test]
     fn formats_eta_in_hours_and_minutes() {
-        assert_eq!(format_eta_for(Lang::En, 45), "~45m left");
-        assert_eq!(format_eta_for(Lang::En, 720), "~12h left");
-        assert_eq!(format_eta_for(Lang::Tr, 45), "~45 dk kaldı");
-        assert_eq!(format_eta_for(Lang::Tr, 720), "~12 sa kaldı");
-        assert_eq!(format_eta_for(Lang::De, 180), "noch ~3 Std.");
-        assert_eq!(format_eta_for(Lang::Ja, 90), "残り約2時間");
+        assert_eq!(
+            format_eta_for(Lang::En, BatteryEta::Measured(45)),
+            "~45m left"
+        );
+        assert_eq!(
+            format_eta_for(Lang::En, BatteryEta::Measured(720)),
+            "~12h left"
+        );
+        assert_eq!(
+            format_eta_for(Lang::Tr, BatteryEta::Measured(45)),
+            "~45 dk kaldı"
+        );
+        assert_eq!(
+            format_eta_for(Lang::Tr, BatteryEta::Measured(720)),
+            "~12 sa kaldı"
+        );
+        assert_eq!(
+            format_eta_for(Lang::De, BatteryEta::Measured(180)),
+            "noch ~3 Std."
+        );
+        assert_eq!(
+            format_eta_for(Lang::Ja, BatteryEta::Measured(90)),
+            "残り約2時間"
+        );
+        assert_eq!(
+            format_eta_for(Lang::Tr, BatteryEta::Estimated(2592)),
+            "~43 sa (tahmini)"
+        );
+        assert_eq!(
+            format_eta_for(Lang::En, BatteryEta::Estimated(2592)),
+            "~43h (est.)"
+        );
     }
 
     #[test]

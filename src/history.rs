@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::model::{ChargeStatus, DeviceKind};
+use crate::model::{BatteryEta, ChargeStatus, DeviceKind};
 
 const MAX_SAMPLES: usize = 24;
 const MAX_SPARKLINE_POINTS: usize = 12;
@@ -239,7 +239,7 @@ impl BatteryHistory {
         now_unix: u64,
         pct: Option<u8>,
         status: ChargeStatus,
-    ) -> (Option<u32>, Option<u32>, Vec<u8>) {
+    ) -> (Option<BatteryEta>, Option<u32>, Vec<u8>) {
         let entry = self.entries.entry(key.to_string()).or_default();
 
         match status {
@@ -294,12 +294,17 @@ impl BatteryHistory {
                         }
                     }
 
+                    let is_measured = entry.drain_pct_per_hour.is_some();
                     let effective_rate = entry
                         .drain_pct_per_hour
                         .unwrap_or_else(|| Self::baseline_drain_rate(kind, name));
                     let eta = if p > 0 && effective_rate > 0.0 {
                         let mins = ((p as f64 / effective_rate as f64) * 60.0).round() as u32;
-                        (5..=30_000).contains(&mins).then_some(mins)
+                        (5..=30_000).contains(&mins).then_some(if is_measured {
+                            BatteryEta::Measured(mins)
+                        } else {
+                            BatteryEta::Estimated(mins)
+                        })
                     } else {
                         None
                     };
@@ -421,7 +426,7 @@ mod tests {
         );
         assert_eq!(since1, Some(60));
         // 96% / 2.3425%/hr * 60 = ~2459 mins
-        assert_eq!(eta1, Some(2459));
+        assert_eq!(eta1, Some(BatteryEta::Measured(2459)));
         assert_eq!(spark, vec![100, 96]);
     }
 
@@ -461,7 +466,7 @@ mod tests {
             Some(54),
             ChargeStatus::Discharging,
         );
-        assert_eq!(mouse_eta, Some(2592));
+        assert_eq!(mouse_eta, Some(BatteryEta::Estimated(2592)));
 
         let (headset_eta, _, _) = hist.record_and_compute(
             "Headset:arctis nova 7 gen 2",
@@ -471,6 +476,6 @@ mod tests {
             Some(37),
             ChargeStatus::Discharging,
         );
-        assert_eq!(headset_eta, Some(1110));
+        assert_eq!(headset_eta, Some(BatteryEta::Estimated(1110)));
     }
 }

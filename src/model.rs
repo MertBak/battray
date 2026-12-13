@@ -37,6 +37,14 @@ pub enum ChargeStatus {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatteryEta {
+    /// Calibrated from observed live discharge rate (EMA)
+    Measured(u32),
+    /// Initial baseline estimate before first live discharge measurement
+    Estimated(u32),
+}
+
 #[derive(Debug, Clone)]
 pub struct DeviceBattery {
     /// Stable unique identifier (used for pinning, low-battery notifications, multi-icon IDs)
@@ -49,8 +57,8 @@ pub struct DeviceBattery {
     pub status: ChargeStatus,
     /// Optional ContainerId GUID string for cross-provider deduplication (e.g., DualSense HID + BT)
     pub container_id: Option<String>,
-    /// Estimated remaining battery time in minutes while discharging (None when unknown/charging)
-    pub eta_minutes: Option<u32>,
+    /// Estimated remaining battery time while discharging (None when unknown/charging)
+    pub eta_minutes: Option<BatteryEta>,
     /// Minutes elapsed since last unplugged from charging/full (None when unknown)
     pub since_charge_mins: Option<u32>,
     /// Recent battery percentage samples (up to 12) for mini sparkline visualization

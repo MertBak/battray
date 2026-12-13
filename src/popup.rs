@@ -30,7 +30,7 @@ use crate::i18n::{
     LangPref, device_kind_label, format_duration_short, format_eta, format_percent, tr,
 };
 use crate::icon::{battery_bar_rgb, kind_accent_rgb};
-use crate::model::{ChargeStatus, DeviceBattery, DeviceKind};
+use crate::model::{BatteryEta, ChargeStatus, DeviceBattery, DeviceKind};
 use crate::tray::{
     CMD_CHECK_UPDATES, CMD_DEV_DOWN_BASE, CMD_DEV_RENAME_BASE, CMD_DEV_UP_BASE, CMD_INTERVAL_30,
     CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN,
@@ -1165,10 +1165,13 @@ unsafe fn paint_devices_view(
                         theme.text_secondary
                     }
                     ChargeStatus::Discharging => {
-                        if let Some(mins) = dev.eta_minutes {
+                        if let Some(eta) = dev.eta_minutes {
                             sub.push_str(" · ");
-                            sub.push_str(&format_eta(mins));
-                            theme.eta_fg
+                            sub.push_str(&format_eta(eta));
+                            match eta {
+                                BatteryEta::Measured(_) => theme.eta_fg,
+                                BatteryEta::Estimated(_) => theme.text_secondary,
+                            }
                         } else {
                             sub.push_str(" · ");
                             sub.push_str(s_tr.eta_measuring);
