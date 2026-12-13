@@ -23,7 +23,7 @@
 
 Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-| Metric | BatTray v1.7.1 (Release) |
+| Metric | BatTray v1.8.0 (Release) |
 | :--- | :--- |
 | **Executable Size** | **~593 KB** (single standalone `.exe` with embedded multi-res icon) |
 | **Private RAM** | **~1.8 – 2.2 MB** (~7 GDI / ~8 USER handles) |
@@ -39,7 +39,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 - **Redesigned Windows 11 Fluent Flyout, In-App Settings (`⚙`), Charging & Discharge ETA**: Press **`Ctrl + Alt + B`** (or left-click the widget) to view **discharge ETA** (`~12h left` / `~43h (est.)`), **charging ETA** (`~25m to 100%`), **Since Last Charge**, **drain rate** (`~1.3%/h`), **mini sparklines**, per-device alert threshold pills (`10/15/20/30%`), and quick card actions (`↑` `↓` `✎`).
 - **One-Click SHA-256 Self-Updater & One-Click Report Device**: Built on Windows' native `winhttp.dll` + pure-Rust SHA-256 verification (zero extra crates) — click the update button to download, verify `SHA256SUMS.txt`, atomically swap `battray.exe`, and relaunch automatically. Click **Report Device** in Settings to copy a privacy-safe HID dump and open a pre-filled GitHub issue.
 - **OBS / Stream Deck / Rainmeter JSON Export & Hybrid Polling**: Run `battray.exe --probe --json` or enable live `%APPDATA%\BatTray\status.json` export in Settings for overlays and automation. Defaults to a battery-friendly **180-second** interval paired with instant PnP/wake refreshes.
-- **Per-Device Alerts, Sound, Game Quiet Mode & 7 Languages**: Customize thresholds per device, toggle **Low-Battery Sound**, **Full-Charge (100%) alerts**, **Quiet Mode in Fullscreen Games**, switch language live (**Auto / English / Türkçe / Deutsch / Español / Русский / 日本語**), or toggle **Start with Windows**.
+- **Per-Device Alerts, Themes, Sound & 7 Languages**: Customize thresholds per device, switch flyout theme (**Auto / Dark / Light / OLED**), toggle **Low-Battery Sound**, **Full-Charge (100%) alerts**, **Quiet Mode in Fullscreen Games**, switch language live (**Auto / English / Türkçe / Deutsch / Español / Русский / 日本語**), or toggle **Start with Windows**.
 - **Lightweight Update Notifications**: Built on Windows' native `winhttp.dll` (zero extra crates) — silently checks GitHub Releases at most once every 24 hours on startup (or on demand via **Check for Updates**) and lets you open new releases in one click.
 
 ---

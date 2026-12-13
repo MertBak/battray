@@ -181,6 +181,11 @@ pub struct Strings {
     pub hotkey_label: &'static str,
     pub export_json_label: &'static str,
     pub life_suffix: &'static str,
+    pub theme_label: &'static str,
+    pub theme_auto: &'static str,
+    pub theme_dark: &'static str,
+    pub theme_light: &'static str,
+    pub theme_oled: &'static str,
 }
 
 const TR: Strings = Strings {
@@ -269,6 +274,11 @@ const TR: Strings = Strings {
     hotkey_label: "Kısayol (Ctrl+Alt+B)",
     export_json_label: "status.json (OBS / Deck)",
     life_suffix: "sa ömür",
+    theme_label: "Tema",
+    theme_auto: "Oto",
+    theme_dark: "Koyu",
+    theme_light: "Açık",
+    theme_oled: "OLED",
 };
 
 const EN: Strings = Strings {
@@ -357,6 +367,11 @@ const EN: Strings = Strings {
     hotkey_label: "Hotkey (Ctrl+Alt+B)",
     export_json_label: "Export status.json (OBS)",
     life_suffix: "h life",
+    theme_label: "Theme",
+    theme_auto: "Auto",
+    theme_dark: "Dark",
+    theme_light: "Light",
+    theme_oled: "OLED",
 };
 
 const DE: Strings = Strings {
@@ -445,6 +460,11 @@ const DE: Strings = Strings {
     hotkey_label: "Hotkey (Strg+Alt+B)",
     export_json_label: "status.json (OBS / Deck)",
     life_suffix: "Std.",
+    theme_label: "Design",
+    theme_auto: "Auto",
+    theme_dark: "Dunkel",
+    theme_light: "Hell",
+    theme_oled: "OLED",
 };
 
 const ES: Strings = Strings {
@@ -533,6 +553,11 @@ const ES: Strings = Strings {
     hotkey_label: "Atajo (Ctrl+Alt+B)",
     export_json_label: "Exportar status.json",
     life_suffix: "h vida",
+    theme_label: "Tema",
+    theme_auto: "Auto",
+    theme_dark: "Oscuro",
+    theme_light: "Claro",
+    theme_oled: "OLED",
 };
 
 const RU: Strings = Strings {
@@ -621,6 +646,11 @@ const RU: Strings = Strings {
     hotkey_label: "Хоткей (Ctrl+Alt+B)",
     export_json_label: "Экспорт status.json",
     life_suffix: "ч",
+    theme_label: "Тема",
+    theme_auto: "Авто",
+    theme_dark: "Тёмн.",
+    theme_light: "Светл.",
+    theme_oled: "OLED",
 };
 
 const JA: Strings = Strings {
@@ -709,6 +739,11 @@ const JA: Strings = Strings {
     hotkey_label: "ショートカット (Ctrl+Alt+B)",
     export_json_label: "status.json 出力 (OBS)",
     life_suffix: "時間",
+    theme_label: "テーマ",
+    theme_auto: "自動",
+    theme_dark: "ダーク",
+    theme_light: "ライト",
+    theme_oled: "OLED",
 };
 
 pub fn tr() -> &'static Strings {

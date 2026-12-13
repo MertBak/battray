@@ -60,6 +60,37 @@ impl TaskbarStyle {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemePref {
+    Auto,
+    Dark,
+    Light,
+    Oled,
+}
+
+impl ThemePref {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThemePref::Auto => "auto",
+            ThemePref::Dark => "dark",
+            ThemePref::Light => "light",
+            ThemePref::Oled => "oled",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("dark") {
+            ThemePref::Dark
+        } else if s.eq_ignore_ascii_case("light") {
+            ThemePref::Light
+        } else if s.eq_ignore_ascii_case("oled") {
+            ThemePref::Oled
+        } else {
+            ThemePref::Auto
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub poll_interval_secs: u64,
@@ -67,6 +98,7 @@ pub struct AppConfig {
     pub compact_bar: bool,
     pub taskbar_style: TaskbarStyle,
     pub monochrome_bar: bool,
+    pub theme: ThemePref,
     pub taskbar_position: TaskbarPosition,
     pub taskbar_monitor: u8,
     pub multi_icon_mode: bool,
@@ -96,6 +128,7 @@ impl Default for AppConfig {
             compact_bar: false,
             taskbar_style: TaskbarStyle::Full,
             monochrome_bar: false,
+            theme: ThemePref::Auto,
             taskbar_position: TaskbarPosition::Right,
             taskbar_monitor: 0,
             multi_icon_mode: false,
@@ -202,6 +235,7 @@ impl AppConfig {
                     saw_taskbar_style = true;
                 }
                 "monochrome_bar" => cfg.monochrome_bar = v == "1" || v.eq_ignore_ascii_case("true"),
+                "theme" => cfg.theme = ThemePref::from_str(v),
                 "taskbar_position" => cfg.taskbar_position = TaskbarPosition::from_str(v),
                 "taskbar_monitor" => {
                     if let Ok(m) = v.parse::<u8>() {
@@ -318,6 +352,7 @@ impl AppConfig {
             "monochrome_bar={}\n",
             if self.monochrome_bar { 1 } else { 0 }
         ));
+        out.push_str(&format!("theme={}\n", self.theme.as_str()));
         out.push_str(&format!(
             "taskbar_position={}\n",
             self.taskbar_position.as_str()
@@ -712,6 +747,7 @@ mod tests {
             compact_bar: true,
             taskbar_style: TaskbarStyle::PercentOnly,
             monochrome_bar: true,
+            theme: ThemePref::Oled,
             low_battery_sound: true,
             global_hotkey_enabled: false,
             export_status_json: true,
@@ -727,6 +763,7 @@ mod tests {
         assert!(parsed.compact_bar);
         assert_eq!(parsed.taskbar_style, TaskbarStyle::PercentOnly);
         assert!(parsed.monochrome_bar);
+        assert_eq!(parsed.theme, ThemePref::Oled);
         assert!(parsed.low_battery_sound);
         assert!(!parsed.global_hotkey_enabled);
         assert!(parsed.export_status_json);

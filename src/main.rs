@@ -49,8 +49,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use config::{
-    AppConfig, TaskbarPosition, TaskbarStyle, apply_user_device_prefs, ensure_default_autostart,
-    is_autostart_enabled, reset_config_file, set_autostart_enabled,
+    AppConfig, TaskbarPosition, TaskbarStyle, ThemePref, apply_user_device_prefs,
+    ensure_default_autostart, is_autostart_enabled, reset_config_file, set_autostart_enabled,
 };
 use hid_util::enumerate_hid_devices;
 use i18n::{LangPref, set_lang_pref, tr};
@@ -71,11 +71,11 @@ use tray::{
     CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
     CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OPEN_SETTINGS,
     CMD_OPEN_UPDATE, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE,
-    CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
-    CMD_TOGGLE_COMPACT, CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON,
-    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI,
-    CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_SOUND, CMD_UNPIN, TrayManager,
-    WM_APP_TRAY_CALLBACK,
+    CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_THEME_AUTO, CMD_THEME_DARK,
+    CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_COMPACT,
+    CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY,
+    CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY,
+    CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_SOUND, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
     SelfUpdateResult, UpdateCheckResult, UpdateInfo, check_for_update, cleanup_old_binary,
@@ -392,6 +392,26 @@ impl AppState {
             }
             CMD_TOGGLE_EXPORT_JSON => {
                 self.config.export_status_json = !self.config.export_status_json;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_THEME_AUTO => {
+                self.config.theme = ThemePref::Auto;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_THEME_DARK => {
+                self.config.theme = ThemePref::Dark;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_THEME_LIGHT => {
+                self.config.theme = ThemePref::Light;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_THEME_OLED => {
+                self.config.theme = ThemePref::Oled;
                 self.config.save();
                 self.apply_latest_to_ui();
             }

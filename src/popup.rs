@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_PAINT, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::config::{AppConfig, TaskbarPosition, TaskbarStyle, is_apps_light_theme};
+use crate::config::{AppConfig, TaskbarPosition, TaskbarStyle, ThemePref, is_apps_light_theme};
 use crate::i18n::{
     LangPref, device_kind_label, format_charge_eta, format_duration_short, format_eta,
     format_percent, tr,
@@ -38,9 +38,10 @@ use crate::tray::{
     CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR,
     CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE,
     CMD_OPEN_UPDATE, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_STYLE_COMPACT,
-    CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
-    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
-    CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_SOUND,
+    CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT,
+    CMD_THEME_OLED, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_EXPORT_JSON,
+    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY,
+    CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_SOUND,
 };
 use crate::updater::UpdateInfo;
 
@@ -82,8 +83,13 @@ struct ThemeColors {
 }
 
 impl ThemeColors {
-    fn current() -> Self {
-        if is_apps_light_theme() {
+    fn for_pref(pref: ThemePref) -> Self {
+        let is_light = match pref {
+            ThemePref::Auto => is_apps_light_theme(),
+            ThemePref::Light => true,
+            ThemePref::Dark | ThemePref::Oled => false,
+        };
+        if is_light {
             Self {
                 light: true,
                 bg: rgb(246, 247, 250),
@@ -102,6 +108,26 @@ impl ThemeColors {
                 pill_active_fg: rgb(255, 255, 255),
                 accent: rgb(37, 99, 235),
                 eta_fg: rgb(22, 163, 74),
+            }
+        } else if pref == ThemePref::Oled {
+            Self {
+                light: false,
+                bg: rgb(9, 10, 14),
+                card_bg: rgb(20, 22, 29),
+                card_hover: rgb(29, 32, 42),
+                card_pinned_border: rgb(56, 189, 248),
+                card_border: rgb(42, 46, 58),
+                text_primary: rgb(244, 244, 247),
+                text_secondary: rgb(166, 168, 182),
+                text_muted: rgb(124, 126, 140),
+                track_bg: rgb(38, 42, 54),
+                divider: rgb(32, 35, 46),
+                btn_hover: rgb(44, 48, 62),
+                pill_bg: rgb(30, 33, 44),
+                pill_active_bg: rgb(56, 189, 248),
+                pill_active_fg: rgb(15, 23, 42),
+                accent: rgb(56, 189, 248),
+                eta_fg: rgb(74, 222, 128),
             }
         } else {
             Self {
@@ -280,6 +306,10 @@ impl PopupWindow {
         self.state.monitor_count = monitor_count.max(1);
 
         if self.state.visible {
+            apply_dwm_style(
+                self.hwnd,
+                !ThemeColors::for_pref(self.state.config.theme).light,
+            );
             self.reposition_near_tray(false);
             unsafe {
                 InvalidateRect(self.hwnd, null(), 0);
@@ -311,7 +341,10 @@ impl PopupWindow {
 
     pub fn show(&mut self) {
         self.state.hover = HoverTarget::None;
-        apply_dwm_style(self.hwnd, !is_apps_light_theme());
+        apply_dwm_style(
+            self.hwnd,
+            !ThemeColors::for_pref(self.state.config.theme).light,
+        );
         self.reposition_near_tray(true);
         self.state.visible = true;
         unsafe {
@@ -355,7 +388,7 @@ fn compute_popup_size(state: &PopupState, dpi: u32) -> (i32, i32) {
         }
         PopupView::Settings => {
             let extra_mon = if state.monitor_count > 1 { s(34) } else { 0 };
-            let total_h = s(628) + extra_mon;
+            let total_h = s(662) + extra_mon;
             (width, total_h)
         }
     }
@@ -937,7 +970,7 @@ unsafe fn paint_popup(hwnd: HWND, state: &mut PopupState) {
 
         let dpi = GetDpiForWindow(hwnd).max(96);
         let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
-        let theme = ThemeColors::current();
+        let theme = ThemeColors::for_pref(state.config.theme);
 
         let bg_brush = CreateSolidBrush(theme.bg);
         FillRect(mem_dc, &rc, bg_brush);
@@ -1741,6 +1774,64 @@ unsafe fn paint_settings_view(
             }
             y += s(34);
         }
+        // Theme row (Auto / Dark / Light / OLED)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(100),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.theme_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let pw = s(50);
+            let mut rx = row_rc.right - s(8);
+            for (cmd, pref, lbl) in [
+                (CMD_THEME_OLED, ThemePref::Oled, s_tr.theme_oled),
+                (CMD_THEME_LIGHT, ThemePref::Light, s_tr.theme_light),
+                (CMD_THEME_DARK, ThemePref::Dark, s_tr.theme_dark),
+                (CMD_THEME_AUTO, ThemePref::Auto, s_tr.theme_auto),
+            ] {
+                let pr = RECT {
+                    left: rx - pw,
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    lbl,
+                    state.config.theme == pref,
+                    state.hover == HoverTarget::SettingItem(idx),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(4);
+            }
+            y += s(34);
+        }
         draw_toggle_row(
             mem_dc,
             y,
@@ -1874,6 +1965,64 @@ unsafe fn paint_settings_view(
                     &pr,
                     &lbl,
                     state.config.taskbar_monitor as usize == m,
+                    state.hover == HoverTarget::SettingItem(idx),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(4);
+            }
+            y += s(34);
+        }
+        // Theme row (Auto / Dark / Light / OLED)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(100),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.theme_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let pw = s(50);
+            let mut rx = row_rc.right - s(8);
+            for (cmd, pref, lbl) in [
+                (CMD_THEME_OLED, ThemePref::Oled, s_tr.theme_oled),
+                (CMD_THEME_LIGHT, ThemePref::Light, s_tr.theme_light),
+                (CMD_THEME_DARK, ThemePref::Dark, s_tr.theme_dark),
+                (CMD_THEME_AUTO, ThemePref::Auto, s_tr.theme_auto),
+            ] {
+                let pr = RECT {
+                    left: rx - pw,
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    lbl,
+                    state.config.theme == pref,
                     state.hover == HoverTarget::SettingItem(idx),
                     theme,
                     s,
@@ -2047,6 +2196,64 @@ unsafe fn paint_settings_view(
                     &pr,
                     lbl,
                     state.config.poll_interval_secs == secs,
+                    state.hover == HoverTarget::SettingItem(idx),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(4);
+            }
+            y += s(34);
+        }
+        // Theme row (Auto / Dark / Light / OLED)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(100),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.theme_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let pw = s(50);
+            let mut rx = row_rc.right - s(8);
+            for (cmd, pref, lbl) in [
+                (CMD_THEME_OLED, ThemePref::Oled, s_tr.theme_oled),
+                (CMD_THEME_LIGHT, ThemePref::Light, s_tr.theme_light),
+                (CMD_THEME_DARK, ThemePref::Dark, s_tr.theme_dark),
+                (CMD_THEME_AUTO, ThemePref::Auto, s_tr.theme_auto),
+            ] {
+                let pr = RECT {
+                    left: rx - pw,
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    lbl,
+                    state.config.theme == pref,
                     state.hover == HoverTarget::SettingItem(idx),
                     theme,
                     s,
