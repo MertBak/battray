@@ -1125,7 +1125,13 @@ fn main() {
                     if now >= deadline {
                         break;
                     }
-                    let (next, res) = cv.wait_timeout(ctrl, deadline - now).unwrap();
+                    let (next, res) = match cv.wait_timeout(ctrl, deadline - now) {
+                        Ok(pair) => pair,
+                        Err(poisoned) => {
+                            ctrl = poisoned.into_inner().0;
+                            break;
+                        }
+                    };
                     ctrl = next;
                     if res.timed_out() {
                         break;
