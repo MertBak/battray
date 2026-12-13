@@ -29,25 +29,30 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, FindWindowW, GW_CHILD,
     GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetClassNameW, GetForegroundWindow,
     GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-    HWND_TOP, HWND_TOPMOST, IDC_HAND, IsWindow, IsWindowVisible, LoadCursorW, PostMessageW,
-    RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetCursor, SetParent, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, ULW_ALPHA,
-    UpdateLayeredWindow, WINDOWPOS, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP,
-    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    HWND_TOP, HWND_TOPMOST, IDC_HAND, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
+    PostMessageW, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowLongW,
+    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINDOWPOS, WM_LBUTTONUP,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::config::{TaskbarPosition, TaskbarScale, TaskbarStyle, is_system_light_theme};
+use crate::i18n::{format_charge_eta, format_eta, format_percent, tr};
 use crate::icon::battery_bar_rgb;
-use crate::model::{DeviceBattery, DeviceKind};
+use crate::model::{ChargeStatus, DeviceBattery, DeviceKind};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const TIMER_HOVER_TIP: usize = 101;
+const SW_SHOWNOACTIVATE: i32 = 4;
 
 pub const WM_APP_BAR_LEFT_CLICK: u32 = 0x8000 + 30;
 pub const WM_APP_BAR_RIGHT_CLICK: u32 = 0x8000 + 31;
 pub const WM_APP_BAR_MIDDLE_CLICK: u32 = 0x8000 + 32;
 
 const BAR_CLASS_NAME: &str = "BatTrayTaskbarWidgetClass";
+const TIP_CLASS_NAME: &str = "BatTrayHoverTipClass";
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -521,6 +526,8 @@ struct BarState {
     last_monitor: u8,
     last_scale: TaskbarScale,
     last_pill_bg: bool,
+    tip_hwnd: HWND,
+    tip_visible: bool,
 }
 
 pub struct TaskbarWidget {
@@ -567,6 +574,39 @@ impl TaskbarWidget {
 
             let docked_parent = try_dock_into_taskbar(hwnd, null_mut());
 
+            let tip_class_w = to_wide(TIP_CLASS_NAME);
+            let tip_wc = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(DefWindowProcW),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinst,
+                hIcon: null_mut(),
+                hCursor: null_mut(),
+                hbrBackground: null_mut(),
+                lpszMenuName: null(),
+                lpszClassName: tip_class_w.as_ptr(),
+            };
+            RegisterClassW(&tip_wc);
+            let tip_hwnd = CreateWindowExW(
+                WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_LAYERED,
+                tip_class_w.as_ptr(),
+                to_wide("BatTrayTip").as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+
             let mut state = Box::new(BarState {
                 owner_hwnd,
                 docked_parent,
@@ -598,6 +638,8 @@ impl TaskbarWidget {
                 last_monitor: 0,
                 last_scale: TaskbarScale::Normal,
                 last_pill_bg: true,
+                tip_hwnd,
+                tip_visible: false,
             });
 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut BarState) as isize);
@@ -646,6 +688,15 @@ impl TaskbarWidget {
     pub fn update_devices(&mut self, devices: &[DeviceBattery]) {
         self.state.devices = devices.to_vec();
         self.redraw_and_anchor(true);
+        if self.state.tip_visible {
+            if let Some(idx) = self.state.hovered_chip
+                && idx < self.state.devices.len()
+            {
+                show_hover_tooltip(self.hwnd, &mut self.state, idx);
+            } else {
+                hide_hover_tooltip(self.hwnd, &mut self.state);
+            }
+        }
     }
 
     pub fn tick_anchor(&mut self) {
@@ -716,6 +767,7 @@ impl TaskbarWidget {
     }
 
     pub fn hide(&mut self) {
+        hide_hover_tooltip(self.hwnd, &mut self.state);
         if self.state.visible && self.is_alive() {
             self.state.intentionally_hiding = true;
             self.state.visible = false;
@@ -865,6 +917,11 @@ impl TaskbarWidget {
 
 impl Drop for TaskbarWidget {
     fn drop(&mut self) {
+        if !self.state.tip_hwnd.is_null() && unsafe { IsWindow(self.state.tip_hwnd) != 0 } {
+            unsafe {
+                DestroyWindow(self.state.tip_hwnd);
+            }
+        }
         if self.is_alive() {
             unsafe {
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
@@ -1502,6 +1559,196 @@ fn draw_chip_bg(
     );
 }
 
+pub(crate) fn format_tooltip_lines(dev: &DeviceBattery) -> (String, String) {
+    let s = tr();
+    let pct_str = match dev.percent {
+        Some(p) => format_percent(p),
+        None => "—".to_string(),
+    };
+    let sub = match dev.status {
+        ChargeStatus::Charging => {
+            if let Some(eta) = dev.eta_minutes {
+                format!("⚡ {} · {}", pct_str, format_charge_eta(eta))
+            } else {
+                format!("⚡ {} · {}", pct_str, s.charging)
+            }
+        }
+        ChargeStatus::Full => format!("✓ {} · {}", pct_str, s.full),
+        ChargeStatus::Sleeping => format!("{} · {}", pct_str, s.sleeping),
+        ChargeStatus::Discharging => {
+            if let Some(eta) = dev.eta_minutes {
+                format!("{} · {}", pct_str, format_eta(eta))
+            } else {
+                pct_str
+            }
+        }
+        ChargeStatus::Unknown => pct_str,
+    };
+    (dev.name.clone(), sub)
+}
+
+fn hide_hover_tooltip(bar_hwnd: HWND, state: &mut BarState) {
+    unsafe {
+        KillTimer(bar_hwnd, TIMER_HOVER_TIP);
+    }
+    if state.tip_visible && !state.tip_hwnd.is_null() {
+        state.tip_visible = false;
+        unsafe {
+            ShowWindow(state.tip_hwnd, SW_HIDE);
+        }
+    }
+}
+
+fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
+    if state.tip_hwnd.is_null() {
+        return;
+    }
+    let Some(dev) = state.devices.get(chip_idx) else {
+        hide_hover_tooltip(bar_hwnd, state);
+        return;
+    };
+    let Some(chip_rc) = state.chip_rects.get(chip_idx).copied() else {
+        hide_hover_tooltip(bar_hwnd, state);
+        return;
+    };
+    let dpi = unsafe { GetDpiForWindow(bar_hwnd).max(96) };
+    let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
+    let (line1, line2) = format_tooltip_lines(dev);
+    let max_chars = line1.chars().count().max(line2.chars().count()) as i32;
+    let w = (max_chars * s(7) + s(30)).clamp(s(148), s(296));
+    let h = s(46);
+
+    let light = state.last_light;
+    let mut canvas = Canvas::new(w, h);
+    let (bg_r, bg_g, bg_b, bg_a) = if light {
+        (248, 249, 252, 246)
+    } else {
+        (26, 28, 35, 246)
+    };
+    let (bd_r, bd_g, bd_b, bd_a) = if light {
+        (190, 195, 208, 220)
+    } else {
+        (72, 76, 92, 220)
+    };
+    canvas.fill_rounded_rect(
+        0.0,
+        0.0,
+        w as f32,
+        h as f32,
+        s(8) as f32,
+        bg_r,
+        bg_g,
+        bg_b,
+        bg_a,
+    );
+    canvas.stroke_rounded_rect(
+        0.0,
+        0.0,
+        w as f32,
+        h as f32,
+        s(8) as f32,
+        bd_r,
+        bd_g,
+        bd_b,
+        bd_a,
+    );
+
+    let (ar, ag, ab) = battery_bar_rgb(dev.percent, dev.status);
+    canvas.fill_rounded_rect(
+        s(6) as f32,
+        s(8) as f32,
+        s(9) as f32,
+        (h - s(8)) as f32,
+        1.5,
+        ar,
+        ag,
+        ab,
+        245,
+    );
+
+    let txt_x = s(15);
+    let txt_w = (w - txt_x - s(10)).max(s(60));
+    let m1 = render_text_mask(txt_w, s(18), s(12), &line1, false);
+    let m2 = render_text_mask(txt_w, s(16), s(11), &line2, false);
+    let (t1r, t1g, t1b) = if light { (24, 24, 28) } else { (244, 245, 248) };
+    let (t2r, t2g, t2b) = if light { (82, 86, 96) } else { (172, 176, 190) };
+    canvas.blit_mask_rect(&m1, txt_w, s(18), txt_x, s(6), t1r, t1g, t1b, 255);
+    canvas.blit_mask_rect(&m2, txt_w, s(16), txt_x, s(24), t2r, t2g, t2b, 255);
+
+    unsafe {
+        let mut bar_rc: RECT = zeroed();
+        if GetWindowRect(bar_hwnd, &mut bar_rc) == 0 {
+            return;
+        }
+        let chip_center_x = bar_rc.left + (chip_rc.left + chip_rc.right) / 2;
+        let hmon = MonitorFromWindow(bar_hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = zeroed();
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(hmon, &mut mi);
+        let mon = mi.rcMonitor;
+        let x = (chip_center_x - w / 2).clamp(mon.left + s(6), mon.right - w - s(6));
+        let above_y = bar_rc.top - h - s(6);
+        let y = if above_y >= mon.top + s(4) {
+            above_y
+        } else {
+            (bar_rc.bottom + s(6)).min(mon.bottom - h - s(6))
+        };
+
+        let screen_dc = GetDC(null_mut());
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let mut bmi: BITMAPINFO = zeroed();
+        bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        let mut bits: *mut core::ffi::c_void = null_mut();
+        let hbm = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if !hbm.is_null() && !bits.is_null() {
+            std::ptr::copy_nonoverlapping(canvas.buf.as_ptr(), bits as *mut u8, canvas.buf.len());
+            let old_bm = SelectObject(mem_dc, hbm);
+            let dst_pt = POINT { x, y };
+            let src_pt = POINT { x: 0, y: 0 };
+            let sz = SIZE { cx: w, cy: h };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            UpdateLayeredWindow(
+                state.tip_hwnd,
+                screen_dc,
+                &dst_pt,
+                &sz,
+                mem_dc,
+                &src_pt,
+                0,
+                &blend,
+                ULW_ALPHA,
+            );
+            SelectObject(mem_dc, old_bm);
+            DeleteObject(hbm);
+        }
+        DeleteDC(mem_dc);
+        ReleaseDC(null_mut(), screen_dc);
+
+        ShowWindow(state.tip_hwnd, SW_SHOWNOACTIVATE);
+        SetWindowPos(
+            state.tip_hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        );
+        state.tip_visible = true;
+    }
+}
+
 unsafe extern "system" fn bar_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1554,6 +1801,17 @@ unsafe extern "system" fn bar_wnd_proc(
             }
             if hit != state.hovered_chip {
                 state.hovered_chip = hit;
+                if let Some(idx) = hit {
+                    if state.tip_visible {
+                        show_hover_tooltip(hwnd, state, idx);
+                    } else {
+                        unsafe {
+                            SetTimer(hwnd, TIMER_HOVER_TIP, 220, None);
+                        }
+                    }
+                } else {
+                    hide_hover_tooltip(hwnd, state);
+                }
                 let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
                 let x0 = state.last_x;
                 let y0 = state.last_y;
@@ -1567,8 +1825,20 @@ unsafe extern "system" fn bar_wnd_proc(
             }
             0
         }
+        WM_TIMER => {
+            if wparam == TIMER_HOVER_TIP {
+                unsafe {
+                    KillTimer(hwnd, TIMER_HOVER_TIP);
+                }
+                if let Some(idx) = state.hovered_chip {
+                    show_hover_tooltip(hwnd, state, idx);
+                }
+            }
+            0
+        }
         WM_MOUSELEAVE => {
             state.tracking_mouse = false;
+            hide_hover_tooltip(hwnd, state);
             if state.hovered_chip.is_some() {
                 state.hovered_chip = None;
                 let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
@@ -1585,23 +1855,61 @@ unsafe extern "system" fn bar_wnd_proc(
             0
         }
         WM_LBUTTONUP => {
+            hide_hover_tooltip(hwnd, state);
             unsafe {
                 PostMessageW(state.owner_hwnd, WM_APP_BAR_LEFT_CLICK, 0, 0);
             }
             0
         }
         WM_RBUTTONUP => {
+            hide_hover_tooltip(hwnd, state);
             unsafe {
                 PostMessageW(state.owner_hwnd, WM_APP_BAR_RIGHT_CLICK, 0, 0);
             }
             0
         }
         WM_MBUTTONUP => {
+            hide_hover_tooltip(hwnd, state);
             unsafe {
                 PostMessageW(state.owner_hwnd, WM_APP_BAR_MIDDLE_CLICK, 0, 0);
             }
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{BatteryEta, ConnectionType};
+    use std::time::Instant;
+
+    #[test]
+    fn formats_hover_tooltip_lines() {
+        let disch = DeviceBattery {
+            id: "razer:00c1".into(),
+            name: "Razer Viper V3 Pro".into(),
+            kind: DeviceKind::Mouse,
+            connection: ConnectionType::Wireless24G,
+            percent: Some(54),
+            status: ChargeStatus::Discharging,
+            container_id: None,
+            eta_minutes: Some(BatteryEta::Measured(120)),
+            since_charge_mins: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
+        };
+        let (l1, l2) = format_tooltip_lines(&disch);
+        assert_eq!(l1, "Razer Viper V3 Pro");
+        assert!(l2.contains("54"));
+
+        let chg = DeviceBattery {
+            status: ChargeStatus::Charging,
+            eta_minutes: Some(BatteryEta::Estimated(20)),
+            ..disch
+        };
+        let (_, c2) = format_tooltip_lines(&chg);
+        assert!(c2.starts_with('⚡'));
     }
 }
