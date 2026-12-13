@@ -23,7 +23,7 @@
 
 Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-| Metric | BatTray v1.5.0 (Release) |
+| Metric | BatTray v1.5.1 (Release) |
 | :--- | :--- |
 | **Executable Size** | **~496 KB** (single standalone `.exe` with embedded multi-res icon) |
 | **Private RAM** | **~1.8 – 2.2 MB** (~7 GDI / ~8 USER handles) |

@@ -171,9 +171,14 @@ impl DevicePoller {
             }
 
             let history_key = format!("{:?}:{}", key.0, key.1);
-            let (eta, since_charge, sparkline) =
-                self.history
-                    .record_and_compute(&history_key, now_unix, dev.percent, dev.status);
+            let (eta, since_charge, sparkline) = self.history.record_and_compute(
+                &history_key,
+                dev.kind,
+                &dev.name,
+                now_unix,
+                dev.percent,
+                dev.status,
+            );
             dev.eta_minutes = eta;
             dev.since_charge_mins = since_charge;
             dev.history_points = sparkline;

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-use crate::model::ChargeStatus;
+use crate::model::{ChargeStatus, DeviceKind};
 
 const MAX_SAMPLES: usize = 24;
 const MAX_SPARKLINE_POINTS: usize = 12;
@@ -21,6 +21,7 @@ pub struct BatteryHistory {
     entries: HashMap<String, DeviceHistoryEntry>,
     last_saved_unix: u64,
     dirty: bool,
+    force_save: bool,
     ephemeral: bool,
 }
 
@@ -48,6 +49,7 @@ impl BatteryHistory {
                 entries: HashMap::new(),
                 last_saved_unix: 0,
                 dirty: false,
+                force_save: false,
                 ephemeral: false,
             };
         };
@@ -59,6 +61,7 @@ impl BatteryHistory {
             entries: HashMap::new(),
             last_saved_unix: 0,
             dirty: false,
+            force_save: false,
             ephemeral: true,
         }
     }
@@ -112,6 +115,7 @@ impl BatteryHistory {
             entries,
             last_saved_unix: 0,
             dirty: false,
+            force_save: false,
             ephemeral: false,
         }
     }
@@ -146,7 +150,10 @@ impl BatteryHistory {
         if self.ephemeral || !self.dirty {
             return;
         }
-        if !force_on_change && now_unix.saturating_sub(self.last_saved_unix) < 900 {
+        if !force_on_change
+            && !self.force_save
+            && now_unix.saturating_sub(self.last_saved_unix) < 900
+        {
             return;
         }
         let Some(path) = history_path() else {
@@ -158,6 +165,68 @@ impl BatteryHistory {
         if fs::write(path, self.to_ini()).is_ok() {
             self.last_saved_unix = now_unix;
             self.dirty = false;
+            self.force_save = false;
+        }
+    }
+
+    /// Baseline `% per hour` discharge rate used before enough live discharge drops are observed.
+    pub fn baseline_drain_rate(kind: DeviceKind, name: &str) -> f32 {
+        let l = name.to_ascii_lowercase();
+        match kind {
+            DeviceKind::Mouse => {
+                if l.contains("orochi") || l.contains("g305") {
+                    0.50
+                } else if l.contains("viper v3")
+                    || l.contains("viper v2")
+                    || l.contains("deathadder v3")
+                    || l.contains("superlight")
+                    || l.contains("basilisk v3")
+                    || l.contains("harpe")
+                    || l.contains("keris")
+                    || l.contains("gladius")
+                {
+                    1.25
+                } else {
+                    1.45
+                }
+            }
+            DeviceKind::Headset => {
+                if l.contains("cloud alpha") {
+                    0.35
+                } else if l.contains("nova 7 gen 2") || l.contains("nova 5") {
+                    2.0
+                } else if l.contains("nova 7") || l.contains("arctis") {
+                    2.6
+                } else if l.contains("blackshark")
+                    || l.contains("cloud iii")
+                    || l.contains("g535")
+                    || l.contains("pro x 2")
+                    || l.contains("barracuda")
+                {
+                    1.8
+                } else if l.contains("g733")
+                    || l.contains("void")
+                    || l.contains("hs70")
+                    || l.contains("cloud ii")
+                    || l.contains("cloud flight")
+                {
+                    3.5
+                } else {
+                    2.5
+                }
+            }
+            DeviceKind::Keyboard => 1.5,
+            DeviceKind::Gamepad => {
+                if l.contains("dualsense") || l.contains("dualshock") {
+                    10.0
+                } else if l.contains("switch") || l.contains("xbox") {
+                    3.0
+                } else {
+                    7.0
+                }
+            }
+            DeviceKind::Speaker => 6.5,
+            DeviceKind::Phone | DeviceKind::Bluetooth => 8.0,
         }
     }
 
@@ -165,6 +234,8 @@ impl BatteryHistory {
     pub fn record_and_compute(
         &mut self,
         key: &str,
+        kind: DeviceKind,
+        name: &str,
         now_unix: u64,
         pct: Option<u8>,
         status: ChargeStatus,
@@ -210,22 +281,28 @@ impl BatteryHistory {
                     trim_samples(&mut entry.samples, now_unix);
 
                     if let Some(live_rate) = compute_live_drain_rate(&entry.samples) {
-                        let updated = match entry.drain_pct_per_hour {
-                            Some(prev) => (0.35 * live_rate + 0.65 * prev)
-                                .clamp(MIN_RATE_PCT_PER_HR, MAX_RATE_PCT_PER_HR),
-                            None => live_rate.clamp(MIN_RATE_PCT_PER_HR, MAX_RATE_PCT_PER_HR),
-                        };
+                        let was_none = entry.drain_pct_per_hour.is_none();
+                        let prev = entry
+                            .drain_pct_per_hour
+                            .unwrap_or_else(|| Self::baseline_drain_rate(kind, name));
+                        let updated = (0.35 * live_rate + 0.65 * prev)
+                            .clamp(MIN_RATE_PCT_PER_HR, MAX_RATE_PCT_PER_HR);
                         entry.drain_pct_per_hour = Some(updated);
                         self.dirty = true;
+                        if was_none {
+                            self.force_save = true;
+                        }
                     }
 
-                    let eta = entry.drain_pct_per_hour.and_then(|rate| {
-                        if p == 0 || rate <= 0.0 {
-                            return None;
-                        }
-                        let mins = ((p as f64 / rate as f64) * 60.0).round() as u32;
+                    let effective_rate = entry
+                        .drain_pct_per_hour
+                        .unwrap_or_else(|| Self::baseline_drain_rate(kind, name));
+                    let eta = if p > 0 && effective_rate > 0.0 {
+                        let mins = ((p as f64 / effective_rate as f64) * 60.0).round() as u32;
                         (5..=30_000).contains(&mins).then_some(mins)
-                    });
+                    } else {
+                        None
+                    };
                     let since_charge = if entry.last_charged_unix > 0
                         && now_unix >= entry.last_charged_unix + 60
                     {
@@ -283,7 +360,7 @@ fn compute_live_drain_rate(samples: &[(u64, u8)]) -> Option<f32> {
     let (t_first, p_first) = samples[start_idx];
     let elapsed_secs = t_last.saturating_sub(t_first);
     let drop = p_first.saturating_sub(p_last);
-    if !((elapsed_secs >= 300 && drop >= 2) || (elapsed_secs >= 900 && drop >= 1)) {
+    if !((elapsed_secs >= 300 && drop >= 2) || (elapsed_secs >= 600 && drop >= 1)) {
         return None;
     }
     let rate = (drop as f64) * 3600.0 / (elapsed_secs as f64);
@@ -322,16 +399,29 @@ mod tests {
         let mut hist = BatteryHistory::ephemeral();
         let key = "Mouse:test";
         // Charged at t=1000
-        let (eta0, since0, _) = hist.record_and_compute(key, 1000, Some(100), ChargeStatus::Full);
+        let (eta0, since0, _) = hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Test Mouse",
+            1000,
+            Some(100),
+            ChargeStatus::Full,
+        );
         assert_eq!(eta0, None);
         assert_eq!(since0, None);
 
-        // Discharging 96% at t=4600 (1 hour later -> 4%/hr)
-        let (eta1, since1, spark) =
-            hist.record_and_compute(key, 4600, Some(96), ChargeStatus::Discharging);
+        // Discharging 96% at t=4600 (1 hour later -> 4%/hr live blended with 1.45%/hr baseline = 2.3425%/hr)
+        let (eta1, since1, spark) = hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Test Mouse",
+            4600,
+            Some(96),
+            ChargeStatus::Discharging,
+        );
         assert_eq!(since1, Some(60));
-        // 96% at 4%/hr -> 24h = 1440 mins
-        assert_eq!(eta1, Some(1440));
+        // 96% / 2.3425%/hr * 60 = ~2459 mins
+        assert_eq!(eta1, Some(2459));
         assert_eq!(spark, vec![100, 96]);
     }
 
@@ -339,11 +429,48 @@ mod tests {
     fn resets_since_charge_on_offline_charge_jump() {
         let mut hist = BatteryHistory::ephemeral();
         let key = "Mouse:test";
-        hist.record_and_compute(key, 1000, Some(30), ChargeStatus::Discharging);
+        hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Test Mouse",
+            1000,
+            Some(30),
+            ChargeStatus::Discharging,
+        );
         // Jumped from 30% to 90% while app was closed
-        let (_, since, spark) =
-            hist.record_and_compute(key, 5000, Some(90), ChargeStatus::Discharging);
+        let (_, since, spark) = hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Test Mouse",
+            5000,
+            Some(90),
+            ChargeStatus::Discharging,
+        );
         assert_eq!(since, None);
         assert_eq!(spark, vec![90]);
+    }
+
+    #[test]
+    fn provides_immediate_baseline_eta_before_first_drop() {
+        let mut hist = BatteryHistory::ephemeral();
+        let (mouse_eta, _, _) = hist.record_and_compute(
+            "Mouse:razer viper v3 pro",
+            DeviceKind::Mouse,
+            "Razer Viper V3 Pro",
+            1000,
+            Some(54),
+            ChargeStatus::Discharging,
+        );
+        assert_eq!(mouse_eta, Some(2592));
+
+        let (headset_eta, _, _) = hist.record_and_compute(
+            "Headset:arctis nova 7 gen 2",
+            DeviceKind::Headset,
+            "Arctis Nova 7 Gen 2",
+            1000,
+            Some(37),
+            ChargeStatus::Discharging,
+        );
+        assert_eq!(headset_eta, Some(1110));
     }
 }
