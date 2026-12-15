@@ -9,8 +9,8 @@
   "files": {
     "x64": {
       "url": "https://github.com/MertBak/battray/releases/download/v2.3.0/battray-2.3.0-x64.zip",
-      "sha256": "PENDING_CI_HASH",
-      "size": 0
+      "sha256": "e7c073a82bed6d0b8adc3acb585ae2eb3c8aad102cfadf883c7c0e4b4043c559",
+      "size": 338261
     }
   },
   "icon": "https://raw.githubusercontent.com/MertBak/battray/main/docs/icon.png"
