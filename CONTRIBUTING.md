@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **BatTray**!
 
 ## Architecture Overview
 
-BatTray is intentionally built with **zero runtime dependencies** beyond `windows-sys` to keep memory usage under 2 MB and binary size around ~639 KB.
+BatTray is intentionally built with **zero runtime dependencies** beyond `windows-sys` to keep memory usage under 2 MB and binary size around ~645 KB.
 
 ```
 src/

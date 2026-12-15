@@ -94,7 +94,10 @@ const WM_APP_POLL_DONE: u32 = 0x8000 + 2;
 const WM_APP_BAR_ZORDER: u32 = 0x8000 + 3;
 const WM_APP_UPDATE_RESULT: u32 = 0x8000 + 4;
 const WM_APP_SELF_UPDATE_DONE: u32 = 0x8000 + 5;
+const NIN_SELECT: u32 = 0x0400;
+const NIN_KEYSELECT: u32 = 0x0401;
 const NIN_BALLOONUSERCLICK: u32 = 0x0405;
+const WM_CONTEXTMENU: u32 = 0x007B;
 const UPDATE_CHECK_INTERVAL_SECS: u64 = 86_400;
 const TIMER_DEVCHANGE_DEBOUNCE: usize = 1;
 const TIMER_BAR_ANCHOR: usize = 2;
@@ -1507,7 +1510,7 @@ unsafe extern "system" fn host_wnd_proc(
         WM_APP_TRAY_CALLBACK => {
             let ev = (lparam & 0xFFFF) as u32;
             match ev {
-                WM_LBUTTONUP => {
+                WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT => {
                     if let Some(ref mut popup) = app.popup {
                         popup.toggle();
                     }
@@ -1515,7 +1518,7 @@ unsafe extern "system" fn host_wnd_proc(
                         app.trigger_refresh();
                     }
                 }
-                WM_RBUTTONUP => {
+                WM_RBUTTONUP | WM_CONTEXTMENU => {
                     if let Some(ref mut popup) = app.popup {
                         popup.hide();
                     }

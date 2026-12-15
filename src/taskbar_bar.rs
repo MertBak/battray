@@ -10,15 +10,16 @@ use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, Arc, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
     BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush,
     DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-    DeleteObject, DrawTextW, Ellipse, FW_SEMIBOLD, GetDC, GetMonitorInfoW, GetStockObject,
-    HOLLOW_BRUSH, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, MoveToEx,
-    PS_SOLID, ReleaseDC, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    DeleteObject, DrawTextW, Ellipse, EnumDisplayMonitors, FW_SEMIBOLD, GetDC, GetMonitorInfoW,
+    GetStockObject, HDC, HMONITOR, HOLLOW_BRUSH, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, MoveToEx, PS_SOLID, ReleaseDC, RoundRect, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
@@ -739,11 +740,16 @@ impl TaskbarWidget {
             }
             return;
         }
-        let Some((tb_hwnd, tb_rc, _, _)) = find_taskbar_anchor() else {
+        let Some(anchor) = find_taskbar_for_monitor(self.state.monitor_idx) else {
             self.hide();
             return;
         };
-        if is_fullscreen_active(tb_hwnd) || is_taskbar_hidden(tb_hwnd, &tb_rc) {
+        if anchor.is_explorer {
+            if is_fullscreen_active(anchor.hwnd) || is_taskbar_hidden(anchor.hwnd, &anchor.tb_rc) {
+                self.hide();
+                return;
+            }
+        } else if is_fullscreen_active(null_mut()) {
             self.hide();
             return;
         }
@@ -751,7 +757,7 @@ impl TaskbarWidget {
             self.redraw_and_anchor(false);
             return;
         }
-        if !is_window_above(self.hwnd, tb_hwnd) {
+        if !anchor.is_explorer || !is_window_above(self.hwnd, anchor.hwnd) {
             unsafe {
                 SetWindowPos(
                     self.hwnd,
@@ -784,20 +790,30 @@ impl TaskbarWidget {
             return;
         }
 
-        let Some((tb_hwnd, tb_rc, tray_rc, dpi)) = find_taskbar_for_monitor(self.state.monitor_idx)
-        else {
+        let Some(anchor) = find_taskbar_for_monitor(self.state.monitor_idx) else {
             self.hide();
             return;
         };
+        let (tb_hwnd, tb_rc, tray_rc, dpi) =
+            (anchor.hwnd, anchor.tb_rc, anchor.tray_rc, anchor.dpi);
 
-        if self.state.docked_parent != tb_hwnd {
-            self.state.docked_parent = try_dock_into_taskbar(self.hwnd, tb_hwnd);
+        if anchor.is_explorer {
+            if self.state.docked_parent != tb_hwnd {
+                self.state.docked_parent = try_dock_into_taskbar(self.hwnd, tb_hwnd);
+            }
+        } else if !self.state.docked_parent.is_null() {
+            undock_from_taskbar(self.hwnd);
+            self.state.docked_parent = null_mut();
         }
 
         let is_docked = !self.state.docked_parent.is_null();
 
-        // When natively docked inside Shell_TrayWnd, DWM automatically handles fullscreen & auto-hide!
-        if !is_docked && (is_fullscreen_active(tb_hwnd) || is_taskbar_hidden(tb_hwnd, &tb_rc)) {
+        // When natively docked inside Explorer's Shell_TrayWnd, DWM automatically handles fullscreen & auto-hide.
+        // In floating mode (e.g. rustyfiles dock / shell replacement), guard fullscreen ourselves.
+        if !is_docked
+            && (is_fullscreen_active(tb_hwnd)
+                || (anchor.is_explorer && is_taskbar_hidden(tb_hwnd, &tb_rc)))
+        {
             self.hide();
             return;
         }
@@ -827,19 +843,24 @@ impl TaskbarWidget {
 
         let screen_x = match self.state.position {
             TaskbarPosition::Right => {
-                let anchor_right_screen =
-                    if tray_rc.left > tb_rc.left + scale(60) && tray_rc.left < tb_rc.right {
-                        tray_rc.left - scale(8)
-                    } else if self.state.monitor_idx == 0 {
-                        tb_rc.right - scale(180)
-                    } else {
-                        tb_rc.right - scale(14)
-                    };
+                let anchor_right_screen = if !anchor.is_explorer {
+                    tb_rc.right - scale(12)
+                } else if tray_rc.left > tb_rc.left + scale(60) && tray_rc.left < tb_rc.right {
+                    tray_rc.left - scale(8)
+                } else if self.state.monitor_idx == 0 {
+                    tb_rc.right - scale(180)
+                } else {
+                    tb_rc.right - scale(14)
+                };
                 (anchor_right_screen - bar_w).max(tb_rc.left + scale(8))
             }
             TaskbarPosition::Left => (tb_rc.left + scale(12)).min(tb_rc.right - bar_w - scale(8)),
         };
-        let screen_y = tb_rc.top + (tb_h - bar_h) / 2;
+        let screen_y = if anchor.is_explorer {
+            tb_rc.top + (tb_h - bar_h) / 2
+        } else {
+            (tb_rc.bottom - bar_h - scale(6)).max(tb_rc.top)
+        };
 
         let (x, y) = if is_docked {
             (screen_x - tb_rc.left, screen_y - tb_rc.top)
@@ -942,7 +963,7 @@ fn try_dock_into_taskbar(hwnd: HWND, target_tb: HWND) -> HWND {
         let tb = if !target_tb.is_null() {
             target_tb
         } else {
-            FindWindowW(to_wide("Shell_TrayWnd").as_ptr(), null())
+            find_taskbar_anchor().map(|(h, ..)| h).unwrap_or(null_mut())
         };
         if tb.is_null() {
             return null_mut();
@@ -964,6 +985,20 @@ fn try_dock_into_taskbar(hwnd: HWND, target_tb: HWND) -> HWND {
     }
 }
 
+fn undock_from_taskbar(hwnd: HWND) {
+    unsafe {
+        SetParent(hwnd, null_mut());
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        SetWindowLongW(
+            hwnd,
+            GWL_STYLE,
+            ((style & !(WS_CHILD | WS_CLIPSIBLINGS)) | WS_POPUP) as i32,
+        );
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongW(hwnd, GWL_EXSTYLE, (ex | WS_EX_TOPMOST) as i32);
+    }
+}
+
 /// Returns true iff `upper` currently sits above `lower` in Windows Z-order.
 fn is_window_above(upper: HWND, lower: HWND) -> bool {
     unsafe {
@@ -980,35 +1015,56 @@ fn is_window_above(upper: HWND, lower: HWND) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+struct TaskbarAnchor {
+    hwnd: HWND,
+    tb_rc: RECT,
+    tray_rc: RECT,
+    dpi: u32,
+    is_explorer: bool,
+}
+
 fn find_taskbar_anchor() -> Option<(HWND, RECT, RECT, u32)> {
     unsafe {
-        let tb = FindWindowW(to_wide("Shell_TrayWnd").as_ptr(), null());
-        if tb.is_null() || IsWindowVisible(tb) == 0 {
-            return None;
+        let cls = to_wide("Shell_TrayWnd");
+        let mut prev: HWND = null_mut();
+        loop {
+            let tb = FindWindowExW(null_mut(), prev, cls.as_ptr(), null());
+            if tb.is_null() {
+                return None;
+            }
+            prev = tb;
+            if !is_explorer_window(tb) || IsWindowVisible(tb) == 0 {
+                continue;
+            }
+            let mut tb_rc: RECT = zeroed();
+            if GetWindowRect(tb, &mut tb_rc) == 0 {
+                continue;
+            }
+            if (tb_rc.right - tb_rc.left) <= 0 || (tb_rc.bottom - tb_rc.top) <= 0 {
+                continue;
+            }
+            let tray = FindWindowExW(tb, null_mut(), to_wide("TrayNotifyWnd").as_ptr(), null());
+            let mut tray_rc: RECT = zeroed();
+            if !tray.is_null() {
+                GetWindowRect(tray, &mut tray_rc);
+            }
+            let dpi = GetDpiForWindow(tb).max(96);
+            return Some((tb, tb_rc, tray_rc, dpi));
         }
-        let mut tb_rc: RECT = zeroed();
-        if GetWindowRect(tb, &mut tb_rc) == 0 {
-            return None;
-        }
-        if (tb_rc.right - tb_rc.left) <= 0 || (tb_rc.bottom - tb_rc.top) <= 0 {
-            return None;
-        }
-
-        let tray = FindWindowExW(tb, null_mut(), to_wide("TrayNotifyWnd").as_ptr(), null());
-        let mut tray_rc: RECT = zeroed();
-        if !tray.is_null() {
-            GetWindowRect(tray, &mut tray_rc);
-        }
-
-        let dpi = GetDpiForWindow(tb).max(96);
-        Some((tb, tb_rc, tray_rc, dpi))
     }
 }
 
-fn enumerate_taskbars() -> Vec<(HWND, RECT, RECT, u32)> {
+fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
     let mut out = Vec::new();
-    if let Some(primary) = find_taskbar_anchor() {
-        out.push(primary);
+    if let Some((hwnd, tb_rc, tray_rc, dpi)) = find_taskbar_anchor() {
+        out.push(TaskbarAnchor {
+            hwnd,
+            tb_rc,
+            tray_rc,
+            dpi,
+            is_explorer: true,
+        });
     }
     unsafe {
         let sec_cls = to_wide("Shell_SecondaryTrayWnd");
@@ -1020,7 +1076,7 @@ fn enumerate_taskbars() -> Vec<(HWND, RECT, RECT, u32)> {
                 break;
             }
             prev = h;
-            if IsWindowVisible(h) == 0 {
+            if !is_explorer_window(h) || IsWindowVisible(h) == 0 {
                 continue;
             }
             let mut rc: RECT = zeroed();
@@ -1029,24 +1085,84 @@ fn enumerate_taskbars() -> Vec<(HWND, RECT, RECT, u32)> {
                 && (rc.bottom - rc.top) > 0
             {
                 let dpi = GetDpiForWindow(h).max(96);
-                secondaries.push((h, rc, zeroed::<RECT>(), dpi));
+                secondaries.push(TaskbarAnchor {
+                    hwnd: h,
+                    tb_rc: rc,
+                    tray_rc: zeroed::<RECT>(),
+                    dpi,
+                    is_explorer: true,
+                });
             }
         }
-        secondaries.sort_by_key(|(_, rc, _, _)| rc.left);
+        secondaries.sort_by_key(|a| a.tb_rc.left);
         out.extend(secondaries);
     }
     out
 }
 
-fn find_taskbar_for_monitor(monitor_idx: u8) -> Option<(HWND, RECT, RECT, u32)> {
-    let list = enumerate_taskbars();
+fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
+    unsafe extern "system" fn mon_cb(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rc: *mut RECT,
+        lparam: LPARAM,
+    ) -> i32 {
+        let out = unsafe { &mut *(lparam as *mut Vec<(bool, RECT)>) };
+        let mut mi: MONITORINFO = unsafe { zeroed() };
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(hmon, &mut mi) } != 0 {
+            let is_primary = (mi.dwFlags & 1) != 0;
+            out.push((is_primary, mi.rcWork));
+        }
+        1
+    }
+
+    let mut raw: Vec<(bool, RECT)> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            null(),
+            Some(mon_cb),
+            &mut raw as *mut _ as LPARAM,
+        );
+    }
+    raw.sort_by_key(|(is_primary, wa)| (!*is_primary, wa.left));
+
+    let dpi = unsafe { GetDpiForSystem().max(96) };
+    let band_h = ((46.0 * dpi as f32) / 96.0).round() as i32;
+    raw.into_iter()
+        .map(|(_, wa)| TaskbarAnchor {
+            hwnd: null_mut(),
+            tb_rc: RECT {
+                left: wa.left,
+                top: (wa.bottom - band_h).max(wa.top),
+                right: wa.right,
+                bottom: wa.bottom,
+            },
+            tray_rc: unsafe { zeroed() },
+            dpi,
+            is_explorer: false,
+        })
+        .collect()
+}
+
+fn find_taskbar_for_monitor(monitor_idx: u8) -> Option<TaskbarAnchor> {
+    let mut list = enumerate_taskbars();
+    if list.is_empty() {
+        list = enumerate_monitor_fallback_anchors();
+    }
     list.get(monitor_idx as usize)
         .copied()
         .or_else(|| list.into_iter().next())
 }
 
 pub fn taskbar_monitor_count() -> usize {
-    enumerate_taskbars().len().max(1)
+    let n = enumerate_taskbars().len();
+    if n > 0 {
+        n
+    } else {
+        enumerate_monitor_fallback_anchors().len().max(1)
+    }
 }
 
 pub fn is_fullscreen_game_active() -> bool {
@@ -1070,44 +1186,55 @@ fn is_taskbar_hidden(tb_hwnd: HWND, tb_rc: &RECT) -> bool {
     }
 }
 
-fn is_windows_shell_process(hwnd: HWND) -> bool {
+fn window_exe_name(hwnd: HWND) -> Option<String> {
     unsafe {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, &mut pid);
         if pid == 0 {
-            return false;
+            return None;
         }
         let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if hproc.is_null() {
-            return false;
+            return None;
         }
         let mut buf = [0u16; 260];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(hproc, 0, buf.as_mut_ptr(), &mut len) != 0;
         CloseHandle(hproc);
         if !ok || len == 0 {
-            return false;
+            return None;
         }
         let path = String::from_utf16_lossy(&buf[..len as usize]);
-        let exe = path
-            .rsplit(['\\', '/'])
+        path.rsplit(['\\', '/'])
             .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        matches!(
-            exe.as_str(),
-            "explorer.exe"
-                | "shellhost.exe"
-                | "shellexperiencehost.exe"
-                | "startmenuexperiencehost.exe"
-                | "searchhost.exe"
-                | "searchapp.exe"
-                | "widgets.exe"
-                | "textinputhost.exe"
-                | "lockapp.exe"
-                | "battray.exe"
-        )
+            .map(|s| s.to_ascii_lowercase())
     }
+}
+
+pub(crate) fn is_shell_exe_name(exe: &str) -> bool {
+    matches!(
+        exe,
+        "explorer.exe"
+            | "shellhost.exe"
+            | "shellexperiencehost.exe"
+            | "startmenuexperiencehost.exe"
+            | "searchhost.exe"
+            | "searchapp.exe"
+            | "widgets.exe"
+            | "textinputhost.exe"
+            | "lockapp.exe"
+            | "battray.exe"
+            | "rustyfiles.exe"
+            | "rustyfiles-shellguard.exe"
+    )
+}
+
+fn is_explorer_window(hwnd: HWND) -> bool {
+    window_exe_name(hwnd).as_deref() == Some("explorer.exe")
+}
+
+fn is_windows_shell_process(hwnd: HWND) -> bool {
+    window_exe_name(hwnd).is_some_and(|exe| is_shell_exe_name(&exe))
 }
 
 fn is_fullscreen_active(tb_hwnd: HWND) -> bool {
@@ -1173,9 +1300,11 @@ fn is_fullscreen_active(tb_hwnd: HWND) -> bool {
         }
 
         let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        let tb_mon = MonitorFromWindow(tb_hwnd, MONITOR_DEFAULTTONEAREST);
-        if fg_mon != tb_mon {
-            return false;
+        if !tb_hwnd.is_null() {
+            let tb_mon = MonitorFromWindow(tb_hwnd, MONITOR_DEFAULTTONEAREST);
+            if fg_mon != tb_mon {
+                return false;
+            }
         }
 
         let mut mi: MONITORINFO = zeroed();
@@ -1911,5 +2040,13 @@ mod tests {
         };
         let (_, c2) = format_tooltip_lines(&chg);
         assert!(c2.starts_with('⚡'));
+    }
+
+    #[test]
+    fn recognizes_rustyfiles_as_shell_process() {
+        assert!(is_shell_exe_name("rustyfiles.exe"));
+        assert!(is_shell_exe_name("rustyfiles-shellguard.exe"));
+        assert!(is_shell_exe_name("explorer.exe"));
+        assert!(!is_shell_exe_name("game.exe"));
     }
 }

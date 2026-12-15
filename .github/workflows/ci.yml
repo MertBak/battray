@@ -52,17 +52,30 @@ jobs:
           }
           & $iscc installer/battray.iss
 
+      - name: Build rustyfiles Add-on zip
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $zipPath = "target/release/battray-$ver-x64.zip"
+          Compress-Archive -Path "target/release/battray.exe" -DestinationPath $zipPath -Force
+          Write-Output "Add-on zip: $zipPath ($((Get-Item $zipPath).Length) bytes)"
+
       - name: Generate SHA-256 checksum
         shell: pwsh
         run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $zipName = "battray-$ver-x64.zip"
           $exeHash = (Get-FileHash "target/release/battray.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           $setupHash = (Get-FileHash "target/release/BatTray-Setup.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash "target/release/$zipName" -Algorithm SHA256).Hash.ToLowerInvariant()
           @(
             "$exeHash  battray.exe"
             "$setupHash  BatTray-Setup.exe"
+            "$zipHash  $zipName"
           ) | Out-File -FilePath "target/release/SHA256SUMS.txt" -Encoding ascii
           Write-Output "battray.exe SHA-256: $exeHash"
           Write-Output "BatTray-Setup.exe SHA-256: $setupHash"
+          Write-Output "$zipName SHA-256: $zipHash"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -71,6 +84,7 @@ jobs:
           path: |
             target/release/battray.exe
             target/release/BatTray-Setup.exe
+            target/release/battray-*-x64.zip
             target/release/SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -80,6 +94,7 @@ jobs:
           files: |
             target/release/battray.exe
             target/release/BatTray-Setup.exe
+            target/release/battray-*-x64.zip
             target/release/SHA256SUMS.txt
           generate_release_notes: true
 
