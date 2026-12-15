@@ -32,7 +32,7 @@ use crate::config::{
     AccentPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, ThemePref,
     is_apps_light_theme, windows_accent_rgb,
 };
-use crate::history::DeviceStats;
+use crate::history::{BatteryHealthTrend, DeviceStats};
 use crate::i18n::{
     LangPref, device_kind_label, format_charge_eta, format_duration_short, format_eta,
     format_percent, tr,
@@ -489,7 +489,7 @@ fn compute_popup_size(state: &PopupState, dpi: u32) -> (i32, i32) {
                     .iter()
                     .map(|d| {
                         if state.expanded_device_id.as_deref() == Some(d.id.as_str()) {
-                            card_h + s(104)
+                            card_h + s(124)
                         } else {
                             card_h
                         }
@@ -1423,7 +1423,7 @@ unsafe fn paint_devices_view(
             let pinned_id = state.config.pinned_device_id.as_deref();
             for (idx, dev) in state.devices.iter().enumerate() {
                 let is_expanded = state.expanded_device_id.as_deref() == Some(dev.id.as_str());
-                let this_card_h = if is_expanded { card_h + s(104) } else { card_h };
+                let this_card_h = if is_expanded { card_h + s(124) } else { card_h };
                 let card_rc = RECT {
                     left: pad_x,
                     top: y,
@@ -1871,7 +1871,7 @@ unsafe fn paint_devices_view(
                         left: card_rc.left + s(12),
                         top: card_rc.top + s(170),
                         right: card_rc.left + s(124),
-                        bottom: card_rc.bottom - s(6),
+                        bottom: card_rc.top + s(188),
                     };
                     draw_text(
                         mem_dc,
@@ -1898,7 +1898,7 @@ unsafe fn paint_devices_view(
                         left: card_rc.left + s(126),
                         top: card_rc.top + s(170),
                         right: card_rc.right - s(12),
-                        bottom: card_rc.bottom - s(6),
+                        bottom: card_rc.top + s(188),
                     };
                     draw_text(
                         mem_dc,
@@ -1907,6 +1907,79 @@ unsafe fn paint_devices_view(
                         theme.text_secondary,
                         DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
                     );
+
+                    let trend = stats
+                        .and_then(|st| st.health_trend)
+                        .unwrap_or(BatteryHealthTrend::Calibrating);
+                    let (trend_txt, trend_col) = match trend {
+                        BatteryHealthTrend::Calibrating => (
+                            format!("○ {}: {}", s_tr.health_label, s_tr.health_calibrating),
+                            theme.text_muted,
+                        ),
+                        BatteryHealthTrend::Healthy(d) => (
+                            if d > 0 {
+                                format!("● {}: {} (+{}%)", s_tr.health_label, s_tr.health_good, d)
+                            } else {
+                                format!("● {}: {}", s_tr.health_label, s_tr.health_good)
+                            },
+                            if theme.light {
+                                rgb(22, 163, 74)
+                            } else {
+                                rgb(74, 222, 128)
+                            },
+                        ),
+                        BatteryHealthTrend::ModerateWear(d) => (
+                            format!(
+                                "▲ {}: {} (+{}%)",
+                                s_tr.health_label, s_tr.health_moderate, d
+                            ),
+                            if theme.light {
+                                rgb(180, 120, 4)
+                            } else {
+                                rgb(250, 204, 21)
+                            },
+                        ),
+                        BatteryHealthTrend::HighWear(d) => (
+                            format!("▲ {}: {} (+{}%)", s_tr.health_label, s_tr.health_wear, d),
+                            if theme.light {
+                                rgb(220, 38, 38)
+                            } else {
+                                rgb(248, 113, 113)
+                            },
+                        ),
+                    };
+                    let mut trend_rc = RECT {
+                        left: card_rc.left + s(12),
+                        top: card_rc.top + s(190),
+                        right: card_rc.right - s(112),
+                        bottom: card_rc.bottom - s(6),
+                    };
+                    draw_text(
+                        mem_dc,
+                        &trend_txt,
+                        &mut trend_rc,
+                        trend_col,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                    if trend != BatteryHealthTrend::Calibrating
+                        && let Some(init_r) = stats.and_then(|st| st.initial_drain_pct_per_hour)
+                        && let Some(cur_r) = stats.and_then(|st| st.current_drain_pct_per_hour)
+                    {
+                        let mut rate_cmp_rc = RECT {
+                            left: card_rc.right - s(110),
+                            top: card_rc.top + s(190),
+                            right: card_rc.right - s(12),
+                            bottom: card_rc.bottom - s(6),
+                        };
+                        let cmp_str = format!("{:.1}→{:.1}%/h", init_r, cur_r);
+                        draw_text(
+                            mem_dc,
+                            &cmp_str,
+                            &mut rate_cmp_rc,
+                            theme.text_muted,
+                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+                        );
+                    }
                 }
 
                 y += this_card_h + gap;

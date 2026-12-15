@@ -15,6 +15,14 @@ const MAX_RATE_PCT_PER_HR: f32 = 60.0;
 const MIN_CHARGE_PCT_PER_HR: f32 = 10.0;
 const MAX_CHARGE_PCT_PER_HR: f32 = 300.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BatteryHealthTrend {
+    Calibrating,
+    Healthy(i16),
+    ModerateWear(i16),
+    HighWear(i16),
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct DeviceStats {
     pub samples_24h: Vec<u8>,
@@ -22,6 +30,9 @@ pub struct DeviceStats {
     pub weekly_charges: u16,
     pub avg_charge_days: Option<f32>,
     pub daily_drain_pct: Option<f32>,
+    pub health_trend: Option<BatteryHealthTrend>,
+    pub initial_drain_pct_per_hour: Option<f32>,
+    pub current_drain_pct_per_hour: Option<f32>,
     #[allow(dead_code)]
     pub is_measured: bool,
 }
@@ -33,6 +44,8 @@ pub struct DeviceHistoryEntry {
     pub charge_pct_per_hour: Option<f32>,
     pub samples: Vec<(u64, u8)>,
     pub charge_events: Vec<u64>,
+    pub initial_drain_pct_per_hour: Option<f32>,
+    pub baseline_obs_count: u16,
 }
 
 pub struct BatteryHistory {
@@ -134,6 +147,20 @@ impl BatteryHistory {
                     }
                 }
             }
+            let mut initial_drain_pct_per_hour = parts
+                .next()
+                .and_then(|s| s.parse::<f32>().ok())
+                .filter(|r| (MIN_RATE_PCT_PER_HR..=MAX_RATE_PCT_PER_HR).contains(r));
+            let mut baseline_obs_count = parts
+                .next()
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(0);
+            if initial_drain_pct_per_hour.is_none()
+                && let Some(r) = drain_pct_per_hour
+            {
+                initial_drain_pct_per_hour = Some(r);
+                baseline_obs_count = 5;
+            }
             entries.insert(
                 key,
                 DeviceHistoryEntry {
@@ -142,6 +169,8 @@ impl BatteryHistory {
                     charge_pct_per_hour,
                     samples,
                     charge_events,
+                    initial_drain_pct_per_hour,
+                    baseline_obs_count,
                 },
             );
         }
@@ -178,14 +207,20 @@ impl BatteryHistory {
                 .iter()
                 .map(|ts| ts.to_string())
                 .collect();
+            let init_str = entry
+                .initial_drain_pct_per_hour
+                .map(|r| format!("{:.3}", r))
+                .unwrap_or_default();
             out.push_str(&format!(
-                "{}={}|{}|{}|{}|{}\n",
+                "{}={}|{}|{}|{}|{}|{}|{}\n",
                 sanitize_key(key),
                 entry.last_charged_unix,
                 rate_str,
                 samples_str.join(","),
                 charge_str,
-                events_str.join(",")
+                events_str.join(","),
+                init_str,
+                entry.baseline_obs_count
             ));
         }
         out
@@ -415,6 +450,15 @@ impl BatteryHistory {
                         let max_bound = (base * 3.0).min(MAX_RATE_PCT_PER_HR);
                         let updated = (0.15 * live_rate + 0.85 * prev).clamp(min_bound, max_bound);
                         entry.drain_pct_per_hour = Some(updated);
+                        if entry.baseline_obs_count < 5 {
+                            let n = entry.baseline_obs_count as f32;
+                            entry.initial_drain_pct_per_hour =
+                                Some(match entry.initial_drain_pct_per_hour {
+                                    Some(init) => (init * n + updated) / (n + 1.0),
+                                    None => updated,
+                                });
+                            entry.baseline_obs_count += 1;
+                        }
                         self.dirty = true;
                         if was_none {
                             self.force_save = true;
@@ -471,6 +515,7 @@ impl BatteryHistory {
         let Some(entry) = self.entries.get(key) else {
             return DeviceStats {
                 daily_drain_pct: Some(Self::baseline_drain_rate(kind, name) * 24.0),
+                health_trend: Some(BatteryHealthTrend::Calibrating),
                 ..Default::default()
             };
         };
@@ -499,14 +544,43 @@ impl BatteryHistory {
         let eff_rate = entry
             .drain_pct_per_hour
             .unwrap_or_else(|| Self::baseline_drain_rate(kind, name));
+        let health_trend = Some(compute_health_trend(
+            entry.initial_drain_pct_per_hour,
+            entry.drain_pct_per_hour,
+            entry.baseline_obs_count,
+        ));
         DeviceStats {
             samples_24h: downsample_points(&raw_24h, 24),
             samples_7d: downsample_points(&raw_7d, 28),
             weekly_charges,
             avg_charge_days,
             daily_drain_pct: Some(eff_rate * 24.0),
+            health_trend,
+            initial_drain_pct_per_hour: entry.initial_drain_pct_per_hour,
+            current_drain_pct_per_hour: entry.drain_pct_per_hour,
             is_measured,
         }
+    }
+}
+
+pub(crate) fn compute_health_trend(
+    initial: Option<f32>,
+    current: Option<f32>,
+    obs_count: u16,
+) -> BatteryHealthTrend {
+    let (Some(init), Some(cur)) = (initial, current) else {
+        return BatteryHealthTrend::Calibrating;
+    };
+    if obs_count < 3 || init <= 0.0 {
+        return BatteryHealthTrend::Calibrating;
+    }
+    let delta = (((cur - init) / init) * 100.0).round().clamp(-99.0, 999.0) as i16;
+    if delta <= 12 {
+        BatteryHealthTrend::Healthy(delta)
+    } else if delta <= 29 {
+        BatteryHealthTrend::ModerateWear(delta)
+    } else {
+        BatteryHealthTrend::HighWear(delta)
     }
 }
 
@@ -682,7 +756,7 @@ mod tests {
                 drain_pct_per_hour: Some(2.5),
                 charge_pct_per_hour: Some(55.0),
                 samples: vec![(1_700_000_100, 95), (1_700_003_700, 92)],
-                charge_events: Vec::new(),
+                ..Default::default()
             },
         );
         let ini = hist.to_ini();
@@ -935,5 +1009,41 @@ mod tests {
         );
         assert_eq!(hist.last_known_percent(key, 10_500, 86_400), Some(64));
         assert_eq!(hist.last_known_percent(key, 100_000, 86_400), None);
+    }
+
+    #[test]
+    fn health_trend_classification_and_legacy_ini_migration() {
+        assert_eq!(
+            compute_health_trend(Some(1.0), Some(1.1), 2),
+            BatteryHealthTrend::Calibrating
+        );
+        assert_eq!(
+            compute_health_trend(Some(1.0), Some(1.08), 5),
+            BatteryHealthTrend::Healthy(8)
+        );
+        assert_eq!(
+            compute_health_trend(Some(1.0), Some(1.20), 5),
+            BatteryHealthTrend::ModerateWear(20)
+        );
+        assert_eq!(
+            compute_health_trend(Some(1.0), Some(1.40), 5),
+            BatteryHealthTrend::HighWear(40)
+        );
+
+        // Legacy 5-field entry auto-seeds baseline
+        let legacy = "Mouse:test=1000|1.500|900:80,1000:79|30.000|1000\n";
+        let h_legacy = BatteryHistory::parse_ini(legacy);
+        let st_l = h_legacy.stats_for("Mouse:test", DeviceKind::Mouse, "Test", 1100);
+        assert_eq!(st_l.initial_drain_pct_per_hour, Some(1.5));
+        assert_eq!(st_l.health_trend, Some(BatteryHealthTrend::Healthy(0)));
+
+        // New 7-field entry preserves distinct baseline vs current drain
+        let new_ini = "Mouse:wear=1000|1.400|900:80|30.000|1000|1.000|5\n";
+        let h_new = BatteryHistory::parse_ini(new_ini);
+        let st_n = h_new.stats_for("Mouse:wear", DeviceKind::Mouse, "Wear", 1100);
+        assert_eq!(st_n.health_trend, Some(BatteryHealthTrend::HighWear(40)));
+        let roundtrip = BatteryHistory::parse_ini(&h_new.to_ini());
+        let st_rt = roundtrip.stats_for("Mouse:wear", DeviceKind::Mouse, "Wear", 1100);
+        assert_eq!(st_rt.health_trend, Some(BatteryHealthTrend::HighWear(40)));
     }
 }
