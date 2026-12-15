@@ -78,16 +78,18 @@ use tray::{
     CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OPEN_SETTINGS, CMD_OPEN_UPDATE,
     CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE, CMD_SCALE_LARGE,
     CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT,
-    CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTOSTART,
-    CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_COMPACT, CMD_TOGGLE_CONNECT_NOTIFY,
-    CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY,
-    CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
-    CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL,
-    CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
+    CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE,
+    CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_COMPACT,
+    CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX,
+    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING,
+    CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY,
+    CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
+    CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
     SelfUpdateResult, UpdateCheckResult, UpdateInfo, check_for_update, cleanup_old_binary,
-    download_and_install_update, open_url_in_browser,
+    download_and_install_update, is_current_exe_dev_build, is_update_check_due,
+    open_url_in_browser,
 };
 
 const WM_APP_POLL_DONE: u32 = 0x8000 + 2;
@@ -98,7 +100,7 @@ const NIN_SELECT: u32 = 0x0400;
 const NIN_KEYSELECT: u32 = 0x0401;
 const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 const WM_CONTEXTMENU: u32 = 0x007B;
-const UPDATE_CHECK_INTERVAL_SECS: u64 = 86_400;
+const UPDATE_CHECK_INTERVAL_SECS: u64 = 21_600;
 const TIMER_DEVCHANGE_DEBOUNCE: usize = 1;
 const TIMER_BAR_ANCHOR: usize = 2;
 const TIMER_BAR_SETTLE: usize = 3;
@@ -161,8 +163,9 @@ struct AppState {
     bar: Option<TaskbarWidget>,
     shared: Arc<(Mutex<PollControl>, Condvar)>,
     update_slot: Arc<Mutex<Option<(bool, UpdateCheckResult)>>>,
-    self_update_slot: Arc<Mutex<Option<SelfUpdateResult>>>,
+    self_update_slot: Arc<Mutex<Option<(bool, SelfUpdateResult)>>>,
     available_update: Option<UpdateInfo>,
+    auto_update_attempted_tag: Option<String>,
     update_checking: bool,
     update_installing: bool,
     last_balloon_was_update: bool,
@@ -179,7 +182,26 @@ fn bar_devices_for(visible: &[DeviceBattery], hide_sleeping: bool) -> Vec<Device
 }
 
 impl AppState {
-    fn start_self_update(&mut self, hwnd: HWND) {
+    fn maybe_start_silent_auto_update(&mut self, hwnd: HWND) -> bool {
+        if !self.config.auto_install_updates
+            || self.update_installing
+            || is_current_exe_dev_build()
+            || taskbar_bar::is_fullscreen_game_active()
+        {
+            return false;
+        }
+        let Some(info) = self.available_update.clone() else {
+            return false;
+        };
+        if self.auto_update_attempted_tag.as_deref() == Some(info.tag.as_str()) {
+            return false;
+        }
+        self.auto_update_attempted_tag = Some(info.tag);
+        self.start_self_update(hwnd, true);
+        true
+    }
+
+    fn start_self_update(&mut self, hwnd: HWND, silent: bool) {
         if self.update_installing {
             return;
         }
@@ -191,9 +213,9 @@ impl AppState {
         let slot = Arc::clone(&self.self_update_slot);
         let hwnd_raw = hwnd as usize;
         thread::spawn(move || {
-            let res = download_and_install_update(&info);
+            let res = download_and_install_update(&info, !silent);
             if let Ok(mut guard) = slot.lock() {
-                *guard = Some(res);
+                *guard = Some((silent, res));
             }
             unsafe {
                 PostMessageW(hwnd_raw as HWND, WM_APP_SELF_UPDATE_DONE, 0, 0);
@@ -203,20 +225,32 @@ impl AppState {
 
     fn handle_self_update_done(&mut self) {
         self.update_installing = false;
-        let res = self.self_update_slot.lock().ok().and_then(|mut g| g.take());
-        match res {
-            Some(SelfUpdateResult::Restarting) => unsafe {
+        let payload = self.self_update_slot.lock().ok().and_then(|mut g| g.take());
+        match payload {
+            Some((_, SelfUpdateResult::Restarting)) => unsafe {
                 if let Some(ref mut bar) = self.bar {
                     bar.hide();
                 }
                 self.tray.remove_all();
                 PostQuitMessage(0);
             },
-            Some(SelfUpdateResult::OpenedBrowserFallback) | Some(SelfUpdateResult::Failed) => {
+            Some((silent, SelfUpdateResult::OpenedBrowserFallback | SelfUpdateResult::Failed)) => {
                 let s = tr();
-                self.last_balloon_was_update = false;
-                self.tray
-                    .show_info_balloon(s.update_install_failed_title, s.update_install_failed_body);
+                if silent {
+                    if let Some(ref info) = self.available_update
+                        && !(self.config.quiet_in_games && taskbar_bar::is_fullscreen_game_active())
+                    {
+                        let title = format!("{} ({})", s.update_avail_title, info.tag);
+                        self.last_balloon_was_update = true;
+                        self.tray.show_info_balloon(&title, s.update_avail_body);
+                    }
+                } else {
+                    self.last_balloon_was_update = false;
+                    self.tray.show_info_balloon(
+                        s.update_install_failed_title,
+                        s.update_install_failed_body,
+                    );
+                }
                 self.apply_latest_to_ui();
             }
             None => self.apply_latest_to_ui(),
@@ -244,7 +278,7 @@ impl AppState {
         });
     }
 
-    fn handle_update_result(&mut self) {
+    fn handle_update_result(&mut self, hwnd: HWND) {
         self.update_checking = false;
         let payload = self
             .update_slot
@@ -262,7 +296,14 @@ impl AppState {
                 self.config.save();
                 let title = format!("{} ({})", s.update_avail_title, info.tag);
                 self.available_update = Some(info);
-                if manual
+                if !manual && self.maybe_start_silent_auto_update(hwnd) {
+                    // Silent background self-update started; skip "update available" balloon.
+                } else if !manual
+                    && self.config.auto_install_updates
+                    && taskbar_bar::is_fullscreen_game_active()
+                {
+                    // Defer silently until the fullscreen game exits.
+                } else if manual
                     || !(self.config.quiet_in_games && taskbar_bar::is_fullscreen_game_active())
                 {
                     self.last_balloon_was_update = true;
@@ -387,7 +428,7 @@ impl AppState {
                 }
             }
             CMD_OPEN_UPDATE => {
-                self.start_self_update(hwnd);
+                self.start_self_update(hwnd, false);
             }
             CMD_REPORT_DEVICE => {
                 let diag = format!(
@@ -587,6 +628,14 @@ impl AppState {
                     }
                 }
                 self.trigger_refresh();
+            }
+            CMD_TOGGLE_AUTO_UPDATE => {
+                self.config.auto_install_updates = !self.config.auto_install_updates;
+                self.config.save();
+                self.apply_latest_to_ui();
+                if self.config.auto_install_updates {
+                    self.maybe_start_silent_auto_update(hwnd);
+                }
             }
             CMD_TOGGLE_MONOCHROME => {
                 self.config.monochrome_bar = !self.config.monochrome_bar;
@@ -1308,6 +1357,7 @@ fn main() {
             update_slot: Arc::new(Mutex::new(None)),
             self_update_slot: Arc::new(Mutex::new(None)),
             available_update: None,
+            auto_update_attempted_tag: None,
             update_checking: false,
             update_installing: false,
             last_balloon_was_update: false,
@@ -1317,17 +1367,15 @@ fn main() {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *app as *mut AppState) as isize);
         HOST_HWND_GLOBAL.store(hwnd as usize, Ordering::Relaxed);
 
-        // Silent background update check on startup (at most once every 24 hours)
-        if app.config.auto_check_updates {
-            let now = unix_now_secs();
-            let last = app.config.last_update_check_unix;
-            let due = now == 0
-                || last == 0
-                || now.saturating_sub(last) >= UPDATE_CHECK_INTERVAL_SECS
-                || last > now.saturating_add(UPDATE_CHECK_INTERVAL_SECS);
-            if due {
-                app.start_update_check(hwnd, false, 6);
-            }
+        // Silent background update check on startup (at most once every 6 hours)
+        if app.config.auto_check_updates
+            && is_update_check_due(
+                unix_now_secs(),
+                app.config.last_update_check_unix,
+                UPDATE_CHECK_INTERVAL_SECS,
+            )
+        {
+            app.start_update_check(hwnd, false, 6);
         }
 
         // Only register a WinEvent hook if native Shell_TrayWnd docking fell back to topmost popup mode
@@ -1488,10 +1536,23 @@ unsafe extern "system" fn host_wnd_proc(
         WM_APP_POLL_DONE => {
             app.last_poll_completed = Instant::now();
             app.apply_latest_to_ui();
+            if app.available_update.is_some() && !app.update_installing {
+                app.maybe_start_silent_auto_update(hwnd);
+            } else if app.config.auto_check_updates
+                && !app.update_checking
+                && !app.update_installing
+                && is_update_check_due(
+                    unix_now_secs(),
+                    app.config.last_update_check_unix,
+                    UPDATE_CHECK_INTERVAL_SECS,
+                )
+            {
+                app.start_update_check(hwnd, false, 0);
+            }
             0
         }
         WM_APP_UPDATE_RESULT => {
-            app.handle_update_result();
+            app.handle_update_result(hwnd);
             0
         }
         WM_APP_SELF_UPDATE_DONE => {
@@ -1531,12 +1592,10 @@ unsafe extern "system" fn host_wnd_proc(
                     );
                 }
                 WM_MBUTTONUP => app.trigger_refresh(),
-                NIN_BALLOONUSERCLICK => {
-                    if app.last_balloon_was_update
-                        && let Some(ref info) = app.available_update
-                    {
-                        open_url_in_browser(&info.release_url);
-                    }
+                NIN_BALLOONUSERCLICK
+                    if app.last_balloon_was_update && app.available_update.is_some() =>
+                {
+                    app.start_self_update(hwnd, false);
                 }
                 _ => {}
             }

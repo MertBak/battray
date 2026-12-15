@@ -195,6 +195,7 @@ pub struct AppConfig {
     pub global_hotkey_enabled: bool,
     pub export_status_json: bool,
     pub auto_check_updates: bool,
+    pub auto_install_updates: bool,
     pub last_update_check_unix: u64,
     pub autostart_initialized: bool,
     pub language: LangPref,
@@ -235,6 +236,7 @@ impl Default for AppConfig {
             global_hotkey_enabled: true,
             export_status_json: false,
             auto_check_updates: true,
+            auto_install_updates: true,
             last_update_check_unix: 0,
             autostart_initialized: false,
             language: LangPref::Auto,
@@ -396,6 +398,9 @@ impl AppConfig {
                 }
                 "auto_check_updates" => {
                     cfg.auto_check_updates = v == "1" || v.eq_ignore_ascii_case("true")
+                }
+                "auto_install_updates" => {
+                    cfg.auto_install_updates = v == "1" || v.eq_ignore_ascii_case("true")
                 }
                 "last_update_check_unix" => {
                     if let Ok(ts) = v.parse::<u64>() {
@@ -559,6 +564,10 @@ impl AppConfig {
         out.push_str(&format!(
             "auto_check_updates={}\n",
             if self.auto_check_updates { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
+            "auto_install_updates={}\n",
+            if self.auto_install_updates { 1 } else { 0 }
         ));
         if self.last_update_check_unix > 0 {
             out.push_str(&format!(
@@ -943,6 +952,7 @@ mod tests {
             last_seen_version: "2.1.0".into(),
             global_hotkey_enabled: false,
             export_status_json: true,
+            auto_install_updates: false,
             device_order: vec!["sony:0ce6:usb".into(), "razer:00c1".into()],
             ..Default::default()
         };
@@ -969,6 +979,8 @@ mod tests {
         assert_eq!(parsed.last_seen_version, "2.1.0");
         assert!(!parsed.global_hotkey_enabled);
         assert!(parsed.export_status_json);
+        assert!(!parsed.auto_install_updates);
+        assert!(AppConfig::default().auto_install_updates);
         assert_eq!(parsed.low_threshold_for("razer:00c1"), 15);
         assert_eq!(
             parsed.low_threshold_for("other"),

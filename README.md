@@ -23,9 +23,9 @@
 
 Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-| Metric | BatTray v2.3.0 (Release) |
+| Metric | BatTray v2.4.0 (Release) |
 | :--- | :--- |
-| **Executable Size** | **~645.0 KB** (single standalone `.exe` with embedded multi-res icon) |
+| **Executable Size** | **~646.5 KB** (single standalone `.exe` with embedded multi-res icon) |
 | **Private RAM** | **~1.8 – 2.2 MB** (~7 GDI / ~8 USER handles) |
 | **Idle CPU** | **0.0%** (event-driven `Condvar` + Win32 message loop) |
 | **GPU / VRAM** | **0%** (pure CPU per-pixel layered GDI, zero D3D/WebView) |
@@ -37,11 +37,11 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 
 - **Native Full, Compact, Text-Only & Monochrome Taskbar Widget (Hover Tooltip + Scale + Pill Bg + Multi-Monitor + Left/Right + Critical Pulse + Hide Sleeping)**: Docked directly inside `Shell_TrayWnd` (`WS_CHILD | WS_EX_LAYERED` + `UpdateLayeredWindow`) with per-pixel transparency — hover any chip for an instant non-activating **device & ETA tooltip**, switch between **Full**, **Compact**, and **Text-Only** (`%`) styles, adjust **Widget Scale** (**Small / Normal / Large**), toggle **Taskbar Pill Background**, enable **Monochrome** mode, **hide sleeping devices from the taskbar**, pick **Left/Right** placement & monitor, and get a **pulsing critical alert** at `<= 10%`.
 - **Redesigned Tabbed Windows 11 Fluent Flyout, Expandable History Stats, Charging & Discharge ETA**: Press **`Ctrl + Alt + B`** (or left-click the widget) to view **discharge ETA**, **charging ETA**, **Since Last Charge**, **drain rate** (`~1.3%/h`), **mini sparklines**, and click **`▾`** on any card to expand a larger **24h / 7d battery chart**, **daily average drain** (`%/day`), and **weekly charge count** (`7d charges`). Switch to **`⚙`** for clean **Appearance / Notifications / System** tabs.
-- **One-Click SHA-256 Self-Updater, Post-Update Toast, Settings Backup & Diagnostics**: Built on Windows' native `winhttp.dll` + pure-Rust SHA-256 verification (zero extra crates) — click the update button to download, verify `SHA256SUMS.txt`, atomically swap `battray.exe`, and relaunch with a one-time **"BatTray Updated"** confirmation. Export/import your `config.ini` in **System → Settings Backup**, or run `--diagnostics` / **Report Device** for instant troubleshooting.
+- **Automatic Silent Self-Updater, SHA-256 Verification, Post-Update Toast, Settings Backup & Diagnostics**: Built on Windows' native `winhttp.dll` + pure-Rust SHA-256 verification (zero extra crates) — BatTray checks GitHub Releases every 6 hours and **automatically downloads, verifies `SHA256SUMS.txt`, atomically swaps `battray.exe`, and relaunches** in the background (deferring while a fullscreen game is active, and toggleable via **Auto-Install Updates** in **Settings → System**), showing a one-time **"BatTray Updated"** toast afterward. Export/import your `config.ini` in **System → Settings Backup**, or run `--diagnostics` / **Report Device** for instant troubleshooting.
 - **Optional Laptop & USB UPS Support**: Enable **Laptop / UPS Battery** in **Settings → System** (off by default) to monitor built-in laptop batteries (`GetSystemPowerStatus`) and USB HID Power (`0x84`) UPS units alongside your wireless gear.
 - **OBS / Stream Deck / Rainmeter JSON Export & Hybrid Polling**: Run `battray.exe --probe --json` or enable live `%APPDATA%\BatTray\status.json` export in Settings for overlays and automation. Defaults to a battery-friendly **180-second** interval paired with instant PnP/wake refreshes.
 - **Smart Notifications, Custom `.wav` Sound, Themes, Accent Colors & 7 Languages**: Customize thresholds per device, get **Device Connected / Charging Started** toasts, **repeating critical alerts (`<= 10%`, every 5m)**, pick a **custom `.wav` alert sound**, switch flyout theme (**Auto / Dark / Light / OLED**), pick an **Accent Color** (**Auto / Cyan / Purple / Green / Orange / Rose**), toggle **Acrylic Glass Effect**, toggle **Quiet Mode in Fullscreen Games**, switch language live (**Auto / English / Türkçe / Deutsch / Español / Русский / 日本語**), or toggle **Start with Windows**.
-- **Lightweight Update Notifications**: Built on Windows' native `winhttp.dll` (zero extra crates) — silently checks GitHub Releases at most once every 24 hours on startup (or on demand via **Check for Updates**) and lets you open new releases in one click.
+- **Lightweight Update Checks**: Built on Windows' native `winhttp.dll` (zero extra crates) — checks GitHub Releases every 6 hours (or on demand via **Check for Updates**) without waking the CPU between polls.
 
 ---
 
@@ -74,7 +74,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 ## Quick Start
 
 ### Download & Run
-1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.3.0-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
+1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.4.0-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
    - **Scoop:** `scoop bucket add battray https://github.com/MertBak/battray` then `scoop install battray`
    - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.

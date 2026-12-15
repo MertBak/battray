@@ -216,6 +216,7 @@ pub struct Strings {
     pub sys_battery_label: &'static str,
     pub updated_title: &'static str,
     pub updated_body_prefix: &'static str,
+    pub auto_update_label: &'static str,
 }
 
 const TR: Strings = Strings {
@@ -339,6 +340,7 @@ const TR: Strings = Strings {
     sys_battery_label: "Laptop / UPS Pili",
     updated_title: "BatTray Güncellendi",
     updated_body_prefix: "BatTray başarıyla güncellendi:",
+    auto_update_label: "Otomatik Güncelleme",
 };
 
 const EN: Strings = Strings {
@@ -462,6 +464,7 @@ const EN: Strings = Strings {
     sys_battery_label: "Laptop / UPS Battery",
     updated_title: "BatTray Updated",
     updated_body_prefix: "Successfully updated to",
+    auto_update_label: "Auto-Install Updates",
 };
 
 const DE: Strings = Strings {
@@ -585,6 +588,7 @@ const DE: Strings = Strings {
     sys_battery_label: "Laptop- / USV-Akku",
     updated_title: "BatTray aktualisiert",
     updated_body_prefix: "Erfolgreich aktualisiert auf",
+    auto_update_label: "Auto-Updates installieren",
 };
 
 const ES: Strings = Strings {
@@ -708,6 +712,7 @@ const ES: Strings = Strings {
     sys_battery_label: "Batería Portátil / SAI",
     updated_title: "BatTray actualizado",
     updated_body_prefix: "Actualizado correctamente a",
+    auto_update_label: "Actualización automática",
 };
 
 const RU: Strings = Strings {
@@ -831,6 +836,7 @@ const RU: Strings = Strings {
     sys_battery_label: "Батарея ноутбука / ИБП",
     updated_title: "BatTray обновлён",
     updated_body_prefix: "Успешно обновлено до",
+    auto_update_label: "Автоустановка обновлений",
 };
 
 const JA: Strings = Strings {
@@ -954,6 +960,7 @@ const JA: Strings = Strings {
     sys_battery_label: "ノートPC / UPS バッテリー",
     updated_title: "BatTray 更新完了",
     updated_body_prefix: "最新バージョンに更新されました:",
+    auto_update_label: "自動アップデート",
 };
 
 pub fn tr() -> &'static Strings {

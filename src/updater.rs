@@ -607,15 +607,37 @@ pub fn cleanup_old_binary() {
     let _ = std::fs::remove_file(std::path::PathBuf::from(old_os));
 }
 
+/// Returns `true` when the running binary looks like a local `cargo` build (`target\debug` or `target\release`).
+pub fn is_current_exe_dev_build() -> bool {
+    std::env::current_exe()
+        .map(|p| crate::config::is_dev_build_path(&p.to_string_lossy()))
+        .unwrap_or(true)
+}
+
+/// Returns `true` when enough time has elapsed (or clock jumped backward) to run a background update check.
+pub fn is_update_check_due(now: u64, last: u64, interval_secs: u64) -> bool {
+    now == 0
+        || last == 0
+        || now.saturating_sub(last) >= interval_secs
+        || last > now.saturating_add(interval_secs)
+}
+
 /// Download `battray.exe` and `SHA256SUMS.txt` from GitHub Releases, verify SHA-256,
 /// atomically swap the running executable, and relaunch with `--wait-update`.
-pub fn download_and_install_update(info: &UpdateInfo) -> SelfUpdateResult {
+pub fn download_and_install_update(
+    info: &UpdateInfo,
+    open_browser_on_fallback: bool,
+) -> SelfUpdateResult {
     let Ok(current_exe) = std::env::current_exe() else {
-        open_url_in_browser(&info.release_url);
+        if open_browser_on_fallback {
+            open_url_in_browser(&info.release_url);
+        }
         return SelfUpdateResult::OpenedBrowserFallback;
     };
     if crate::config::is_dev_build_path(&current_exe.to_string_lossy()) {
-        open_url_in_browser(&info.release_url);
+        if open_browser_on_fallback {
+            open_url_in_browser(&info.release_url);
+        }
         return SelfUpdateResult::OpenedBrowserFallback;
     }
 
@@ -629,7 +651,9 @@ pub fn download_and_install_update(info: &UpdateInfo) -> SelfUpdateResult {
             0,
         )
     }) else {
-        open_url_in_browser(&info.release_url);
+        if open_browser_on_fallback {
+            open_url_in_browser(&info.release_url);
+        }
         return SelfUpdateResult::Failed;
     };
 
@@ -647,23 +671,31 @@ pub fn download_and_install_update(info: &UpdateInfo) -> SelfUpdateResult {
     );
 
     let Some(sums_bytes) = download_https_bytes(&session, &sums_url, 16 * 1024) else {
-        open_url_in_browser(&info.release_url);
+        if open_browser_on_fallback {
+            open_url_in_browser(&info.release_url);
+        }
         return SelfUpdateResult::Failed;
     };
     let Some(expected_hex) = parse_sha256sums_for_exe(&String::from_utf8_lossy(&sums_bytes)) else {
-        open_url_in_browser(&info.release_url);
+        if open_browser_on_fallback {
+            open_url_in_browser(&info.release_url);
+        }
         return SelfUpdateResult::Failed;
     };
 
     let Some(exe_bytes) = download_https_bytes(&session, &exe_url, 16 * 1024 * 1024) else {
-        open_url_in_browser(&info.release_url);
+        if open_browser_on_fallback {
+            open_url_in_browser(&info.release_url);
+        }
         return SelfUpdateResult::Failed;
     };
     if exe_bytes.len() < 100_000
         || !exe_bytes.starts_with(b"MZ")
         || sha256_hex(&exe_bytes) != expected_hex
     {
-        open_url_in_browser(&info.release_url);
+        if open_browser_on_fallback {
+            open_url_in_browser(&info.release_url);
+        }
         return SelfUpdateResult::Failed;
     }
 
@@ -677,20 +709,26 @@ pub fn download_and_install_update(info: &UpdateInfo) -> SelfUpdateResult {
 
     if std::fs::write(&new_path, &exe_bytes).is_err() {
         let _ = std::fs::remove_file(&new_path);
-        open_url_in_browser(&info.release_url);
+        if open_browser_on_fallback {
+            open_url_in_browser(&info.release_url);
+        }
         return SelfUpdateResult::OpenedBrowserFallback;
     }
     let _ = std::fs::remove_file(&old_path);
 
     if std::fs::rename(&current_exe, &old_path).is_err() {
         let _ = std::fs::remove_file(&new_path);
-        open_url_in_browser(&info.release_url);
+        if open_browser_on_fallback {
+            open_url_in_browser(&info.release_url);
+        }
         return SelfUpdateResult::OpenedBrowserFallback;
     }
     if std::fs::rename(&new_path, &current_exe).is_err() {
         let _ = std::fs::rename(&old_path, &current_exe);
         let _ = std::fs::remove_file(&new_path);
-        open_url_in_browser(&info.release_url);
+        if open_browser_on_fallback {
+            open_url_in_browser(&info.release_url);
+        }
         return SelfUpdateResult::OpenedBrowserFallback;
     }
 
@@ -703,7 +741,9 @@ pub fn download_and_install_update(info: &UpdateInfo) -> SelfUpdateResult {
     } else {
         let _ = std::fs::remove_file(&current_exe);
         let _ = std::fs::rename(&old_path, &current_exe);
-        open_url_in_browser(&info.release_url);
+        if open_browser_on_fallback {
+            open_url_in_browser(&info.release_url);
+        }
         SelfUpdateResult::Failed
     }
 }
@@ -775,5 +815,16 @@ mod tests {
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_string())
         );
         assert_eq!(parse_sha256sums_for_exe("invalid  other.exe\n"), None);
+    }
+
+    #[test]
+    fn update_check_due_handles_intervals_and_clock_jumps() {
+        let interval = 21_600;
+        assert!(is_update_check_due(0, 1000, interval));
+        assert!(is_update_check_due(1000, 0, interval));
+        assert!(!is_update_check_due(10_000, 1_000, interval));
+        assert!(is_update_check_due(22_600, 1_000, interval));
+        assert!(is_update_check_due(30_000, 1_000, interval));
+        assert!(is_update_check_due(1_000, 30_000, interval));
     }
 }
