@@ -58,7 +58,17 @@ jobs:
           $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           $zipPath = "target/release/battray-$ver-x64.zip"
           Compress-Archive -Path "target/release/battray.exe" -DestinationPath $zipPath -Force
-          Write-Output "Add-on zip: $zipPath ($((Get-Item $zipPath).Length) bytes)"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath))
+          try {
+            $entries = $zip.Entries | ForEach-Object { $_.FullName }
+          } finally {
+            $zip.Dispose()
+          }
+          if ($entries -notcontains "battray.exe") {
+            throw "rustyfiles add-on zip must contain battray.exe at archive root (got: $($entries -join ', '))"
+          }
+          Write-Output "Add-on zip verified: $zipPath ($((Get-Item $zipPath).Length) bytes)"
 
       - name: Generate SHA-256 checksum
         shell: pwsh

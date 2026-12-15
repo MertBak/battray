@@ -49,3 +49,12 @@ src/
    cargo test
    cargo build --release
    ```
+
+## Windows & rustyfiles Compatibility Checklist
+
+Every release must remain compatible with both standard Windows Explorer and [rustyfiles](https://github.com/gelenmedya/rustyfiles):
+
+- **Taskbar Docking (`src/taskbar_bar.rs`)**: Only `SetParent` into a visible `Shell_TrayWnd` owned by `explorer.exe`. When `rustyfiles` hides or replaces Explorer, fall back cleanly to floating `rcWork` positioning above the dock.
+- **Fullscreen Detection (`src/taskbar_bar.rs`)**: Keep `rustyfiles.exe` and `rustyfiles-shellguard.exe` in `is_shell_exe_name` so dock islands, panels, and the switcher never hide BatTray.
+- **`trayhost` Callbacks (`src/main.rs`)**: Keep `NIN_SELECT`, `NIN_KEYSELECT`, and `WM_CONTEXTMENU` handled on `WM_APP_TRAY_CALLBACK`.
+- **Release Packaging (`.github/workflows/ci.yml` + `scripts/sync-manifests.ps1`)**: Ship `battray.exe`, `BatTray-Setup.exe`, `battray-<ver>-x64.zip` (with `battray.exe` at archive root, verified by CI), and `SHA256SUMS.txt`, then run `.\scripts\sync-manifests.ps1 -Tag v<ver>` to update both `bucket/battray.json` and `packaging/rustyfiles-addon.json`.
