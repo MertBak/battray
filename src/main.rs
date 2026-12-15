@@ -1345,7 +1345,6 @@ fn main() {
             );
         }
         sync_global_hotkey(hwnd, config.global_hotkey_enabled);
-        let needs_fallback_hook = bar.as_ref().is_some_and(|b| !b.is_docked());
 
         let mut tray = TrayManager::new(hwnd);
         tray.sync(&[], &config);
@@ -1393,20 +1392,16 @@ fn main() {
             app.start_update_check(hwnd, false, 6);
         }
 
-        // Only register a WinEvent hook if native Shell_TrayWnd docking fell back to topmost popup mode
-        let win_hook = if needs_fallback_hook {
-            SetWinEventHook(
-                EVENT_SYSTEM_FOREGROUND,
-                EVENT_SYSTEM_CAPTUREEND,
-                null_mut(),
-                Some(shell_win_event_proc),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-            )
-        } else {
-            null_mut()
-        };
+        // Keep a lightweight WinEvent hook active so Z-order reasserts even if rustyfiles starts after BatTray
+        let win_hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_CAPTUREEND,
+            null_mut(),
+            Some(shell_win_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
 
         // Lightweight anchor check timer (handles tray width shifts, DPI/theme updates, Explorer restarts)
         SetTimer(hwnd, TIMER_BAR_ANCHOR, 500, None);

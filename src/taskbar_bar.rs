@@ -11,9 +11,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush,
     DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
     DeleteObject, DrawTextW, Ellipse, EnumDisplayMonitors, FW_SEMIBOLD, GetDC, GetMonitorInfoW,
-    GetStockObject, HDC, HMONITOR, HOLLOW_BRUSH, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromWindow, MoveToEx, PS_SOLID, ReleaseDC, RoundRect, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    GetStockObject, GetWindowRgnBox, HDC, HMONITOR, HOLLOW_BRUSH, LineTo, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromWindow, MoveToEx, PS_SOLID, ReleaseDC, RoundRect, SelectObject,
+    SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
@@ -27,16 +27,16 @@ use windows_sys::Win32::UI::Shell::{
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, FindWindowW, GW_CHILD,
-    GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetClassNameW, GetForegroundWindow,
-    GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-    HWND_TOP, HWND_TOPMOST, IDC_HAND, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
-    PostMessageW, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowLongW,
-    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINDOWPOS, WM_LBUTTONUP,
-    WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, FindWindowExW, FindWindowW,
+    GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetClassNameW,
+    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IDC_HAND, IsWindow, IsWindowVisible,
+    KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetParent, SetTimer, SetWindowLongPtrW,
+    SetWindowLongW, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINDOWPOS,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING,
+    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::config::{TaskbarPosition, TaskbarScale, TaskbarStyle, is_system_light_theme};
@@ -573,7 +573,11 @@ impl TaskbarWidget {
                 return None;
             }
 
-            let docked_parent = try_dock_into_taskbar(hwnd, null_mut());
+            let docked_parent = if enumerate_rustyfiles_taskbars().0.is_empty() {
+                try_dock_into_taskbar(hwnd, null_mut())
+            } else {
+                null_mut()
+            };
 
             let tip_class_w = to_wide(TIP_CLASS_NAME);
             let tip_wc = WNDCLASSW {
@@ -651,10 +655,6 @@ impl TaskbarWidget {
 
     pub fn is_alive(&self) -> bool {
         !self.hwnd.is_null() && unsafe { IsWindow(self.hwnd) != 0 }
-    }
-
-    pub fn is_docked(&self) -> bool {
-        !self.state.docked_parent.is_null()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -749,7 +749,7 @@ impl TaskbarWidget {
                 self.hide();
                 return;
             }
-        } else if is_fullscreen_active(null_mut()) {
+        } else if is_fullscreen_active(anchor.hwnd) {
             self.hide();
             return;
         }
@@ -757,7 +757,7 @@ impl TaskbarWidget {
             self.redraw_and_anchor(false);
             return;
         }
-        if !anchor.is_explorer || !is_window_above(self.hwnd, anchor.hwnd) {
+        if anchor.hwnd.is_null() || !is_window_above(self.hwnd, anchor.hwnd) {
             unsafe {
                 SetWindowPos(
                     self.hwnd,
@@ -794,8 +794,13 @@ impl TaskbarWidget {
             self.hide();
             return;
         };
-        let (tb_hwnd, tb_rc, tray_rc, dpi) =
-            (anchor.hwnd, anchor.tb_rc, anchor.tray_rc, anchor.dpi);
+        let (tb_hwnd, tb_rc, tray_rc, left_rc, dpi) = (
+            anchor.hwnd,
+            anchor.tb_rc,
+            anchor.tray_rc,
+            anchor.left_rc,
+            anchor.dpi,
+        );
 
         if anchor.is_explorer {
             if self.state.docked_parent != tb_hwnd {
@@ -821,7 +826,8 @@ impl TaskbarWidget {
         let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
         let sf = self.state.bar_scale.factor();
         let tb_h = tb_rc.bottom - tb_rc.top;
-        let raw_bar_h = (((tb_h - scale(10)) as f32) * sf).round() as i32;
+        let ref_h = tb_h.min(scale(48));
+        let raw_bar_h = (((ref_h - scale(10)) as f32) * sf).round() as i32;
         let bar_h = raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)));
 
         let count = self.state.devices.len().min(5);
@@ -843,24 +849,29 @@ impl TaskbarWidget {
 
         let screen_x = match self.state.position {
             TaskbarPosition::Right => {
-                let anchor_right_screen = if !anchor.is_explorer {
-                    tb_rc.right - scale(12)
-                } else if tray_rc.left > tb_rc.left + scale(60) && tray_rc.left < tb_rc.right {
-                    tray_rc.left - scale(8)
-                } else if self.state.monitor_idx == 0 {
-                    tb_rc.right - scale(180)
-                } else {
-                    tb_rc.right - scale(14)
-                };
+                let anchor_right_screen =
+                    if tray_rc.left > tb_rc.left + scale(60) && tray_rc.left < tb_rc.right {
+                        tray_rc.left - scale(8)
+                    } else if !anchor.is_explorer {
+                        tb_rc.right - scale(12)
+                    } else if self.state.monitor_idx == 0 {
+                        tb_rc.right - scale(180)
+                    } else {
+                        tb_rc.right - scale(14)
+                    };
                 (anchor_right_screen - bar_w).max(tb_rc.left + scale(8))
             }
-            TaskbarPosition::Left => (tb_rc.left + scale(12)).min(tb_rc.right - bar_w - scale(8)),
+            TaskbarPosition::Left => {
+                let anchor_left_screen =
+                    if left_rc.right > tb_rc.left && left_rc.right < tb_rc.right - scale(60) {
+                        left_rc.right + scale(8)
+                    } else {
+                        tb_rc.left + scale(12)
+                    };
+                anchor_left_screen.min(tb_rc.right - bar_w - scale(8))
+            }
         };
-        let screen_y = if anchor.is_explorer {
-            tb_rc.top + (tb_h - bar_h) / 2
-        } else {
-            (tb_rc.bottom - bar_h - scale(6)).max(tb_rc.top)
-        };
+        let screen_y = tb_rc.top + (tb_h - bar_h) / 2;
 
         let (x, y) = if is_docked {
             (screen_x - tb_rc.left, screen_y - tb_rc.top)
@@ -880,7 +891,7 @@ impl TaskbarWidget {
             let need_z = if is_docked {
                 GetWindow(tb_hwnd, GW_CHILD) != self.hwnd
             } else {
-                !is_window_above(self.hwnd, tb_hwnd)
+                tb_hwnd.is_null() || !is_window_above(self.hwnd, tb_hwnd)
             };
             if need_show || geom_changed || need_z {
                 let mut flags = SWP_NOACTIVATE;
@@ -1020,8 +1031,216 @@ struct TaskbarAnchor {
     hwnd: HWND,
     tb_rc: RECT,
     tray_rc: RECT,
+    left_rc: RECT,
     dpi: u32,
     is_explorer: bool,
+}
+
+#[derive(Clone, Copy)]
+struct RustyDockWin {
+    hwnd: HWND,
+    glass: RECT,
+    is_backdrop: bool,
+}
+
+fn build_rustyfiles_anchor(
+    mon: RECT,
+    work: RECT,
+    dpi: u32,
+    items: &[RustyDockWin],
+) -> Option<TaskbarAnchor> {
+    if items.is_empty() {
+        return None;
+    }
+    let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
+    let mon_w = (mon.right - mon.left).max(1);
+
+    let backdrop = items.iter().copied().find(|w| w.is_backdrop);
+    let right_island = items
+        .iter()
+        .copied()
+        .filter(|w| {
+            !w.is_backdrop
+                && w.glass.right >= mon.right - scale(80)
+                && (w.glass.right - w.glass.left) < (mon_w * 60) / 100
+        })
+        .max_by_key(|w| w.glass.right);
+    let left_island = items
+        .iter()
+        .copied()
+        .filter(|w| {
+            !w.is_backdrop
+                && w.glass.left <= mon.left + scale(80)
+                && (w.glass.right - w.glass.left) < (mon_w * 60) / 100
+        })
+        .min_by_key(|w| w.glass.left);
+    let any_island = items.iter().copied().find(|w| !w.is_backdrop);
+
+    let side_band = right_island.or(left_island).map(|w| w.glass);
+    let tb_rc = if let Some(sr) = side_band {
+        RECT {
+            left: mon.left,
+            top: sr.top,
+            right: mon.right,
+            bottom: sr.bottom,
+        }
+    } else if let Some(bd) = backdrop {
+        bd.glass
+    } else if work.bottom < mon.bottom && work.bottom > mon.top {
+        RECT {
+            left: mon.left,
+            top: work.bottom,
+            right: mon.right,
+            bottom: mon.bottom,
+        }
+    } else {
+        let isl = any_island?;
+        RECT {
+            left: mon.left,
+            top: isl.glass.top,
+            right: mon.right,
+            bottom: isl.glass.bottom,
+        }
+    };
+
+    let ref_hwnd = right_island
+        .or(left_island)
+        .or(any_island)
+        .or(backdrop)
+        .map(|w| w.hwnd)
+        .unwrap_or(null_mut());
+
+    Some(TaskbarAnchor {
+        hwnd: ref_hwnd,
+        tb_rc,
+        tray_rc: right_island.map(|w| w.glass).unwrap_or(unsafe { zeroed() }),
+        left_rc: left_island.map(|w| w.glass).unwrap_or(unsafe { zeroed() }),
+        dpi,
+        is_explorer: false,
+    })
+}
+
+fn visible_window_rect(hwnd: HWND, win_rc: &RECT) -> RECT {
+    let mut rgn_rc: RECT = unsafe { zeroed() };
+    let rgn_kind = unsafe { GetWindowRgnBox(hwnd, &mut rgn_rc) };
+    if rgn_kind >= 2 && (rgn_rc.right - rgn_rc.left) > 4 && (rgn_rc.bottom - rgn_rc.top) > 4 {
+        RECT {
+            left: win_rc.left + rgn_rc.left,
+            top: win_rc.top + rgn_rc.top,
+            right: win_rc.left + rgn_rc.right,
+            bottom: win_rc.top + rgn_rc.bottom,
+        }
+    } else {
+        *win_rc
+    }
+}
+
+fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, bool) {
+    struct MonBucket {
+        is_primary: bool,
+        mon: RECT,
+        work: RECT,
+        dpi: u32,
+        items: Vec<RustyDockWin>,
+    }
+    struct Collect {
+        buckets: HashMap<isize, MonBucket>,
+        saw_hidden: bool,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let state = unsafe { &mut *(lparam as *mut Collect) };
+        if window_exe_name(hwnd).as_deref() != Some("rustyfiles.exe") {
+            return 1;
+        }
+        let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        if (ex & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW)) != (WS_EX_TOPMOST | WS_EX_TOOLWINDOW) {
+            return 1;
+        }
+        let mut cloaked = 0u32;
+        if unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&mut cloaked as *mut u32) as *mut _,
+                size_of::<u32>() as u32,
+            )
+        } == 0
+            && cloaked != 0
+        {
+            return 1;
+        }
+        let mut win_rc: RECT = unsafe { zeroed() };
+        if unsafe { GetWindowRect(hwnd, &mut win_rc) } == 0 {
+            return 1;
+        }
+        let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut mi: MONITORINFO = unsafe { zeroed() };
+        mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if unsafe { GetMonitorInfoW(hmon, &mut mi) } == 0 {
+            return 1;
+        }
+        let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
+        let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
+        let win_h = win_rc.bottom - win_rc.top;
+        let win_w = win_rc.right - win_rc.left;
+        if win_w <= 0 || win_h <= 0 || win_h > scale(160) {
+            return 1;
+        }
+        if unsafe { IsWindowVisible(hwnd) } == 0 || win_rc.top >= mi.rcMonitor.bottom - 4 {
+            state.saw_hidden = true;
+            return 1;
+        }
+        if win_rc.bottom > mi.rcMonitor.bottom + scale(12)
+            || win_rc.top < mi.rcMonitor.bottom - scale(180)
+        {
+            return 1;
+        }
+
+        let glass = visible_window_rect(hwnd, &win_rc);
+        let glass_w = glass.right - glass.left;
+        let mon_w = (mi.rcMonitor.right - mi.rcMonitor.left).max(1);
+        let mut cls_buf = [0u16; 64];
+        let clen = unsafe { GetClassNameW(hwnd, cls_buf.as_mut_ptr(), cls_buf.len() as i32) };
+        let cls = if clen > 0 {
+            String::from_utf16_lossy(&cls_buf[..clen as usize])
+        } else {
+            String::new()
+        };
+        let is_backdrop = cls == "rustyfiles.DockBackdropGlass"
+            || cls == "rustyfiles.DockBackdropLayered"
+            || glass_w >= (mon_w * 85) / 100;
+
+        let entry = state.buckets.entry(hmon as isize).or_insert(MonBucket {
+            is_primary: (mi.dwFlags & 1) != 0,
+            mon: mi.rcMonitor,
+            work: mi.rcWork,
+            dpi,
+            items: Vec::new(),
+        });
+        entry.items.push(RustyDockWin {
+            hwnd,
+            glass,
+            is_backdrop,
+        });
+        1
+    }
+
+    let mut collect = Collect {
+        buckets: HashMap::new(),
+        saw_hidden: false,
+    };
+    unsafe {
+        EnumWindows(Some(enum_cb), &mut collect as *mut _ as LPARAM);
+    }
+
+    let mut buckets: Vec<MonBucket> = collect.buckets.into_values().collect();
+    buckets.sort_by_key(|b| (!b.is_primary, b.mon.left));
+    let anchors = buckets
+        .into_iter()
+        .filter_map(|b| build_rustyfiles_anchor(b.mon, b.work, b.dpi, &b.items))
+        .collect();
+    (anchors, collect.saw_hidden)
 }
 
 fn find_taskbar_anchor() -> Option<(HWND, RECT, RECT, u32)> {
@@ -1062,6 +1281,7 @@ fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
             hwnd,
             tb_rc,
             tray_rc,
+            left_rc: unsafe { zeroed() },
             dpi,
             is_explorer: true,
         });
@@ -1089,6 +1309,7 @@ fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
                     hwnd: h,
                     tb_rc: rc,
                     tray_rc: zeroed::<RECT>(),
+                    left_rc: zeroed::<RECT>(),
                     dpi,
                     is_explorer: true,
                 });
@@ -1107,17 +1328,17 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
         _rc: *mut RECT,
         lparam: LPARAM,
     ) -> i32 {
-        let out = unsafe { &mut *(lparam as *mut Vec<(bool, RECT)>) };
+        let out = unsafe { &mut *(lparam as *mut Vec<(bool, RECT, RECT)>) };
         let mut mi: MONITORINFO = unsafe { zeroed() };
         mi.cbSize = size_of::<MONITORINFO>() as u32;
         if unsafe { GetMonitorInfoW(hmon, &mut mi) } != 0 {
             let is_primary = (mi.dwFlags & 1) != 0;
-            out.push((is_primary, mi.rcWork));
+            out.push((is_primary, mi.rcMonitor, mi.rcWork));
         }
         1
     }
 
-    let mut raw: Vec<(bool, RECT)> = Vec::new();
+    let mut raw: Vec<(bool, RECT, RECT)> = Vec::new();
     unsafe {
         EnumDisplayMonitors(
             null_mut(),
@@ -1126,29 +1347,50 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
             &mut raw as *mut _ as LPARAM,
         );
     }
-    raw.sort_by_key(|(is_primary, wa)| (!*is_primary, wa.left));
+    raw.sort_by_key(|(is_primary, mon, _)| (!*is_primary, mon.left));
 
     let dpi = unsafe { GetDpiForSystem().max(96) };
-    let band_h = ((46.0 * dpi as f32) / 96.0).round() as i32;
+    let band_h = ((48.0 * dpi as f32) / 96.0).round() as i32;
     raw.into_iter()
-        .map(|(_, wa)| TaskbarAnchor {
-            hwnd: null_mut(),
-            tb_rc: RECT {
-                left: wa.left,
-                top: (wa.bottom - band_h).max(wa.top),
-                right: wa.right,
-                bottom: wa.bottom,
-            },
-            tray_rc: unsafe { zeroed() },
-            dpi,
-            is_explorer: false,
+        .map(|(_, mon, wa)| {
+            let tb_rc = if wa.bottom < mon.bottom && wa.bottom > mon.top {
+                RECT {
+                    left: mon.left,
+                    top: wa.bottom,
+                    right: mon.right,
+                    bottom: mon.bottom,
+                }
+            } else {
+                RECT {
+                    left: wa.left,
+                    top: (wa.bottom - band_h).max(wa.top),
+                    right: wa.right,
+                    bottom: wa.bottom,
+                }
+            };
+            TaskbarAnchor {
+                hwnd: null_mut(),
+                tb_rc,
+                tray_rc: unsafe { zeroed() },
+                left_rc: unsafe { zeroed() },
+                dpi,
+                is_explorer: false,
+            }
         })
         .collect()
 }
 
 fn find_taskbar_for_monitor(monitor_idx: u8) -> Option<TaskbarAnchor> {
-    let mut list = enumerate_taskbars();
+    let (rf_list, rf_hidden) = enumerate_rustyfiles_taskbars();
+    let mut list = if !rf_list.is_empty() {
+        rf_list
+    } else {
+        enumerate_taskbars()
+    };
     if list.is_empty() {
+        if rf_hidden {
+            return None;
+        }
         list = enumerate_monitor_fallback_anchors();
     }
     list.get(monitor_idx as usize)
@@ -1157,6 +1399,10 @@ fn find_taskbar_for_monitor(monitor_idx: u8) -> Option<TaskbarAnchor> {
 }
 
 pub fn taskbar_monitor_count() -> usize {
+    let (rf_list, _) = enumerate_rustyfiles_taskbars();
+    if !rf_list.is_empty() {
+        return rf_list.len();
+    }
     let n = enumerate_taskbars().len();
     if n > 0 {
         n
@@ -2048,5 +2294,125 @@ mod tests {
         assert!(is_shell_exe_name("rustyfiles-shellguard.exe"));
         assert!(is_shell_exe_name("explorer.exe"));
         assert!(!is_shell_exe_name("game.exe"));
+    }
+
+    #[test]
+    fn builds_rustyfiles_anchor_for_one_bar_and_three_island_dock() {
+        let mon = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let work_dock = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1000,
+        };
+        let left_glass = RECT {
+            left: 12,
+            top: 1028,
+            right: 280,
+            bottom: 1076,
+        };
+        let mid_glass = RECT {
+            left: 720,
+            top: 1004,
+            right: 1200,
+            bottom: 1076,
+        };
+        let right_glass = RECT {
+            left: 1710,
+            top: 1028,
+            right: 1908,
+            bottom: 1076,
+        };
+        let backdrop_glass = RECT {
+            left: 0,
+            top: 1000,
+            right: 1920,
+            bottom: 1080,
+        };
+
+        // 1. One Bar / MergeBar mode (backdrop + 3 islands)
+        let one_bar = build_rustyfiles_anchor(
+            mon,
+            work_dock,
+            96,
+            &[
+                RustyDockWin {
+                    hwnd: 1 as HWND,
+                    glass: backdrop_glass,
+                    is_backdrop: true,
+                },
+                RustyDockWin {
+                    hwnd: 2 as HWND,
+                    glass: left_glass,
+                    is_backdrop: false,
+                },
+                RustyDockWin {
+                    hwnd: 3 as HWND,
+                    glass: mid_glass,
+                    is_backdrop: false,
+                },
+                RustyDockWin {
+                    hwnd: 4 as HWND,
+                    glass: right_glass,
+                    is_backdrop: false,
+                },
+            ],
+        )
+        .expect("one-bar anchor");
+        assert!(!one_bar.is_explorer);
+        assert_eq!(one_bar.tb_rc.top, 1028);
+        assert_eq!(one_bar.tb_rc.bottom, 1076);
+        assert_eq!(one_bar.tray_rc.left, 1710);
+        assert_eq!(one_bar.left_rc.right, 280);
+        assert_eq!(one_bar.hwnd, 4 as HWND);
+
+        // 2. 3-Island floating dock mode (no backdrop)
+        let three_island = build_rustyfiles_anchor(
+            mon,
+            work_dock,
+            96,
+            &[
+                RustyDockWin {
+                    hwnd: 2 as HWND,
+                    glass: left_glass,
+                    is_backdrop: false,
+                },
+                RustyDockWin {
+                    hwnd: 3 as HWND,
+                    glass: mid_glass,
+                    is_backdrop: false,
+                },
+                RustyDockWin {
+                    hwnd: 4 as HWND,
+                    glass: right_glass,
+                    is_backdrop: false,
+                },
+            ],
+        )
+        .expect("3-island anchor");
+        assert_eq!(three_island.tb_rc.top, 1028);
+        assert_eq!(three_island.tb_rc.bottom, 1076);
+        assert_eq!(three_island.tray_rc.left, 1710);
+
+        // 3. Backdrop-only fallback
+        let bd_only = build_rustyfiles_anchor(
+            mon,
+            work_dock,
+            96,
+            &[RustyDockWin {
+                hwnd: 1 as HWND,
+                glass: backdrop_glass,
+                is_backdrop: true,
+            }],
+        )
+        .expect("backdrop-only anchor");
+        assert_eq!(bd_only.tb_rc.top, 1000);
+        assert_eq!(bd_only.tb_rc.bottom, 1080);
+        assert_eq!(bd_only.hwnd, 1 as HWND);
     }
 }

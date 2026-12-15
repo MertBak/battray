@@ -23,9 +23,9 @@
 
 Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-| Metric | BatTray v2.4.1 (Release) |
+| Metric | BatTray v2.4.2 (Release) |
 | :--- | :--- |
-| **Executable Size** | **~647.5 KB** (single standalone `.exe` with embedded multi-res icon) |
+| **Executable Size** | **~659.5 KB** (single standalone `.exe` with embedded multi-res icon) |
 | **Private RAM** | **~1.8 – 2.2 MB** (~7 GDI / ~8 USER handles) |
 | **Idle CPU** | **0.0%** (event-driven `Condvar` + Win32 message loop) |
 | **GPU / VRAM** | **0%** (pure CPU per-pixel layered GDI, zero D3D/WebView) |
@@ -65,7 +65,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 
 ## Architecture & Engineering Highlights
 
-- **Windows 11 DWM Z-Order & rustyfiles Shell/Dock Compatibility**: On Windows 11, shell flyouts (Volume, Network, Notification Center) elevate `Shell_TrayWnd` into a privileged DWM Z-order band (`ZBID`), pushing normal `HWND_TOPMOST` popups behind the taskbar. BatTray embeds its layered surface directly inside Explorer's `Shell_TrayWnd` as a `WS_CHILD | WS_EX_LAYERED` window (with automatic `TaskbarCreated` recovery), and automatically detects alternative shells/docks such as **[rustyfiles](https://github.com/gelenmedya/rustyfiles)** — undocking cleanly into a floating work-area bar above the dock, recognizing `rustyfiles.exe` / `rustyfiles-shellguard.exe` in fullscreen checks, handling `trayhost` (`NIN_SELECT` / `WM_CONTEXTMENU`) callbacks, and shipping a `battray-x.y.z-x64.zip` package + [packaging/rustyfiles-addon.json](packaging/rustyfiles-addon.json) manifest.
+- **Windows 11 DWM Z-Order & rustyfiles Shell/Dock Compatibility**: On Windows 11, shell flyouts (Volume, Network, Notification Center) elevate `Shell_TrayWnd` into a privileged DWM Z-order band (`ZBID`), pushing normal `HWND_TOPMOST` popups behind the taskbar. BatTray embeds its layered surface directly inside Explorer's `Shell_TrayWnd` as a `WS_CHILD | WS_EX_LAYERED` window (with automatic `TaskbarCreated` recovery), and automatically detects **[rustyfiles](https://github.com/gelenmedya/rustyfiles)** — anchoring **directly inside rustyfiles's One Bar / 3-Island Dock** (vertically centered with the side islands, next to the Right/Left island via `GetWindowRgnBox`), hiding/showing with dock auto-hide, recognizing `rustyfiles.exe` / `rustyfiles-shellguard.exe` in fullscreen checks, handling `trayhost` (`NIN_SELECT` / `WM_CONTEXTMENU`) callbacks, and shipping a `battray-x.y.z-x64.zip` package + [packaging/rustyfiles-addon.json](packaging/rustyfiles-addon.json) manifest.
 - **Per-Pixel Alpha Software Compositing**: GDI text and 2×-supersampled vector device glyphs are rendered into grayscale alpha masks and composited onto a premultiplied 32-bit BGRA canvas pushed via `UpdateLayeredWindow`, achieving crisp anti-aliased visuals over any translucent/Mica taskbar with 0% GPU usage.
 - **Non-Blocking Hardware Telemetry**: All HID/SetupAPI/BLE GATT queries execute on a dedicated background worker using overlapped async I/O (`CreateFileW` with `FILE_FLAG_OVERLAPPED`) and `HidD_FlushQueue` so the UI message loop never stalls.
 
@@ -74,7 +74,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 ## Quick Start
 
 ### Download & Run
-1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.4.1-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
+1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.4.2-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
    - **Scoop:** `scoop bucket add battray https://github.com/MertBak/battray` then `scoop install battray`
    - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.
