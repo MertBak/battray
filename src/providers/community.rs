@@ -167,9 +167,11 @@ pub(crate) fn parse_keychron_kb_reply(buf: &[u8]) -> Option<(u8, ChargeStatus)> 
 fn is_keychron_mouse_name(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
     l.contains("mouse")
+        || l.contains("m1")
         || l.contains("m2")
         || l.contains("m3")
         || l.contains("m4")
+        || l.contains("m5")
         || l.contains("m6")
         || l.contains("m7")
         || l.contains("lemokey")
@@ -554,5 +556,9 @@ mod tests {
             parse_keychron_kb_reply(&[0xF7, 0x01, 61, 0x00, 0x00, 0x00, 0x00]),
             Some((61, ChargeStatus::Discharging))
         );
+        assert!(is_keychron_mouse_name("Keychron M3 Mini"));
+        assert!(is_keychron_mouse_name("Keychron M5"));
+        assert!(!is_keychron_mouse_name("Keychron Q1 HE"));
+        assert!(!is_keychron_mouse_name("Keychron K2 Max"));
     }
 }

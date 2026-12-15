@@ -592,10 +592,12 @@ struct BarState {
     low_battery_threshold: u8,
     device_thresholds: HashMap<String, u8>,
     position: TaskbarPosition,
+    offset_px: i32,
     monitor_idx: u8,
     bar_scale: TaskbarScale,
     effective_scale: f32,
     has_backdrop: bool,
+    is_vertical: bool,
     pill_bg: bool,
     glass_effect: bool,
     pulse_phase: bool,
@@ -613,10 +615,12 @@ struct BarState {
     last_monochrome: bool,
     last_low_thresh: u8,
     last_position: TaskbarPosition,
+    last_offset_px: i32,
     last_monitor: u8,
     last_scale: TaskbarScale,
     last_effective_scale_pct: i32,
     last_has_backdrop: bool,
+    last_is_vertical: bool,
     last_pill_bg: bool,
     last_glass_effect: bool,
     tip_hwnd: HWND,
@@ -714,10 +718,12 @@ impl TaskbarWidget {
                 low_battery_threshold: 20,
                 device_thresholds: HashMap::new(),
                 position: TaskbarPosition::Right,
+                offset_px: 0,
                 monitor_idx: 0,
                 bar_scale: TaskbarScale::Normal,
                 effective_scale: 1.0,
                 has_backdrop: true,
+                is_vertical: false,
                 pill_bg: true,
                 glass_effect: false,
                 pulse_phase: false,
@@ -735,10 +741,12 @@ impl TaskbarWidget {
                 last_monochrome: false,
                 last_low_thresh: 20,
                 last_position: TaskbarPosition::Right,
+                last_offset_px: 0,
                 last_monitor: 0,
                 last_scale: TaskbarScale::Normal,
                 last_effective_scale_pct: 100,
                 last_has_backdrop: true,
+                last_is_vertical: false,
                 last_pill_bg: true,
                 last_glass_effect: false,
                 tip_hwnd,
@@ -767,6 +775,7 @@ impl TaskbarWidget {
         low_battery_threshold: u8,
         device_thresholds: &HashMap<String, u8>,
         position: TaskbarPosition,
+        offset_px: i32,
         monitor_idx: u8,
     ) {
         self.state.enabled = enabled;
@@ -778,6 +787,7 @@ impl TaskbarWidget {
         self.state.low_battery_threshold = low_battery_threshold;
         self.state.device_thresholds = device_thresholds.clone();
         self.state.position = position;
+        self.state.offset_px = offset_px.clamp(-200, 200);
         self.state.monitor_idx = monitor_idx;
         if !enabled {
             self.hide();
@@ -925,77 +935,145 @@ impl TaskbarWidget {
 
         let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
         let sf = self.state.bar_scale.factor();
-        let tb_h = tb_rc.bottom - tb_rc.top;
-        let dock_scale = if anchor.is_explorer {
-            1.0
-        } else {
-            (tb_h as f32 / scale(48).max(1) as f32).clamp(0.62, 1.35)
-        };
-        let effective_scale = sf * dock_scale;
-        let bar_h = if anchor.is_explorer {
-            let ref_h = tb_h.min(scale(48));
-            let raw_bar_h = (((ref_h - scale(10)) as f32) * sf).round() as i32;
-            raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)))
-        } else if !anchor.has_backdrop {
-            (((tb_h as f32) * sf).round() as i32).clamp(scale(20), tb_h.max(scale(20)))
-        } else {
-            ((((tb_h - scale(4)).max(scale(20)) as f32) * sf).round() as i32)
-                .clamp(scale(20), tb_h.max(scale(20)))
-        };
-
         let use_unified_capsule =
             !is_docked && self.state.pill_bg && (!anchor.has_backdrop || self.state.glass_effect);
-
         let count = self.state.devices.len().min(5);
         let style = self.state.style;
-        let chip_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
-        let pad_x = if use_unified_capsule && !anchor.has_backdrop {
-            scale(11)
-        } else if use_unified_capsule {
-            scale(6)
+        let offset_scaled = scale(self.state.offset_px);
+
+        let (bar_w, bar_h, screen_x, screen_y, effective_scale) = if anchor.is_vertical {
+            let tb_w = (tb_rc.right - tb_rc.left).max(1);
+            let dock_scale = (tb_w as f32 / scale(56).max(1) as f32).clamp(0.65, 1.30);
+            let eff = sf * dock_scale;
+            let bar_w = if !anchor.has_backdrop {
+                (((tb_w as f32) * sf).round() as i32).clamp(scale(42), scale(88))
+            } else {
+                ((((tb_w - scale(4)).max(scale(42)) as f32) * sf).round() as i32)
+                    .clamp(scale(42), tb_w.max(scale(42)))
+            };
+            let chip_h = ((scale(match style {
+                TaskbarStyle::PercentOnly => 26,
+                TaskbarStyle::Compact => 38,
+                TaskbarStyle::Full => 44,
+            }) as f32)
+                * eff)
+                .round() as i32;
+            let pad_y = if use_unified_capsule {
+                scale(9)
+            } else {
+                scale(4)
+            };
+            let chip_gap = scale(4);
+            let bar_h = if count == 0 {
+                scale(48)
+            } else {
+                pad_y * 2 + (count as i32) * chip_h + ((count as i32 - 1).max(0)) * chip_gap
+            };
+            let base_y = match self.state.position {
+                TaskbarPosition::Right => {
+                    let anchor_bot =
+                        if tray_rc.top > tb_rc.top + scale(60) && tray_rc.top < tb_rc.bottom {
+                            tray_rc.top - scale(8)
+                        } else {
+                            tb_rc.bottom - scale(12)
+                        };
+                    (anchor_bot - bar_h).max(tb_rc.top + scale(8))
+                }
+                TaskbarPosition::Left => {
+                    let anchor_top = if left_rc.bottom > tb_rc.top
+                        && left_rc.bottom < tb_rc.bottom - scale(60)
+                    {
+                        left_rc.bottom + scale(8)
+                    } else {
+                        tb_rc.top + scale(12)
+                    };
+                    anchor_top.min(tb_rc.bottom - bar_h - scale(8))
+                }
+            };
+            let sy = apply_axis_offset(
+                base_y,
+                offset_scaled,
+                tb_rc.top + scale(8),
+                tb_rc.bottom - bar_h - scale(8),
+            );
+            let sx = tb_rc.left + (tb_w - bar_w) / 2;
+            (bar_w, bar_h, sx, sy, eff)
         } else {
-            scale(2)
-        };
-        let bar_w = if count == 0 {
-            ((scale(74) as f32) * dock_scale).round() as i32
-        } else {
-            let sum_w: i32 = self
-                .state
-                .devices
-                .iter()
-                .take(count)
-                .map(|d| chip_width_for(d, dpi, style, effective_scale))
-                .sum();
-            pad_x * 2 + sum_w + ((count as i32 - 1).max(0)) * chip_gap
+            let tb_h = tb_rc.bottom - tb_rc.top;
+            let dock_scale = if anchor.is_explorer {
+                1.0
+            } else {
+                (tb_h as f32 / scale(48).max(1) as f32).clamp(0.62, 1.35)
+            };
+            let eff = sf * dock_scale;
+            let bar_h = if anchor.is_explorer {
+                let ref_h = tb_h.min(scale(48));
+                let raw_bar_h = (((ref_h - scale(10)) as f32) * sf).round() as i32;
+                raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)))
+            } else if !anchor.has_backdrop {
+                (((tb_h as f32) * sf).round() as i32).clamp(scale(20), tb_h.max(scale(20)))
+            } else {
+                ((((tb_h - scale(4)).max(scale(20)) as f32) * sf).round() as i32)
+                    .clamp(scale(20), tb_h.max(scale(20)))
+            };
+
+            let chip_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
+            let pad_x = if use_unified_capsule && !anchor.has_backdrop {
+                scale(11)
+            } else if use_unified_capsule {
+                scale(6)
+            } else {
+                scale(2)
+            };
+            let bar_w = if count == 0 {
+                ((scale(74) as f32) * dock_scale).round() as i32
+            } else {
+                let sum_w: i32 = self
+                    .state
+                    .devices
+                    .iter()
+                    .take(count)
+                    .map(|d| chip_width_for(d, dpi, style, eff))
+                    .sum();
+                pad_x * 2 + sum_w + ((count as i32 - 1).max(0)) * chip_gap
+            };
+
+            let base_x = match self.state.position {
+                TaskbarPosition::Right => {
+                    let anchor_right_screen =
+                        if tray_rc.left > tb_rc.left + scale(60) && tray_rc.left < tb_rc.right {
+                            tray_rc.left - scale(8)
+                        } else if !anchor.is_explorer {
+                            tb_rc.right - scale(12)
+                        } else if self.state.monitor_idx == 0 {
+                            tb_rc.right - scale(180)
+                        } else {
+                            tb_rc.right - scale(14)
+                        };
+                    (anchor_right_screen - bar_w).max(tb_rc.left + scale(8))
+                }
+                TaskbarPosition::Left => {
+                    let anchor_left_screen =
+                        if left_rc.right > tb_rc.left && left_rc.right < tb_rc.right - scale(60) {
+                            left_rc.right + scale(8)
+                        } else {
+                            tb_rc.left + scale(12)
+                        };
+                    anchor_left_screen.min(tb_rc.right - bar_w - scale(8))
+                }
+            };
+            let sx = apply_axis_offset(
+                base_x,
+                offset_scaled,
+                tb_rc.left + scale(8),
+                tb_rc.right - bar_w - scale(8),
+            );
+            let sy = tb_rc.top + (tb_h - bar_h) / 2;
+            (bar_w, bar_h, sx, sy, eff)
         };
         self.state.effective_scale = effective_scale;
         self.state.has_backdrop = anchor.has_backdrop;
-
-        let screen_x = match self.state.position {
-            TaskbarPosition::Right => {
-                let anchor_right_screen =
-                    if tray_rc.left > tb_rc.left + scale(60) && tray_rc.left < tb_rc.right {
-                        tray_rc.left - scale(8)
-                    } else if !anchor.is_explorer {
-                        tb_rc.right - scale(12)
-                    } else if self.state.monitor_idx == 0 {
-                        tb_rc.right - scale(180)
-                    } else {
-                        tb_rc.right - scale(14)
-                    };
-                (anchor_right_screen - bar_w).max(tb_rc.left + scale(8))
-            }
-            TaskbarPosition::Left => {
-                let anchor_left_screen =
-                    if left_rc.right > tb_rc.left && left_rc.right < tb_rc.right - scale(60) {
-                        left_rc.right + scale(8)
-                    } else {
-                        tb_rc.left + scale(12)
-                    };
-                anchor_left_screen.min(tb_rc.right - bar_w - scale(8))
-            }
-        };
-        let screen_y = tb_rc.top + (tb_h - bar_h) / 2;
+        self.state.is_vertical = anchor.is_vertical;
 
         let (x, y) = if is_docked {
             (screen_x - tb_rc.left, screen_y - tb_rc.top)
@@ -1036,11 +1114,13 @@ impl TaskbarWidget {
             || self.state.bar_scale != self.state.last_scale
             || eff_pct != self.state.last_effective_scale_pct
             || anchor.has_backdrop != self.state.last_has_backdrop
+            || anchor.is_vertical != self.state.last_is_vertical
             || self.state.pill_bg != self.state.last_pill_bg
             || self.state.glass_effect != self.state.last_glass_effect
             || self.state.monochrome != self.state.last_monochrome
             || self.state.low_battery_threshold != self.state.last_low_thresh
             || self.state.position != self.state.last_position
+            || self.state.offset_px != self.state.last_offset_px
             || self.state.monitor_idx != self.state.last_monitor;
         if force_redraw
             || geom_changed
@@ -1057,11 +1137,13 @@ impl TaskbarWidget {
             self.state.last_scale = self.state.bar_scale;
             self.state.last_effective_scale_pct = eff_pct;
             self.state.last_has_backdrop = anchor.has_backdrop;
+            self.state.last_is_vertical = anchor.is_vertical;
             self.state.last_pill_bg = self.state.pill_bg;
             self.state.last_glass_effect = self.state.glass_effect;
             self.state.last_monochrome = self.state.monochrome;
             self.state.last_low_thresh = self.state.low_battery_threshold;
             self.state.last_position = self.state.position;
+            self.state.last_offset_px = self.state.offset_px;
             self.state.last_monitor = self.state.monitor_idx;
             paint_layered_bar(
                 self.hwnd,
@@ -1166,6 +1248,7 @@ struct TaskbarAnchor {
     dpi: u32,
     is_explorer: bool,
     has_backdrop: bool,
+    is_vertical: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1173,6 +1256,14 @@ struct RustyDockWin {
     hwnd: HWND,
     glass: RECT,
     is_backdrop: bool,
+    is_right_edge: bool,
+}
+
+fn apply_axis_offset(base: i32, offset_scaled: i32, min_pos: i32, max_pos: i32) -> i32 {
+    if max_pos <= min_pos {
+        return min_pos;
+    }
+    base.saturating_add(offset_scaled).clamp(min_pos, max_pos)
 }
 
 fn build_rustyfiles_anchor(
@@ -1186,6 +1277,53 @@ fn build_rustyfiles_anchor(
     }
     let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
     let mon_w = (mon.right - mon.left).max(1);
+    let has_wide_bottom = items
+        .iter()
+        .any(|w| !w.is_right_edge && (w.glass.right - w.glass.left) >= (mon_w * 40) / 100);
+    let has_right_edge = items.iter().any(|w| w.is_right_edge);
+
+    if has_right_edge && !has_wide_bottom {
+        let right_items: Vec<RustyDockWin> =
+            items.iter().copied().filter(|w| w.is_right_edge).collect();
+        let backdrop = right_items.iter().copied().find(|w| w.is_backdrop);
+        let bottom_island = right_items
+            .iter()
+            .copied()
+            .filter(|w| !w.is_backdrop && w.glass.bottom >= mon.top + scale(100))
+            .max_by_key(|w| w.glass.bottom);
+        let top_island = right_items
+            .iter()
+            .copied()
+            .filter(|w| !w.is_backdrop && w.glass.top <= mon.bottom - scale(100))
+            .min_by_key(|w| w.glass.top);
+        let any_island = right_items.iter().copied().find(|w| !w.is_backdrop);
+
+        let col_rect = any_island.or(backdrop).map(|w| w.glass)?;
+        let tb_rc = RECT {
+            left: col_rect.left,
+            top: mon.top,
+            right: col_rect.right,
+            bottom: mon.bottom,
+        };
+        let ref_hwnd = bottom_island
+            .or(top_island)
+            .or(any_island)
+            .or(backdrop)
+            .map(|w| w.hwnd)
+            .unwrap_or(null_mut());
+        return Some(TaskbarAnchor {
+            hwnd: ref_hwnd,
+            tb_rc,
+            tray_rc: bottom_island
+                .map(|w| w.glass)
+                .unwrap_or(unsafe { zeroed() }),
+            left_rc: top_island.map(|w| w.glass).unwrap_or(unsafe { zeroed() }),
+            dpi,
+            is_explorer: false,
+            has_backdrop: backdrop.is_some(),
+            is_vertical: true,
+        });
+    }
 
     let backdrop = items.iter().copied().find(|w| w.is_backdrop);
     let right_island = items
@@ -1195,6 +1333,7 @@ fn build_rustyfiles_anchor(
             let gw = w.glass.right - w.glass.left;
             let gh = w.glass.bottom - w.glass.top;
             !w.is_backdrop
+                && !w.is_right_edge
                 && gw >= scale(24)
                 && gh >= scale(18)
                 && w.glass.right >= mon.right - scale(80)
@@ -1208,16 +1347,16 @@ fn build_rustyfiles_anchor(
             let gw = w.glass.right - w.glass.left;
             let gh = w.glass.bottom - w.glass.top;
             !w.is_backdrop
+                && !w.is_right_edge
                 && gw >= scale(24)
                 && gh >= scale(18)
                 && w.glass.left <= mon.left + scale(80)
                 && gw < (mon_w * 60) / 100
         })
         .min_by_key(|w| w.glass.left);
-    let any_island = items
-        .iter()
-        .copied()
-        .find(|w| !w.is_backdrop && (w.glass.right - w.glass.left) >= scale(24));
+    let any_island = items.iter().copied().find(|w| {
+        !w.is_backdrop && !w.is_right_edge && (w.glass.right - w.glass.left) >= scale(24)
+    });
 
     let side_band = right_island.or(left_island).map(|w| w.glass);
     let tb_rc = if let Some(sr) = side_band {
@@ -1261,6 +1400,7 @@ fn build_rustyfiles_anchor(
         dpi,
         is_explorer: false,
         has_backdrop: backdrop.is_some(),
+        is_vertical: false,
     })
 }
 
@@ -1343,25 +1483,38 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, bool) {
         let glass_h = glass.bottom - glass.top;
         let glass_w = glass.right - glass.left;
         let win_h = win_rc.bottom - win_rc.top;
-        if glass_w < scale(24) || glass_h < scale(18) || glass_h > scale(180) {
+        let win_w = win_rc.right - win_rc.left;
+        let is_bottom_band = glass_w >= scale(24)
+            && glass_h >= scale(18)
+            && glass_h <= scale(180)
+            && glass.bottom <= mi.rcMonitor.bottom + scale(12)
+            && glass.top >= mi.rcMonitor.bottom - scale(220);
+        let is_right_band = glass_w >= scale(24)
+            && glass_w <= scale(180)
+            && glass_h >= scale(24)
+            && glass.right <= mi.rcMonitor.right + scale(12)
+            && glass.left >= mi.rcMonitor.right - scale(220)
+            && (glass_h > glass_w || glass.bottom < mi.rcMonitor.bottom - scale(180));
+        if !is_bottom_band && !is_right_band {
             return 1;
         }
-        if unsafe { IsWindowVisible(hwnd) } == 0 || glass.top >= mi.rcMonitor.bottom - 4 {
-            if win_h <= scale(220) {
+        if unsafe { IsWindowVisible(hwnd) } == 0
+            || glass.top >= mi.rcMonitor.bottom - 4
+            || glass.left >= mi.rcMonitor.right - 4
+        {
+            if win_h <= scale(220) || win_w <= scale(220) {
                 state.saw_hidden = true;
             }
             return 1;
         }
-        if glass.bottom > mi.rcMonitor.bottom + scale(12)
-            || glass.top < mi.rcMonitor.bottom - scale(220)
-        {
-            return 1;
-        }
 
         let mon_w = (mi.rcMonitor.right - mi.rcMonitor.left).max(1);
+        let mon_h = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(1);
+        let is_right_edge = !is_bottom_band && is_right_band;
         let is_backdrop = cls == "rustyfiles.DockBackdropGlass"
             || cls == "rustyfiles.DockBackdropLayered"
-            || glass_w >= (mon_w * 85) / 100;
+            || (!is_right_edge && glass_w >= (mon_w * 85) / 100)
+            || (is_right_edge && glass_h >= (mon_h * 75) / 100);
 
         let entry = state.buckets.entry(hmon as isize).or_insert(MonBucket {
             is_primary: (mi.dwFlags & 1) != 0,
@@ -1374,6 +1527,7 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, bool) {
             hwnd,
             glass,
             is_backdrop,
+            is_right_edge,
         });
         1
     }
@@ -1437,6 +1591,7 @@ fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
             dpi,
             is_explorer: true,
             has_backdrop: true,
+            is_vertical: false,
         });
     }
     unsafe {
@@ -1466,6 +1621,7 @@ fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
                     dpi,
                     is_explorer: true,
                     has_backdrop: true,
+                    is_vertical: false,
                 });
             }
         }
@@ -1530,6 +1686,7 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
                 dpi,
                 is_explorer: false,
                 has_backdrop: true,
+                is_vertical: false,
             }
         })
         .collect()
@@ -1754,9 +1911,10 @@ fn paint_layered_bar(
     };
     let chip_gap = s(if compact { 4 } else { 6 });
     let capsule_radius = if use_unified_capsule && is_floating_island {
-        (h as f32 * 0.5).min(s(22) as f32)
+        let min_dim = if state.is_vertical { w } else { h };
+        (min_dim as f32 * 0.5).min(s(22) as f32)
     } else if use_unified_capsule {
-        (s(9) as f32).min(h as f32 * 0.5)
+        (s(9) as f32).min(w.min(h) as f32 * 0.5)
     } else {
         s(7) as f32
     };
@@ -1780,10 +1938,10 @@ fn paint_layered_bar(
 
     if count == 0 {
         let r = RECT {
-            left: pad_x,
-            top: s(1),
-            right: w - pad_x,
-            bottom: h - s(1),
+            left: if state.is_vertical { s(2) } else { pad_x },
+            top: if state.is_vertical { s(6) } else { s(1) },
+            right: w - if state.is_vertical { s(2) } else { pad_x },
+            bottom: h - if state.is_vertical { s(6) } else { s(1) },
         };
         state.chip_rects.push(r);
         let hovered = state.hovered_chip == Some(0);
@@ -1801,7 +1959,8 @@ fn paint_layered_bar(
                 state.glass_effect,
             );
         }
-        let mask = render_text_mask(r.right - r.left, r.bottom - r.top, s(12), "BatTray", true);
+        let empty_lbl = if state.is_vertical { "BT" } else { "BatTray" };
+        let mask = render_text_mask(r.right - r.left, r.bottom - r.top, s(12), empty_lbl, true);
         let (tr, tg, tb) = if light { (45, 45, 55) } else { (220, 222, 230) };
         canvas.blit_mask_rect(
             &mask,
@@ -1814,6 +1973,205 @@ fn paint_layered_bar(
             tb,
             220,
         );
+    } else if state.is_vertical {
+        let sf = state.effective_scale;
+        let pad_y = if use_unified_capsule { s(9) } else { s(4) };
+        let v_gap = s(4);
+        let chip_h = ((s(match style {
+            TaskbarStyle::PercentOnly => 26,
+            TaskbarStyle::Compact => 38,
+            TaskbarStyle::Full => 44,
+        }) as f32)
+            * sf)
+            .round() as i32;
+        let icon_sz = ((s(if compact { 14 } else { 15 }) as f32) * sf)
+            .round()
+            .clamp(10.0, (w - s(10)).max(10) as f32) as i32;
+        let font_px = ((s(12) as f32) * sf)
+            .round()
+            .clamp(9.0, (w - s(10)).max(9) as f32) as i32;
+        let mut cursor_y = pad_y;
+
+        for (i, dev) in state.devices.iter().take(count).enumerate() {
+            let r = RECT {
+                left: s(3),
+                top: cursor_y,
+                right: w - s(3),
+                bottom: cursor_y + chip_h,
+            };
+            cursor_y += chip_h + v_gap;
+            state.chip_rects.push(r);
+
+            let dev_low_thresh = state
+                .device_thresholds
+                .get(&dev.id)
+                .copied()
+                .unwrap_or(low_thresh);
+            let is_low = !dev.is_charging()
+                && !dev.is_sleeping()
+                && matches!(dev.percent, Some(p) if p <= dev_low_thresh);
+            let is_critical_pulse = state.pulse_phase
+                && !dev.is_charging()
+                && !dev.is_sleeping()
+                && matches!(dev.percent, Some(p) if p <= 10);
+            let hovered = state.hovered_chip == Some(i);
+            if !use_unified_capsule || hovered || is_low {
+                draw_chip_bg(
+                    &mut canvas,
+                    &r,
+                    radius,
+                    light,
+                    hovered,
+                    is_low,
+                    is_critical_pulse,
+                    state.pill_bg && !use_unified_capsule,
+                    is_floating_island && !use_unified_capsule,
+                    state.glass_effect,
+                );
+            }
+            if use_unified_capsule && i + 1 < count {
+                let sep_y = (r.bottom + v_gap / 2) as f32;
+                let sep_w = (w as f32 * 0.56).max(s(16) as f32);
+                let sep_x0 = (w as f32 - sep_w) * 0.5;
+                let (sr, sg, sb, sa) = if light {
+                    (0, 0, 0, 24)
+                } else {
+                    (255, 255, 255, 32)
+                };
+                canvas.fill_rounded_rect(
+                    sep_x0,
+                    sep_y - 0.5,
+                    sep_x0 + sep_w,
+                    sep_y + 0.5,
+                    0.5,
+                    sr,
+                    sg,
+                    sb,
+                    sa,
+                );
+            }
+
+            let (br, bg_c, bb) = if state.monochrome && !is_low {
+                if light { (36, 36, 44) } else { (236, 238, 244) }
+            } else {
+                battery_bar_rgb(dev.percent, dev.status)
+            };
+            let label = match dev.percent {
+                Some(p) if dev.is_charging() => format!("⚡{}%", p),
+                Some(p) => format!("{}%", p),
+                None => "—".to_string(),
+            };
+            let (tr, tg, tb, ta) = if is_low {
+                if light {
+                    (220, 38, 38, 255)
+                } else {
+                    (252, 165, 165, 255)
+                }
+            } else if dev.is_sleeping() {
+                if light {
+                    (110, 115, 128, 210)
+                } else {
+                    (170, 175, 188, 210)
+                }
+            } else if dev.is_charging() && !state.monochrome {
+                if light {
+                    (2, 132, 199, 255)
+                } else {
+                    (125, 211, 252, 255)
+                }
+            } else if light {
+                (24, 24, 28, 255)
+            } else {
+                (248, 248, 252, 255)
+            };
+
+            if style == TaskbarStyle::PercentOnly {
+                let txt_w = (r.right - r.left - s(4)).max(s(22));
+                let txt_h = (r.bottom - r.top - s(2)).max(s(14));
+                let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, true);
+                canvas.blit_mask_rect(
+                    &txt_mask,
+                    txt_w,
+                    txt_h,
+                    r.left + s(2),
+                    r.top + s(1),
+                    tr,
+                    tg,
+                    tb,
+                    ta,
+                );
+                continue;
+            }
+
+            let icon_x = (w - icon_sz) / 2;
+            let icon_y = r.top + s(3);
+            let icon_mask = render_icon_mask(icon_sz, dev.kind);
+            let (ir, ig, ib, ia) = if is_low {
+                (248, 113, 113, 255)
+            } else if dev.is_sleeping() {
+                if light {
+                    (110, 115, 128, 200)
+                } else {
+                    (165, 170, 184, 200)
+                }
+            } else if dev.is_charging() && !state.monochrome {
+                (56, 189, 248, 255)
+            } else if light {
+                (28, 28, 34, 245)
+            } else {
+                (244, 244, 248, 245)
+            };
+            canvas.blit_mask_rect(&icon_mask, icon_sz, icon_sz, icon_x, icon_y, ir, ig, ib, ia);
+
+            let txt_y = icon_y + icon_sz + s(1);
+            let bar_reserve = if style == TaskbarStyle::Full {
+                s(5)
+            } else {
+                s(1)
+            };
+            let txt_w = (r.right - r.left - s(4)).max(s(22));
+            let txt_h = (r.bottom - bar_reserve - txt_y).max(s(12));
+            let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, true);
+            canvas.blit_mask_rect(
+                &txt_mask,
+                txt_w,
+                txt_h,
+                r.left + s(2),
+                txt_y,
+                tr,
+                tg,
+                tb,
+                ta,
+            );
+
+            if style == TaskbarStyle::Full {
+                let bar_x0 = (r.left + s(6)) as f32;
+                let bar_x1 = (r.right - s(6)) as f32;
+                let bar_y1 = (r.bottom - s(2)) as f32;
+                let bar_y0 = bar_y1 - s(2).max(2) as f32;
+                let (tkr, tkg, tkb, tka) = if light {
+                    (0, 0, 0, 38)
+                } else {
+                    (255, 255, 255, 42)
+                };
+                canvas.fill_rounded_rect(bar_x0, bar_y0, bar_x1, bar_y1, 1.0, tkr, tkg, tkb, tka);
+                if let Some(p) = dev.percent {
+                    let full_w = bar_x1 - bar_x0;
+                    let fill_w = (full_w * (p as f32 / 100.0)).max(3.0).min(full_w);
+                    canvas.fill_rounded_rect(
+                        bar_x0,
+                        bar_y0,
+                        bar_x0 + fill_w,
+                        bar_y1,
+                        1.0,
+                        br,
+                        bg_c,
+                        bb,
+                        245,
+                    );
+                }
+            }
+        }
     } else {
         let sf = state.effective_scale;
         let icon_sz = ((s(if compact { 16 } else { 17 }) as f32) * sf).round() as i32;
@@ -2596,21 +2954,25 @@ mod tests {
                     hwnd: 1 as HWND,
                     glass: backdrop_glass,
                     is_backdrop: true,
+                    is_right_edge: false,
                 },
                 RustyDockWin {
                     hwnd: 2 as HWND,
                     glass: left_glass,
                     is_backdrop: false,
+                    is_right_edge: false,
                 },
                 RustyDockWin {
                     hwnd: 3 as HWND,
                     glass: mid_glass,
                     is_backdrop: false,
+                    is_right_edge: false,
                 },
                 RustyDockWin {
                     hwnd: 4 as HWND,
                     glass: right_glass,
                     is_backdrop: false,
+                    is_right_edge: false,
                 },
             ],
         )
@@ -2639,21 +3001,25 @@ mod tests {
                     hwnd: 2 as HWND,
                     glass: left_glass,
                     is_backdrop: false,
+                    is_right_edge: false,
                 },
                 RustyDockWin {
                     hwnd: 3 as HWND,
                     glass: mid_glass,
                     is_backdrop: false,
+                    is_right_edge: false,
                 },
                 RustyDockWin {
                     hwnd: 4 as HWND,
                     glass: right_glass,
                     is_backdrop: false,
+                    is_right_edge: false,
                 },
                 RustyDockWin {
                     hwnd: 5 as HWND,
                     glass: corner_glass,
                     is_backdrop: false,
+                    is_right_edge: false,
                 },
             ],
         )
@@ -2673,11 +3039,57 @@ mod tests {
                 hwnd: 1 as HWND,
                 glass: backdrop_glass,
                 is_backdrop: true,
+                is_right_edge: false,
             }],
         )
         .expect("backdrop-only anchor");
+        assert!(!bd_only.is_vertical);
         assert_eq!(bd_only.tb_rc.top, 1000);
         assert_eq!(bd_only.tb_rc.bottom, 1080);
         assert_eq!(bd_only.hwnd, 1 as HWND);
+
+        // 4. Right-edge vertical dock mode
+        let v_top = RECT {
+            left: 1860,
+            top: 12,
+            right: 1912,
+            bottom: 240,
+        };
+        let v_bot = RECT {
+            left: 1860,
+            top: 860,
+            right: 1912,
+            bottom: 1068,
+        };
+        let vert = build_rustyfiles_anchor(
+            mon,
+            mon,
+            96,
+            &[
+                RustyDockWin {
+                    hwnd: 10 as HWND,
+                    glass: v_top,
+                    is_backdrop: false,
+                    is_right_edge: true,
+                },
+                RustyDockWin {
+                    hwnd: 11 as HWND,
+                    glass: v_bot,
+                    is_backdrop: false,
+                    is_right_edge: true,
+                },
+            ],
+        )
+        .expect("vertical right-edge anchor");
+        assert!(vert.is_vertical);
+        assert_eq!(vert.tb_rc.left, 1860);
+        assert_eq!(vert.tb_rc.right, 1912);
+        assert_eq!(vert.tray_rc.top, 860);
+        assert_eq!(vert.left_rc.bottom, 240);
+
+        // 5. Axis offset clamping
+        assert_eq!(apply_axis_offset(500, -40, 100, 900), 460);
+        assert_eq!(apply_axis_offset(110, -40, 100, 900), 100);
+        assert_eq!(apply_axis_offset(890, 40, 100, 900), 900);
     }
 }

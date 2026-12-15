@@ -7,6 +7,7 @@ use crate::model::{BatteryEta, ChargeStatus, DeviceKind};
 const MAX_SAMPLES: usize = 96;
 const MAX_SPARKLINE_POINTS: usize = 12;
 const SEVEN_DAYS_SECS: u64 = 7 * 24 * 3600;
+const THIRTY_DAYS_SECS: u64 = 30 * 24 * 3600;
 const ONE_DAY_SECS: u64 = 24 * 3600;
 const CHARGE_EVENT_DEBOUNCE_SECS: u64 = 1800;
 const MIN_RATE_PCT_PER_HR: f32 = 0.15;
@@ -19,6 +20,7 @@ pub struct DeviceStats {
     pub samples_24h: Vec<u8>,
     pub samples_7d: Vec<u8>,
     pub weekly_charges: u16,
+    pub avg_charge_days: Option<f32>,
     pub daily_drain_pct: Option<f32>,
     #[allow(dead_code)]
     pub is_measured: bool,
@@ -483,6 +485,7 @@ impl BatteryHistory {
             .filter(|&&t| t >= cutoff_7d)
             .count()
             .min(u16::MAX as usize) as u16;
+        let avg_charge_days = compute_avg_charge_days(&entry.charge_events);
         let is_measured = entry.drain_pct_per_hour.is_some();
         let eff_rate = entry
             .drain_pct_per_hour
@@ -491,14 +494,37 @@ impl BatteryHistory {
             samples_24h: downsample_points(&raw_24h, 24),
             samples_7d: downsample_points(&raw_7d, 28),
             weekly_charges,
+            avg_charge_days,
             daily_drain_pct: Some(eff_rate * 24.0),
             is_measured,
         }
     }
 }
 
+fn compute_avg_charge_days(events: &[u64]) -> Option<f32> {
+    if events.len() < 2 {
+        return None;
+    }
+    let mut sorted = events.to_vec();
+    sorted.sort_unstable();
+    let mut total_secs = 0u64;
+    let mut gaps = 0u32;
+    for w in sorted.windows(2) {
+        let diff = w[1].saturating_sub(w[0]);
+        if diff > 0 {
+            total_secs += diff;
+            gaps += 1;
+        }
+    }
+    if gaps == 0 {
+        return None;
+    }
+    let avg_days = (total_secs as f64 / gaps as f64 / ONE_DAY_SECS as f64) as f32;
+    (0.1..=60.0).contains(&avg_days).then_some(avg_days)
+}
+
 fn record_charge_event(events: &mut Vec<u64>, now_unix: u64) -> bool {
-    let cutoff = now_unix.saturating_sub(SEVEN_DAYS_SECS);
+    let cutoff = now_unix.saturating_sub(THIRTY_DAYS_SECS);
     events.retain(|&t| t >= cutoff);
     if events
         .last()
@@ -861,5 +887,28 @@ mod tests {
         assert_eq!(st.weekly_charges, 2);
         assert!(st.samples_24h.len() >= 3);
         assert!(st.daily_drain_pct.is_some());
+    }
+
+    #[test]
+    fn computes_avg_charge_days_across_multi_day_intervals() {
+        let mut hist = BatteryHistory::ephemeral();
+        let key = "Mouse:cycle";
+        let day = ONE_DAY_SECS;
+        // Charge at day 10, day 14 (+4d), day 18 (+4d), day 22 (+4d)
+        for &ts in &[10 * day, 14 * day, 18 * day, 22 * day] {
+            hist.record_and_compute(
+                key,
+                DeviceKind::Mouse,
+                "Cycle Mouse",
+                ts,
+                Some(25),
+                ChargeStatus::Charging,
+            );
+        }
+        let st = hist.stats_for(key, DeviceKind::Mouse, "Cycle Mouse", 23 * day);
+        // Last 7 days (16d..23d) has 2 events (day 18, day 22)
+        assert_eq!(st.weekly_charges, 2);
+        let avg = st.avg_charge_days.expect("avg_charge_days should be Some");
+        assert!((avg - 4.0).abs() < 0.01, "expected ~4.0d, got {}", avg);
     }
 }

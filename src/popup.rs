@@ -41,18 +41,19 @@ use crate::icon::{battery_bar_rgb, kind_accent_rgb};
 use crate::model::{BatteryEta, ChargeStatus, DeviceBattery, DeviceKind};
 use crate::tray::{
     CMD_ACCENT_AUTO, CMD_ACCENT_CYAN, CMD_ACCENT_GREEN, CMD_ACCENT_ORANGE, CMD_ACCENT_PURPLE,
-    CMD_ACCENT_ROSE, CMD_CHECK_UPDATES, CMD_CLEAR_SOUND, CMD_DEV_DOWN_BASE, CMD_DEV_RENAME_BASE,
-    CMD_DEV_THRESH_BASE, CMD_DEV_UP_BASE, CMD_EXPORT_CONFIG, CMD_IMPORT_CONFIG, CMD_INTERVAL_30,
-    CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN,
-    CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
-    CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_OPEN_UPDATE, CMD_PICK_SOUND,
-    CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL,
-    CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_THEME_AUTO,
-    CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART,
-    CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON,
-    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY,
-    CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL,
-    CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
+    CMD_ACCENT_ROSE, CMD_CHECK_UPDATES, CMD_CLEAR_SOUND, CMD_DEV_DOWN_BASE, CMD_DEV_ICON_BASE,
+    CMD_DEV_RENAME_BASE, CMD_DEV_THRESH_BASE, CMD_DEV_UP_BASE, CMD_EXPORT_CONFIG,
+    CMD_IMPORT_CONFIG, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300,
+    CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR,
+    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE,
+    CMD_OFFSET_0, CMD_OFFSET_M20, CMD_OFFSET_M40, CMD_OFFSET_P20, CMD_OFFSET_P40, CMD_OPEN_UPDATE,
+    CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_SCALE_LARGE,
+    CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT,
+    CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE,
+    CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_CONNECT_NOTIFY,
+    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING,
+    CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES,
+    CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
 };
 use crate::updater::UpdateInfo;
 
@@ -247,6 +248,7 @@ enum HoverTarget {
     MultiToggle,
     SettingsTab(SettingsTab),
     Card(usize),
+    CardIcon(usize),
     CardUp(usize),
     CardDown(usize),
     CardRename(usize),
@@ -284,6 +286,7 @@ struct PopupState {
     bar_toggle_rect: RECT,
     tab_rects: [RECT; 3],
     card_rects: Vec<RECT>,
+    card_icon_rects: Vec<Option<RECT>>,
     card_up_rects: Vec<Option<RECT>>,
     card_down_rects: Vec<Option<RECT>>,
     card_rename_rects: Vec<Option<RECT>>,
@@ -358,6 +361,7 @@ impl PopupWindow {
                 bar_toggle_rect: zeroed(),
                 tab_rects: [zeroed(); 3],
                 card_rects: Vec::new(),
+                card_icon_rects: Vec::new(),
                 card_up_rects: Vec::new(),
                 card_down_rects: Vec::new(),
                 card_rename_rects: Vec::new(),
@@ -495,7 +499,7 @@ fn compute_popup_size(state: &PopupState, dpi: u32) -> (i32, i32) {
         PopupView::Settings => {
             let extra_mon = if state.monitor_count > 1 { s(34) } else { 0 };
             let total_h = match state.settings_tab {
-                SettingsTab::Appearance => s(486) + extra_mon,
+                SettingsTab::Appearance => s(520) + extra_mon,
                 SettingsTab::Notifications => s(382),
                 SettingsTab::System => s(412),
             };
@@ -702,6 +706,14 @@ unsafe extern "system" fn popup_wnd_proc(
                         );
                     }
                 }
+                HoverTarget::CardIcon(idx) => unsafe {
+                    PostMessageW(
+                        state.owner_hwnd,
+                        WM_APP_POPUP_COMMAND,
+                        (CMD_DEV_ICON_BASE + idx as u32) as usize,
+                        0,
+                    );
+                },
                 HoverTarget::CardThresh(idx) => unsafe {
                     PostMessageW(
                         state.owner_hwnd,
@@ -806,6 +818,11 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
                     && pt_in_rect(r, x, y)
                 {
                     return HoverTarget::CardExpand(i);
+                }
+                if let Some(Some(r)) = state.card_icon_rects.get(i)
+                    && pt_in_rect(r, x, y)
+                {
+                    return HoverTarget::CardIcon(i);
                 }
                 if pt_in_rect(&state.card_rects[i], x, y) {
                     return HoverTarget::Card(i);
@@ -1345,6 +1362,7 @@ unsafe fn paint_devices_view(
 
         // Device cards
         state.card_rects.clear();
+        state.card_icon_rects.clear();
         state.card_up_rects.clear();
         state.card_down_rects.clear();
         state.card_rename_rects.clear();
@@ -1395,6 +1413,7 @@ unsafe fn paint_devices_view(
                 let is_hovered = matches!(
                     state.hover,
                     HoverTarget::Card(i)
+                        | HoverTarget::CardIcon(i)
                         | HoverTarget::CardUp(i)
                         | HoverTarget::CardDown(i)
                         | HoverTarget::CardRename(i)
@@ -1433,7 +1452,13 @@ unsafe fn paint_devices_view(
                         ((kb as u16 + 38 * 4) / 5) as u8,
                     )
                 };
-                draw_round_box(mem_dc, &icon_box, s(8), badge_bg, None);
+                let icon_border = if state.hover == HoverTarget::CardIcon(idx) {
+                    Some(rgb(kr, kg, kb))
+                } else {
+                    None
+                };
+                draw_round_box(mem_dc, &icon_box, s(8), badge_bg, icon_border);
+                state.card_icon_rects.push(Some(icon_box));
                 draw_device_glyph(
                     mem_dc,
                     (icon_box.left + icon_box.right) / 2,
@@ -1798,7 +1823,7 @@ unsafe fn paint_devices_view(
                     let mut left_stat = RECT {
                         left: card_rc.left + s(12),
                         top: card_rc.top + s(170),
-                        right: card_rc.left + s(170),
+                        right: card_rc.left + s(124),
                         bottom: card_rc.bottom - s(6),
                     };
                     draw_text(
@@ -1810,9 +1835,20 @@ unsafe fn paint_devices_view(
                     );
 
                     let chg_count = stats.map(|st| st.weekly_charges).unwrap_or(0);
-                    let chg_str = format!("{}: {}", s_tr.charges_7d_label, chg_count);
+                    let chg_str = if let Some(days) = stats.and_then(|st| st.avg_charge_days) {
+                        format!(
+                            "{}: {} · {}{:.1}{}",
+                            s_tr.charges_7d_label,
+                            chg_count,
+                            s_tr.avg_charge_prefix,
+                            days,
+                            s_tr.avg_charge_suffix
+                        )
+                    } else {
+                        format!("{}: {}", s_tr.charges_7d_label, chg_count)
+                    };
                     let mut right_stat = RECT {
-                        left: card_rc.left + s(170),
+                        left: card_rc.left + s(126),
                         top: card_rc.top + s(170),
                         right: card_rc.right - s(12),
                         bottom: card_rc.bottom - s(6),
@@ -2426,6 +2462,66 @@ unsafe fn paint_settings_view(
                     theme,
                     s,
                 );
+                y += s(34);
+            }
+
+            // Position Offset row (-40 / -20 / 0 / +20 / +40)
+            {
+                let row_rc = RECT {
+                    left: pad_x,
+                    top: y,
+                    right: w - pad_x,
+                    bottom: y + s(30),
+                };
+                draw_round_box(
+                    mem_dc,
+                    &row_rc,
+                    s(8),
+                    theme.card_bg,
+                    Some(theme.card_border),
+                );
+                SelectObject(mem_dc, font_row);
+                let mut l_rc = RECT {
+                    left: row_rc.left + s(10),
+                    top: row_rc.top,
+                    right: row_rc.left + s(128),
+                    bottom: row_rc.bottom,
+                };
+                draw_text(
+                    mem_dc,
+                    s_tr.offset_label,
+                    &mut l_rc,
+                    theme.text_primary,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                SelectObject(mem_dc, font_pill);
+                let pw = s(36);
+                let mut rx = row_rc.right - s(8);
+                for (cmd, val, lbl) in [
+                    (CMD_OFFSET_P40, 40i32, "+40"),
+                    (CMD_OFFSET_P20, 20, "+20"),
+                    (CMD_OFFSET_0, 0, "0"),
+                    (CMD_OFFSET_M20, -20, "-20"),
+                    (CMD_OFFSET_M40, -40, "-40"),
+                ] {
+                    let pr = RECT {
+                        left: rx - pw,
+                        top: row_rc.top + s(4),
+                        right: rx,
+                        bottom: row_rc.bottom - s(4),
+                    };
+                    let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                    draw_pill_btn(
+                        mem_dc,
+                        &pr,
+                        lbl,
+                        state.config.taskbar_offset_px == val,
+                        state.hover == HoverTarget::SettingItem(idx),
+                        theme,
+                        s,
+                    );
+                    rx = pr.left - s(4);
+                }
                 y += s(34);
             }
 

@@ -12,6 +12,9 @@ const COMPX_VENDOR_IDS: &[u16] = &[
     0x373E, // Lamzu
     0x37B0, // Lamzu
     0x3710, // Pulsar (X2/X2H/X3/Xlite Link 8K)
+    0x36A7, // WLMouse (Beast X / Sword X)
+    0x248A, // Telink wireless OEM (Ajazz / MCHOSE / Zaopin / Aula)
+    0x352D, // MCHOSE / CompX wireless variant
     0x25A7, // Areson / Attack Shark / CompX OEM
     0x3555, // CompX OEM variant
 ];
@@ -246,17 +249,47 @@ pub(crate) fn parse_aurora_packet(data: &[u8]) -> Option<(Option<u8>, ChargeStat
 }
 
 fn is_non_mouse_product(prod_lower: &str) -> bool {
-    prod_lower.contains("keyboard")
-        || prod_lower.contains("headset")
+    prod_lower.contains("headset")
         || prod_lower.contains("audio")
         || prod_lower.contains("microphone")
         || prod_lower.contains("gamepad")
         || prod_lower.contains("controller")
 }
 
+fn classify_compx_kind(name: &str) -> DeviceKind {
+    let l = name.to_ascii_lowercase();
+    if l.contains("keyboard")
+        || l.contains("ak820")
+        || l.contains("f75")
+        || l.contains("f87")
+        || l.contains("f99")
+        || l.contains("aula")
+        || l.contains("ajazz ak")
+        || l.contains("k8 ")
+    {
+        DeviceKind::Keyboard
+    } else {
+        DeviceKind::Mouse
+    }
+}
+
+fn fallback_compx_name(vid: u16, pid: u16) -> String {
+    match vid {
+        0x36A7 => format!("WLMouse Wireless Mouse ({:04X}:{:04X})", vid, pid),
+        0x352D => format!("MCHOSE Wireless Mouse ({:04X}:{:04X})", vid, pid),
+        0x248A => format!("Wireless Gaming Device ({:04X}:{:04X})", vid, pid),
+        _ => format!("Wireless Gaming Mouse ({:04X}:{:04X})", vid, pid),
+    }
+}
+
 fn matches_brand_name(prod_lower: &str) -> bool {
     prod_lower.contains("lamzu")
         || prod_lower.contains("pulsar")
+        || prod_lower.contains("mchose")
+        || prod_lower.contains("wlmouse")
+        || prod_lower.contains("ajazz")
+        || prod_lower.contains("aula")
+        || prod_lower.contains("rawm")
         || prod_lower.contains("attack shark")
         || prod_lower.contains("attackshark")
         || prod_lower.contains("vxe")
@@ -571,7 +604,9 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             continue;
         }
 
-        let is_compx_vid = COMPX_VENDOR_IDS.contains(&dev.vid) || matches_brand_name(&prod_lower);
+        let is_compx_vid = COMPX_VENDOR_IDS.contains(&dev.vid)
+            || (dev.vid == GLORIOUS_VID && dev.usage_page == USAGE_PAGE_COMPX)
+            || matches_brand_name(&prod_lower);
         let is_aurora_vid = AURORA_VENDOR_IDS.contains(&dev.vid) || prod_lower.contains("lamzu");
 
         let reading = if is_compx_vid
@@ -599,14 +634,15 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         let name = if !dev.product.is_empty() {
             dev.product.clone()
         } else {
-            format!("Wireless Gaming Mouse ({:04X}:{:04X})", dev.vid, dev.pid)
+            fallback_compx_name(dev.vid, dev.pid)
         };
+        let kind = classify_compx_kind(&name);
         let connection = infer_connection(&name, status);
 
         out.push(DeviceBattery {
             id: format!("compx:{:04x}:{:04x}", dev.vid, dev.pid),
             name,
-            kind: DeviceKind::Mouse,
+            kind,
             connection,
             percent,
             status,
@@ -739,5 +775,16 @@ mod tests {
             parse_aula_f75_packet(&pkt),
             Some((Some(77), ChargeStatus::Charging))
         );
+    }
+
+    #[test]
+    fn classifies_compx_keyboards_and_new_vendor_ids() {
+        assert!(COMPX_VENDOR_IDS.contains(&0x36A7));
+        assert!(COMPX_VENDOR_IDS.contains(&0x248A));
+        assert!(COMPX_VENDOR_IDS.contains(&0x352D));
+        assert_eq!(classify_compx_kind("Ajazz AK820 Max"), DeviceKind::Keyboard);
+        assert_eq!(classify_compx_kind("AULA F75 2.4G"), DeviceKind::Keyboard);
+        assert_eq!(classify_compx_kind("MCHOSE A7 Ultra"), DeviceKind::Mouse);
+        assert_eq!(classify_compx_kind("WLMouse Beast X"), DeviceKind::Mouse);
     }
 }

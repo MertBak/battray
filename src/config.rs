@@ -8,7 +8,7 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use crate::i18n::LangPref;
-use crate::model::DeviceBattery;
+use crate::model::{DeviceBattery, DeviceKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskbarPosition {
@@ -179,6 +179,7 @@ pub struct AppConfig {
     pub accent: AccentPref,
     pub glass_effect: bool,
     pub taskbar_position: TaskbarPosition,
+    pub taskbar_offset_px: i32,
     pub taskbar_monitor: u8,
     pub multi_icon_mode: bool,
     pub low_battery_notify: bool,
@@ -202,6 +203,7 @@ pub struct AppConfig {
     pub pinned_device_id: Option<String>,
     pub hidden_devices: HashSet<String>,
     pub device_aliases: HashMap<String, String>,
+    pub device_icons: HashMap<String, DeviceKind>,
     pub device_order: Vec<String>,
 }
 
@@ -220,6 +222,7 @@ impl Default for AppConfig {
             accent: AccentPref::Auto,
             glass_effect: false,
             taskbar_position: TaskbarPosition::Right,
+            taskbar_offset_px: 0,
             taskbar_monitor: 0,
             multi_icon_mode: false,
             low_battery_notify: true,
@@ -243,6 +246,7 @@ impl Default for AppConfig {
             pinned_device_id: None,
             hidden_devices: HashSet::new(),
             device_aliases: HashMap::new(),
+            device_icons: HashMap::new(),
             device_order: Vec::new(),
         }
     }
@@ -263,6 +267,9 @@ pub fn apply_user_device_prefs(devices: &mut [DeviceBattery], cfg: &AppConfig) {
             if !clean.is_empty() {
                 dev.name = clean.to_string();
             }
+        }
+        if let Some(&kind) = cfg.device_icons.get(&dev.id) {
+            dev.kind = kind;
         }
     }
     if !cfg.device_order.is_empty() {
@@ -338,6 +345,11 @@ impl AppConfig {
                 "accent" => cfg.accent = AccentPref::from_str(v),
                 "glass_effect" => cfg.glass_effect = v == "1" || v.eq_ignore_ascii_case("true"),
                 "taskbar_position" => cfg.taskbar_position = TaskbarPosition::from_str(v),
+                "taskbar_offset_px" => {
+                    if let Ok(off) = v.parse::<i32>() {
+                        cfg.taskbar_offset_px = off.clamp(-200, 200);
+                    }
+                }
                 "taskbar_monitor" => {
                     if let Ok(m) = v.parse::<u8>() {
                         cfg.taskbar_monitor = m.min(7);
@@ -436,6 +448,19 @@ impl AppConfig {
                         }
                     }
                 }
+                "device_icons" => {
+                    for entry in v.split('|') {
+                        let Some((id, kind_s)) = entry.split_once('=') else {
+                            continue;
+                        };
+                        let id = id.trim();
+                        if !id.is_empty()
+                            && let Some(kind) = DeviceKind::from_str(kind_s)
+                        {
+                            cfg.device_icons.insert(id.to_string(), kind);
+                        }
+                    }
+                }
                 "device_order" => {
                     cfg.device_order.clear();
                     for part in v.split(',') {
@@ -502,6 +527,7 @@ impl AppConfig {
             "taskbar_position={}\n",
             self.taskbar_position.as_str()
         ));
+        out.push_str(&format!("taskbar_offset_px={}\n", self.taskbar_offset_px));
         out.push_str(&format!("taskbar_monitor={}\n", self.taskbar_monitor));
         out.push_str(&format!(
             "multi_icon_mode={}\n",
@@ -603,6 +629,24 @@ impl AppConfig {
             pairs.sort_unstable();
             if !pairs.is_empty() {
                 out.push_str(&format!("device_aliases={}\n", pairs.join("|")));
+            }
+        }
+        if !self.device_icons.is_empty() {
+            let mut pairs: Vec<String> = self
+                .device_icons
+                .iter()
+                .filter_map(|(id, kind)| {
+                    let clean_id = sanitize_alias(id);
+                    if clean_id.is_empty() {
+                        None
+                    } else {
+                        Some(format!("{}={}", clean_id, kind.as_str()))
+                    }
+                })
+                .collect();
+            pairs.sort_unstable();
+            if !pairs.is_empty() {
+                out.push_str(&format!("device_icons={}\n", pairs.join("|")));
             }
         }
         if !self.device_order.is_empty() {
@@ -1004,7 +1048,25 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.device_aliases
             .insert("b".into(), "Custom Headset".into());
+        cfg.device_icons.insert("a".into(), DeviceKind::Gamepad);
+        cfg.taskbar_offset_px = -20;
         cfg.device_order = vec!["b".into(), "a".into()];
+
+        let ini = cfg.to_ini();
+        let reparsed = AppConfig::parse_ini(&ini);
+        assert_eq!(reparsed.taskbar_offset_px, -20);
+        assert_eq!(
+            reparsed.device_icons.get("a").copied(),
+            Some(DeviceKind::Gamepad)
+        );
+        assert_eq!(
+            AppConfig::parse_ini("taskbar_offset_px=999").taskbar_offset_px,
+            200
+        );
+        assert_eq!(
+            AppConfig::parse_ini("taskbar_offset_px=-999").taskbar_offset_px,
+            -200
+        );
 
         let mut devs = vec![
             DeviceBattery {
@@ -1039,5 +1101,6 @@ mod tests {
         assert_eq!(devs[0].id, "b");
         assert_eq!(devs[0].name, "Custom Headset");
         assert_eq!(devs[1].id, "a");
+        assert_eq!(devs[1].kind, DeviceKind::Gamepad);
     }
 }

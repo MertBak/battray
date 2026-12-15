@@ -173,7 +173,7 @@ fn classify_bt_device(name: &str, cod: Option<u32>, has_audio_node: bool) -> Dev
         }
     }
 
-    // 2. Name heuristics
+    // 2. Name heuristics (check specific headphone/earbud lines before generic speaker brands)
     let l = name.to_ascii_lowercase();
     if l.contains("mouse")
         || l.contains("mx master")
@@ -181,14 +181,48 @@ fn classify_bt_device(name: &str, cod: Option<u32>, has_audio_node: bool) -> Dev
         || l.contains("viper")
         || l.contains("deathadder")
         || l.contains("g pro")
+        || l.contains("superlight")
+        || l.contains("basilisk")
+        || l.contains("aerox")
+        || l.contains("harpe")
+        || l.contains("gladius")
+        || l.contains("keris")
+        || l.contains("lamzu")
+        || l.contains("pulsar")
+        || l.contains("mchose")
+        || l.contains("scyrox")
+        || l.contains("zaopin")
+        || l.contains("ajazz")
     {
         DeviceKind::Mouse
     } else if l.contains("airpods")
         || l.contains("buds")
+        || l.contains("beats")
         || l.contains("headphone")
         || l.contains("headset")
         || l.contains("wh-")
         || l.contains("wf-")
+        || l.contains("linkbuds")
+        || l.contains("inzone")
+        || l.contains("nothing ear")
+        || l.contains("ear (")
+        || l.contains("quietcomfort")
+        || l.contains("jbl tune")
+        || l.contains("jbl live")
+        || l.contains("jbl tour")
+        || l.contains("jbl quantum")
+        || l.contains("jbl wave")
+        || l.contains("jbl vibe")
+        || l.contains("jbl endurance")
+        || l.contains("jbl reflect")
+        || l.contains("momentum")
+        || l.contains("xm3")
+        || l.contains("xm4")
+        || l.contains("xm5")
+        || l.contains("barracuda")
+        || l.contains("blackshark")
+        || l.contains("virtuoso")
+        || l.contains("hs80")
         || l.contains("arctis")
         || l.contains("qc")
         || l.contains("freebuds")
@@ -207,15 +241,33 @@ fn classify_bt_device(name: &str, cod: Option<u32>, has_audio_node: bool) -> Dev
     } else if l.contains("keyboard")
         || l.contains("keychron")
         || l.contains("mx keys")
+        || l.contains("nuphy")
+        || l.contains("aula")
+        || l.contains("akko")
+        || l.contains("monsgeek")
+        || l.contains("wooting")
+        || l.contains("epomaker")
+        || l.contains("royal kludge")
+        || l.contains("anne pro")
+        || l.contains("hhkb")
         || l.contains("klavye")
     {
         DeviceKind::Keyboard
     } else if l.contains("speaker")
+        || l.contains("jbl go")
+        || l.contains("jbl clip")
+        || l.contains("jbl xtreme")
+        || l.contains("jbl pulse")
         || l.contains("jbl")
         || l.contains("flip")
         || l.contains("charge")
         || l.contains("boombox")
+        || l.contains("partybox")
         || l.contains("soundlink")
+        || l.contains("marshall")
+        || l.contains("megaboom")
+        || l.contains("wonderboom")
+        || l.contains("soundcore motion")
     {
         DeviceKind::Speaker
     } else if l.contains("iphone")
@@ -597,6 +649,30 @@ mod tests {
         assert_eq!(
             classify_bt_device("Xbox Wireless Controller", None, false),
             DeviceKind::Gamepad
+        );
+        assert_eq!(
+            classify_bt_device("JBL Tune 770NC", None, true),
+            DeviceKind::Headset
+        );
+        assert_eq!(
+            classify_bt_device("JBL Flip 6", None, true),
+            DeviceKind::Speaker
+        );
+        assert_eq!(
+            classify_bt_device("WF-1000XM5", None, true),
+            DeviceKind::Headset
+        );
+        assert_eq!(
+            classify_bt_device("Nothing Ear (2)", None, true),
+            DeviceKind::Headset
+        );
+        assert_eq!(
+            classify_bt_device("MCHOSE A7 Ultra", None, false),
+            DeviceKind::Mouse
+        );
+        assert_eq!(
+            classify_bt_device("AULA F75", None, false),
+            DeviceKind::Keyboard
         );
     }
 }

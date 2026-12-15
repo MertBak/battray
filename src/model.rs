@@ -13,6 +13,49 @@ pub enum DeviceKind {
     Ups,
 }
 
+impl DeviceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeviceKind::Mouse => "mouse",
+            DeviceKind::Headset => "headset",
+            DeviceKind::Gamepad => "gamepad",
+            DeviceKind::Keyboard => "keyboard",
+            DeviceKind::Speaker => "speaker",
+            DeviceKind::Phone => "phone",
+            DeviceKind::Bluetooth => "bluetooth",
+            DeviceKind::Laptop => "laptop",
+            DeviceKind::Ups => "ups",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "mouse" => Some(DeviceKind::Mouse),
+            "headset" => Some(DeviceKind::Headset),
+            "gamepad" => Some(DeviceKind::Gamepad),
+            "keyboard" => Some(DeviceKind::Keyboard),
+            "speaker" => Some(DeviceKind::Speaker),
+            "phone" => Some(DeviceKind::Phone),
+            "bluetooth" => Some(DeviceKind::Bluetooth),
+            "laptop" => Some(DeviceKind::Laptop),
+            "ups" => Some(DeviceKind::Ups),
+            _ => None,
+        }
+    }
+
+    pub fn cycle_user_kind(self) -> Self {
+        match self {
+            DeviceKind::Mouse => DeviceKind::Headset,
+            DeviceKind::Headset => DeviceKind::Keyboard,
+            DeviceKind::Keyboard => DeviceKind::Gamepad,
+            DeviceKind::Gamepad => DeviceKind::Speaker,
+            DeviceKind::Speaker => DeviceKind::Phone,
+            DeviceKind::Phone => DeviceKind::Bluetooth,
+            DeviceKind::Bluetooth | DeviceKind::Laptop | DeviceKind::Ups => DeviceKind::Mouse,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionType {
     Wireless24G,
