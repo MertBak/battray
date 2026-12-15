@@ -209,11 +209,18 @@ impl AppState {
             return;
         };
         self.update_installing = true;
+        if !silent {
+            let s = tr();
+            let title = format!("{} ({})", s.update_avail_title, info.tag);
+            self.last_balloon_was_update = false;
+            self.tray
+                .show_info_balloon(&title, s.update_installing_body);
+        }
         self.apply_latest_to_ui();
         let slot = Arc::clone(&self.self_update_slot);
         let hwnd_raw = hwnd as usize;
         thread::spawn(move || {
-            let res = download_and_install_update(&info, !silent);
+            let res = download_and_install_update(&info);
             if let Ok(mut guard) = slot.lock() {
                 *guard = Some((silent, res));
             }
@@ -234,7 +241,7 @@ impl AppState {
                 self.tray.remove_all();
                 PostQuitMessage(0);
             },
-            Some((silent, SelfUpdateResult::OpenedBrowserFallback | SelfUpdateResult::Failed)) => {
+            Some((silent, SelfUpdateResult::Failed)) => {
                 let s = tr();
                 if silent {
                     if let Some(ref info) = self.available_update
@@ -296,15 +303,16 @@ impl AppState {
                 self.config.save();
                 let title = format!("{} ({})", s.update_avail_title, info.tag);
                 self.available_update = Some(info);
-                if !manual && self.maybe_start_silent_auto_update(hwnd) {
+                if manual {
+                    // User clicked "Check for Updates": install & restart immediately without opening GitHub.
+                    self.start_self_update(hwnd, false);
+                } else if self.maybe_start_silent_auto_update(hwnd) {
                     // Silent background self-update started; skip "update available" balloon.
-                } else if !manual
-                    && self.config.auto_install_updates
+                } else if self.config.auto_install_updates
                     && taskbar_bar::is_fullscreen_game_active()
                 {
                     // Defer silently until the fullscreen game exits.
-                } else if manual
-                    || !(self.config.quiet_in_games && taskbar_bar::is_fullscreen_game_active())
+                } else if !(self.config.quiet_in_games && taskbar_bar::is_fullscreen_game_active())
                 {
                     self.last_balloon_was_update = true;
                     self.tray.show_info_balloon(&title, s.update_avail_body);
@@ -1196,49 +1204,46 @@ fn run_cli_probe(as_json: bool) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if !args.is_empty() {
-        if args.iter().any(|a| a == "--wait-update") {
-            thread::sleep(Duration::from_millis(800));
-        } else {
-            let mut handled_cli = false;
-            let has_probe = args.iter().any(|a| a == "--probe");
-            let has_json = args.iter().any(|a| a == "--json");
-            let has_dump = args.iter().any(|a| a == "--dump-hid");
-            for arg in &args {
-                match arg.as_str() {
-                    "--version" | "-V" => {
-                        run_cli_version();
-                        return;
-                    }
-                    "--help" | "-h" => {
-                        run_cli_help();
-                        return;
-                    }
-                    "--reset-config" => {
-                        run_cli_reset_config();
-                        return;
-                    }
-                    "--check-update" => {
-                        run_cli_check_update();
-                        return;
-                    }
-                    "--diagnostics" => {
-                        run_cli_diagnostics();
-                        return;
-                    }
-                    "--probe" | "--dump-hid" | "--json" => handled_cli = true,
-                    _ => {}
+    let wait_update = args.iter().any(|a| a == "--wait-update");
+    if !args.is_empty() && !wait_update {
+        let mut handled_cli = false;
+        let has_probe = args.iter().any(|a| a == "--probe");
+        let has_json = args.iter().any(|a| a == "--json");
+        let has_dump = args.iter().any(|a| a == "--dump-hid");
+        for arg in &args {
+            match arg.as_str() {
+                "--version" | "-V" => {
+                    run_cli_version();
+                    return;
                 }
+                "--help" | "-h" => {
+                    run_cli_help();
+                    return;
+                }
+                "--reset-config" => {
+                    run_cli_reset_config();
+                    return;
+                }
+                "--check-update" => {
+                    run_cli_check_update();
+                    return;
+                }
+                "--diagnostics" => {
+                    run_cli_diagnostics();
+                    return;
+                }
+                "--probe" | "--dump-hid" | "--json" => handled_cli = true,
+                _ => {}
             }
-            if handled_cli {
-                if has_probe || has_json {
-                    run_cli_probe(has_json);
-                }
-                if has_dump {
-                    run_cli_dump_hid();
-                }
-                return;
+        }
+        if handled_cli {
+            if has_probe || has_json {
+                run_cli_probe(has_json);
             }
+            if has_dump {
+                run_cli_dump_hid();
+            }
+            return;
         }
     }
 
@@ -1246,14 +1251,24 @@ fn main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    // Ensure single running instance
+    // Ensure single running instance (retry up to 15s when relaunched via --wait-update)
     let mutex_name = to_wide("Local\\BatTray_SingleInstance_Mutex_v1");
-    let hmutex = unsafe { CreateMutexW(null(), 1, mutex_name.as_ptr()) };
-    if !hmutex.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        unsafe {
-            CloseHandle(hmutex);
+    let mut hmutex = null_mut();
+    let max_attempts = if wait_update { 60 } else { 1 };
+    for attempt in 0..max_attempts {
+        let candidate = unsafe { CreateMutexW(null(), 1, mutex_name.as_ptr()) };
+        if !candidate.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe {
+                CloseHandle(candidate);
+            }
+            if attempt + 1 < max_attempts {
+                thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            return;
         }
-        return;
+        hmutex = candidate;
+        break;
     }
 
     cleanup_old_binary();
