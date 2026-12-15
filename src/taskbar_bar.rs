@@ -508,6 +508,8 @@ struct BarState {
     position: TaskbarPosition,
     monitor_idx: u8,
     bar_scale: TaskbarScale,
+    effective_scale: f32,
+    has_backdrop: bool,
     pill_bg: bool,
     pulse_phase: bool,
     visible: bool,
@@ -526,6 +528,8 @@ struct BarState {
     last_position: TaskbarPosition,
     last_monitor: u8,
     last_scale: TaskbarScale,
+    last_effective_scale_pct: i32,
+    last_has_backdrop: bool,
     last_pill_bg: bool,
     tip_hwnd: HWND,
     tip_visible: bool,
@@ -624,6 +628,8 @@ impl TaskbarWidget {
                 position: TaskbarPosition::Right,
                 monitor_idx: 0,
                 bar_scale: TaskbarScale::Normal,
+                effective_scale: 1.0,
+                has_backdrop: true,
                 pill_bg: true,
                 pulse_phase: false,
                 visible: false,
@@ -642,6 +648,8 @@ impl TaskbarWidget {
                 last_position: TaskbarPosition::Right,
                 last_monitor: 0,
                 last_scale: TaskbarScale::Normal,
+                last_effective_scale_pct: 100,
+                last_has_backdrop: true,
                 last_pill_bg: true,
                 tip_hwnd,
                 tip_visible: false,
@@ -826,26 +834,41 @@ impl TaskbarWidget {
         let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
         let sf = self.state.bar_scale.factor();
         let tb_h = tb_rc.bottom - tb_rc.top;
-        let ref_h = tb_h.min(scale(48));
-        let raw_bar_h = (((ref_h - scale(10)) as f32) * sf).round() as i32;
-        let bar_h = raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)));
+        let dock_scale = if anchor.is_explorer {
+            1.0
+        } else {
+            (tb_h as f32 / scale(48).max(1) as f32).clamp(0.62, 1.35)
+        };
+        let effective_scale = sf * dock_scale;
+        let bar_h = if anchor.is_explorer {
+            let ref_h = tb_h.min(scale(48));
+            let raw_bar_h = (((ref_h - scale(10)) as f32) * sf).round() as i32;
+            raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)))
+        } else if !anchor.has_backdrop {
+            (((tb_h as f32) * sf).round() as i32).clamp(scale(20), tb_h.max(scale(20)))
+        } else {
+            ((((tb_h - scale(4)).max(scale(20)) as f32) * sf).round() as i32)
+                .clamp(scale(20), tb_h.max(scale(20)))
+        };
 
         let count = self.state.devices.len().min(5);
         let style = self.state.style;
         let chip_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
         let pad_x = scale(2);
         let bar_w = if count == 0 {
-            scale(74)
+            ((scale(74) as f32) * dock_scale).round() as i32
         } else {
             let sum_w: i32 = self
                 .state
                 .devices
                 .iter()
                 .take(count)
-                .map(|d| chip_width_for(d, dpi, style, self.state.bar_scale))
+                .map(|d| chip_width_for(d, dpi, style, effective_scale))
                 .sum();
             pad_x * 2 + sum_w + ((count as i32 - 1).max(0)) * chip_gap
         };
+        self.state.effective_scale = effective_scale;
+        self.state.has_backdrop = anchor.has_backdrop;
 
         let screen_x = match self.state.position {
             TaskbarPosition::Right => {
@@ -907,8 +930,11 @@ impl TaskbarWidget {
             self.state.visible = true;
         }
 
+        let eff_pct = (effective_scale * 100.0).round() as i32;
         let appearance_changed = self.state.style != self.state.last_style
             || self.state.bar_scale != self.state.last_scale
+            || eff_pct != self.state.last_effective_scale_pct
+            || anchor.has_backdrop != self.state.last_has_backdrop
             || self.state.pill_bg != self.state.last_pill_bg
             || self.state.monochrome != self.state.last_monochrome
             || self.state.low_battery_threshold != self.state.last_low_thresh
@@ -927,6 +953,8 @@ impl TaskbarWidget {
             self.state.last_light = light;
             self.state.last_style = self.state.style;
             self.state.last_scale = self.state.bar_scale;
+            self.state.last_effective_scale_pct = eff_pct;
+            self.state.last_has_backdrop = anchor.has_backdrop;
             self.state.last_pill_bg = self.state.pill_bg;
             self.state.last_monochrome = self.state.monochrome;
             self.state.last_low_thresh = self.state.low_battery_threshold;
@@ -1034,6 +1062,7 @@ struct TaskbarAnchor {
     left_rc: RECT,
     dpi: u32,
     is_explorer: bool,
+    has_backdrop: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1060,21 +1089,32 @@ fn build_rustyfiles_anchor(
         .iter()
         .copied()
         .filter(|w| {
+            let gw = w.glass.right - w.glass.left;
+            let gh = w.glass.bottom - w.glass.top;
             !w.is_backdrop
+                && gw >= scale(24)
+                && gh >= scale(18)
                 && w.glass.right >= mon.right - scale(80)
-                && (w.glass.right - w.glass.left) < (mon_w * 60) / 100
+                && gw < (mon_w * 60) / 100
         })
         .max_by_key(|w| w.glass.right);
     let left_island = items
         .iter()
         .copied()
         .filter(|w| {
+            let gw = w.glass.right - w.glass.left;
+            let gh = w.glass.bottom - w.glass.top;
             !w.is_backdrop
+                && gw >= scale(24)
+                && gh >= scale(18)
                 && w.glass.left <= mon.left + scale(80)
-                && (w.glass.right - w.glass.left) < (mon_w * 60) / 100
+                && gw < (mon_w * 60) / 100
         })
         .min_by_key(|w| w.glass.left);
-    let any_island = items.iter().copied().find(|w| !w.is_backdrop);
+    let any_island = items
+        .iter()
+        .copied()
+        .find(|w| !w.is_backdrop && (w.glass.right - w.glass.left) >= scale(24));
 
     let side_band = right_island.or(left_island).map(|w| w.glass);
     let tb_rc = if let Some(sr) = side_band {
@@ -1117,6 +1157,7 @@ fn build_rustyfiles_anchor(
         left_rc: left_island.map(|w| w.glass).unwrap_or(unsafe { zeroed() }),
         dpi,
         is_explorer: false,
+        has_backdrop: backdrop.is_some(),
     })
 }
 
@@ -1170,6 +1211,19 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, bool) {
         {
             return 1;
         }
+        let mut cls_buf = [0u16; 64];
+        let clen = unsafe { GetClassNameW(hwnd, cls_buf.as_mut_ptr(), cls_buf.len() as i32) };
+        let cls = if clen > 0 {
+            String::from_utf16_lossy(&cls_buf[..clen as usize])
+        } else {
+            String::new()
+        };
+        if matches!(
+            cls.as_str(),
+            "rustyfiles.DockCorner" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        ) {
+            return 1;
+        }
         let mut win_rc: RECT = unsafe { zeroed() };
         if unsafe { GetWindowRect(hwnd, &mut win_rc) } == 0 {
             return 1;
@@ -1182,31 +1236,26 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, bool) {
         }
         let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
         let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
+        let glass = visible_window_rect(hwnd, &win_rc);
+        let glass_h = glass.bottom - glass.top;
+        let glass_w = glass.right - glass.left;
         let win_h = win_rc.bottom - win_rc.top;
-        let win_w = win_rc.right - win_rc.left;
-        if win_w <= 0 || win_h <= 0 || win_h > scale(160) {
+        if glass_w < scale(24) || glass_h < scale(18) || glass_h > scale(180) {
             return 1;
         }
-        if unsafe { IsWindowVisible(hwnd) } == 0 || win_rc.top >= mi.rcMonitor.bottom - 4 {
-            state.saw_hidden = true;
+        if unsafe { IsWindowVisible(hwnd) } == 0 || glass.top >= mi.rcMonitor.bottom - 4 {
+            if win_h <= scale(220) {
+                state.saw_hidden = true;
+            }
             return 1;
         }
-        if win_rc.bottom > mi.rcMonitor.bottom + scale(12)
-            || win_rc.top < mi.rcMonitor.bottom - scale(180)
+        if glass.bottom > mi.rcMonitor.bottom + scale(12)
+            || glass.top < mi.rcMonitor.bottom - scale(220)
         {
             return 1;
         }
 
-        let glass = visible_window_rect(hwnd, &win_rc);
-        let glass_w = glass.right - glass.left;
         let mon_w = (mi.rcMonitor.right - mi.rcMonitor.left).max(1);
-        let mut cls_buf = [0u16; 64];
-        let clen = unsafe { GetClassNameW(hwnd, cls_buf.as_mut_ptr(), cls_buf.len() as i32) };
-        let cls = if clen > 0 {
-            String::from_utf16_lossy(&cls_buf[..clen as usize])
-        } else {
-            String::new()
-        };
         let is_backdrop = cls == "rustyfiles.DockBackdropGlass"
             || cls == "rustyfiles.DockBackdropLayered"
             || glass_w >= (mon_w * 85) / 100;
@@ -1284,6 +1333,7 @@ fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
             left_rc: unsafe { zeroed() },
             dpi,
             is_explorer: true,
+            has_backdrop: true,
         });
     }
     unsafe {
@@ -1312,6 +1362,7 @@ fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
                     left_rc: zeroed::<RECT>(),
                     dpi,
                     is_explorer: true,
+                    has_backdrop: true,
                 });
             }
         }
@@ -1375,6 +1426,7 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
                 left_rc: unsafe { zeroed() },
                 dpi,
                 is_explorer: false,
+                has_backdrop: true,
             }
         })
         .collect()
@@ -1589,7 +1641,12 @@ fn paint_layered_bar(
     let low_thresh = state.low_battery_threshold;
     let pad_x = s(2);
     let chip_gap = s(if compact { 4 } else { 6 });
-    let radius = s(7) as f32;
+    let is_floating_island = !is_docked && !state.has_backdrop;
+    let radius = if is_floating_island {
+        (h as f32 * 0.28).min(s(12) as f32)
+    } else {
+        s(7) as f32
+    };
 
     if count == 0 {
         let r = RECT {
@@ -1609,6 +1666,7 @@ fn paint_layered_bar(
             false,
             false,
             state.pill_bg,
+            is_floating_island,
         );
         let mask = render_text_mask(r.right - r.left, r.bottom - r.top, s(12), "BatTray", true);
         let (tr, tg, tb) = if light { (45, 45, 55) } else { (220, 222, 230) };
@@ -1624,15 +1682,15 @@ fn paint_layered_bar(
             220,
         );
     } else {
-        let sf = state.bar_scale.factor();
+        let sf = state.effective_scale;
         let icon_sz = ((s(if compact { 16 } else { 17 }) as f32) * sf).round() as i32;
-        let icon_sz = icon_sz.max(12);
+        let icon_sz = icon_sz.clamp(11, (h - s(6)).max(11));
         let font_px = ((s(13) as f32) * sf).round() as i32;
-        let font_px = font_px.max(10);
+        let font_px = font_px.clamp(9, (h - s(8)).max(9));
         let mut cursor_x = pad_x;
 
         for (i, dev) in state.devices.iter().take(count).enumerate() {
-            let chip_w = chip_width_for(dev, dpi, style, state.bar_scale);
+            let chip_w = chip_width_for(dev, dpi, style, sf);
             let r = RECT {
                 left: cursor_x,
                 top: s(1),
@@ -1664,6 +1722,7 @@ fn paint_layered_bar(
                 is_low,
                 is_critical_pulse,
                 state.pill_bg,
+                is_floating_island,
             );
 
             let (br, bg_c, bb) = if state.monochrome && !is_low {
@@ -1830,13 +1889,8 @@ fn paint_layered_bar(
     }
 }
 
-fn chip_width_for(
-    dev: &DeviceBattery,
-    dpi: u32,
-    style: TaskbarStyle,
-    bar_scale: TaskbarScale,
-) -> i32 {
-    let sf = bar_scale.factor();
+fn chip_width_for(dev: &DeviceBattery, dpi: u32, style: TaskbarStyle, scale_factor: f32) -> i32 {
+    let sf = scale_factor;
     if style == TaskbarStyle::PercentOnly {
         let base = match dev.percent {
             Some(p) if p >= 100 => 48,
@@ -1872,6 +1926,7 @@ fn draw_chip_bg(
     is_low: bool,
     is_critical_pulse: bool,
     show_pill_bg: bool,
+    is_floating_island: bool,
 ) {
     if !show_pill_bg && !hovered && !is_low {
         return;
@@ -1881,8 +1936,17 @@ fn draw_chip_bg(
             (239, 68, 68, 72)
         } else if hovered {
             (239, 68, 68, 52)
+        } else if is_floating_island {
+            (46, 24, 28, 210)
         } else {
             (239, 68, 68, 34)
+        }
+    } else if is_floating_island {
+        match (light, hovered) {
+            (false, false) => (26, 28, 36, 210),
+            (false, true) => (38, 42, 54, 228),
+            (true, false) => (246, 248, 252, 220),
+            (true, true) => (234, 238, 246, 236),
         }
     } else {
         match (light, hovered) {
@@ -1905,6 +1969,12 @@ fn draw_chip_bg(
                 90
             },
         )
+    } else if is_floating_island {
+        if light {
+            (0, 0, 0, if hovered { 48 } else { 32 })
+        } else {
+            (255, 255, 255, if hovered { 58 } else { 40 })
+        }
     } else if light {
         (0, 0, 0, if hovered { 34 } else { 18 })
     } else {
@@ -2365,13 +2435,20 @@ mod tests {
         )
         .expect("one-bar anchor");
         assert!(!one_bar.is_explorer);
+        assert!(one_bar.has_backdrop);
         assert_eq!(one_bar.tb_rc.top, 1028);
         assert_eq!(one_bar.tb_rc.bottom, 1076);
         assert_eq!(one_bar.tray_rc.left, 1710);
         assert_eq!(one_bar.left_rc.right, 280);
         assert_eq!(one_bar.hwnd, 4 as HWND);
 
-        // 2. 3-Island floating dock mode (no backdrop)
+        // 2. 3-Island floating dock mode (no backdrop, plus tiny 6x6 DockCorner that must be ignored)
+        let corner_glass = RECT {
+            left: 1914,
+            top: 1074,
+            right: 1920,
+            bottom: 1080,
+        };
         let three_island = build_rustyfiles_anchor(
             mon,
             work_dock,
@@ -2392,12 +2469,19 @@ mod tests {
                     glass: right_glass,
                     is_backdrop: false,
                 },
+                RustyDockWin {
+                    hwnd: 5 as HWND,
+                    glass: corner_glass,
+                    is_backdrop: false,
+                },
             ],
         )
         .expect("3-island anchor");
+        assert!(!three_island.has_backdrop);
         assert_eq!(three_island.tb_rc.top, 1028);
         assert_eq!(three_island.tb_rc.bottom, 1076);
         assert_eq!(three_island.tray_rc.left, 1710);
+        assert_eq!(three_island.hwnd, 4 as HWND);
 
         // 3. Backdrop-only fallback
         let bd_only = build_rustyfiles_anchor(
