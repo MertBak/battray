@@ -5,15 +5,19 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_COLOR_NONE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmGetWindowAttribute, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, Arc, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
-    BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush,
-    DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-    DeleteObject, DrawTextW, Ellipse, EnumDisplayMonitors, FW_SEMIBOLD, GetDC, GetMonitorInfoW,
-    GetStockObject, GetWindowRgnBox, HDC, HMONITOR, HOLLOW_BRUSH, LineTo, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromWindow, MoveToEx, PS_SOLID, ReleaseDC, RoundRect, SelectObject,
-    SetBkMode, SetTextColor, TRANSPARENT,
+    BLACK_BRUSH, BLENDFUNCTION, BeginPaint, CreateCompatibleDC, CreateDIBSection, CreateFontW,
+    CreatePen, CreateRoundRectRgn, CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_LEFT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint,
+    EnumDisplayMonitors, FW_SEMIBOLD, FillRect, GetDC, GetMonitorInfoW, GetStockObject,
+    GetWindowRgnBox, HBRUSH, HDC, HMONITOR, HOLLOW_BRUSH, InvalidateRect, LineTo,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, MoveToEx, PAINTSTRUCT, PS_SOLID,
+    ReleaseDC, RoundRect, SelectObject, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
@@ -34,9 +38,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetParent, SetTimer, SetWindowLongPtrW,
     SetWindowLongW, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINDOWPOS,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING,
-    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_ERASEBKGND, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_TIMER,
+    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::config::{TaskbarPosition, TaskbarScale, TaskbarStyle, is_system_light_theme};
@@ -53,7 +57,21 @@ pub const WM_APP_BAR_RIGHT_CLICK: u32 = 0x8000 + 31;
 pub const WM_APP_BAR_MIDDLE_CLICK: u32 = 0x8000 + 32;
 
 const BAR_CLASS_NAME: &str = "BatTrayTaskbarWidgetClass";
+const GLASS_CLASS_NAME: &str = "BatTrayBarGlassClass";
 const TIP_CLASS_NAME: &str = "BatTrayHoverTipClass";
+
+#[repr(C)]
+struct DwmMargins {
+    left: i32,
+    right: i32,
+    top: i32,
+    bottom: i32,
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    fn DwmExtendFrameIntoClientArea(hwnd: HWND, pmarinset: *const DwmMargins) -> i32;
+}
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -511,6 +529,7 @@ struct BarState {
     effective_scale: f32,
     has_backdrop: bool,
     pill_bg: bool,
+    glass_effect: bool,
     pulse_phase: bool,
     visible: bool,
     intentionally_hiding: bool,
@@ -531,6 +550,13 @@ struct BarState {
     last_effective_scale_pct: i32,
     last_has_backdrop: bool,
     last_pill_bg: bool,
+    last_glass_effect: bool,
+    glass_hwnd: HWND,
+    glass_visible: bool,
+    last_glass_w: i32,
+    last_glass_h: i32,
+    last_glass_r: i32,
+    last_glass_light: bool,
     tip_hwnd: HWND,
     tip_visible: bool,
 }
@@ -583,6 +609,58 @@ impl TaskbarWidget {
                 null_mut()
             };
 
+            let glass_class_w = to_wide(GLASS_CLASS_NAME);
+            let glass_wc = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(glass_wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinst,
+                hIcon: null_mut(),
+                hCursor: null_mut(),
+                hbrBackground: null_mut(),
+                lpszMenuName: null(),
+                lpszClassName: glass_class_w.as_ptr(),
+            };
+            RegisterClassW(&glass_wc);
+            let glass_hwnd = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                glass_class_w.as_ptr(),
+                to_wide("BatTrayBarGlass").as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                hinst,
+                null_mut(),
+            );
+            if !glass_hwnd.is_null() {
+                let margins = DwmMargins {
+                    left: -1,
+                    right: -1,
+                    top: -1,
+                    bottom: -1,
+                };
+                DwmExtendFrameIntoClientArea(glass_hwnd, &margins);
+                let backdrop: i32 = 3; // DWMSBT_TRANSIENTWINDOW (Acrylic)
+                DwmSetWindowAttribute(
+                    glass_hwnd,
+                    38u32,
+                    (&backdrop as *const i32) as *const _,
+                    size_of::<i32>() as u32,
+                );
+                let border_none: u32 = DWMWA_COLOR_NONE;
+                DwmSetWindowAttribute(
+                    glass_hwnd,
+                    DWMWA_BORDER_COLOR as u32,
+                    (&border_none as *const u32) as *const _,
+                    size_of::<u32>() as u32,
+                );
+            }
+
             let tip_class_w = to_wide(TIP_CLASS_NAME);
             let tip_wc = WNDCLASSW {
                 style: 0,
@@ -631,6 +709,7 @@ impl TaskbarWidget {
                 effective_scale: 1.0,
                 has_backdrop: true,
                 pill_bg: true,
+                glass_effect: false,
                 pulse_phase: false,
                 visible: false,
                 intentionally_hiding: false,
@@ -651,6 +730,13 @@ impl TaskbarWidget {
                 last_effective_scale_pct: 100,
                 last_has_backdrop: true,
                 last_pill_bg: true,
+                last_glass_effect: false,
+                glass_hwnd,
+                glass_visible: false,
+                last_glass_w: 0,
+                last_glass_h: 0,
+                last_glass_r: 0,
+                last_glass_light: is_system_light_theme(),
                 tip_hwnd,
                 tip_visible: false,
             });
@@ -672,6 +758,7 @@ impl TaskbarWidget {
         style: TaskbarStyle,
         bar_scale: TaskbarScale,
         pill_bg: bool,
+        glass_effect: bool,
         monochrome: bool,
         low_battery_threshold: u8,
         device_thresholds: &HashMap<String, u8>,
@@ -682,6 +769,7 @@ impl TaskbarWidget {
         self.state.style = style;
         self.state.bar_scale = bar_scale;
         self.state.pill_bg = pill_bg;
+        self.state.glass_effect = glass_effect;
         self.state.monochrome = monochrome;
         self.state.low_battery_threshold = low_battery_threshold;
         self.state.device_thresholds = device_thresholds.clone();
@@ -776,12 +864,29 @@ impl TaskbarWidget {
                     0,
                     SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
                 );
+                if self.state.glass_visible && !self.state.glass_hwnd.is_null() {
+                    SetWindowPos(
+                        self.state.glass_hwnd,
+                        self.hwnd,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                    );
+                }
             }
         }
     }
 
     pub fn hide(&mut self) {
         hide_hover_tooltip(self.hwnd, &mut self.state);
+        if self.state.glass_visible && !self.state.glass_hwnd.is_null() {
+            self.state.glass_visible = false;
+            unsafe {
+                ShowWindow(self.state.glass_hwnd, SW_HIDE);
+            }
+        }
         if self.state.visible && self.is_alive() {
             self.state.intentionally_hiding = true;
             self.state.visible = false;
@@ -851,10 +956,24 @@ impl TaskbarWidget {
                 .clamp(scale(20), tb_h.max(scale(20)))
         };
 
+        let use_glass_backdrop =
+            !is_docked && self.state.pill_bg && (!anchor.has_backdrop || self.state.glass_effect);
+        let capsule_radius = if use_glass_backdrop && !anchor.has_backdrop {
+            (bar_h / 2).min(scale(22))
+        } else if use_glass_backdrop {
+            scale(9).min(bar_h / 2)
+        } else {
+            scale(7)
+        };
+
         let count = self.state.devices.len().min(5);
         let style = self.state.style;
         let chip_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
-        let pad_x = scale(2);
+        let pad_x = if use_glass_backdrop && !anchor.has_backdrop {
+            scale(8)
+        } else {
+            scale(2)
+        };
         let bar_w = if count == 0 {
             ((scale(74) as f32) * dock_scale).round() as i32
         } else {
@@ -936,10 +1055,22 @@ impl TaskbarWidget {
             || eff_pct != self.state.last_effective_scale_pct
             || anchor.has_backdrop != self.state.last_has_backdrop
             || self.state.pill_bg != self.state.last_pill_bg
+            || self.state.glass_effect != self.state.last_glass_effect
             || self.state.monochrome != self.state.last_monochrome
             || self.state.low_battery_threshold != self.state.last_low_thresh
             || self.state.position != self.state.last_position
             || self.state.monitor_idx != self.state.last_monitor;
+        sync_glass_backdrop(
+            self.hwnd,
+            &mut self.state,
+            use_glass_backdrop,
+            x,
+            y,
+            bar_w,
+            bar_h,
+            capsule_radius,
+            light,
+        );
         if force_redraw
             || geom_changed
             || !was_visible
@@ -956,6 +1087,7 @@ impl TaskbarWidget {
             self.state.last_effective_scale_pct = eff_pct;
             self.state.last_has_backdrop = anchor.has_backdrop;
             self.state.last_pill_bg = self.state.pill_bg;
+            self.state.last_glass_effect = self.state.glass_effect;
             self.state.last_monochrome = self.state.monochrome;
             self.state.last_low_thresh = self.state.low_battery_threshold;
             self.state.last_position = self.state.position;
@@ -980,6 +1112,11 @@ impl Drop for TaskbarWidget {
         if !self.state.tip_hwnd.is_null() && unsafe { IsWindow(self.state.tip_hwnd) != 0 } {
             unsafe {
                 DestroyWindow(self.state.tip_hwnd);
+            }
+        }
+        if !self.state.glass_hwnd.is_null() && unsafe { IsWindow(self.state.glass_hwnd) != 0 } {
+            unsafe {
+                DestroyWindow(self.state.glass_hwnd);
             }
         }
         if self.is_alive() {
@@ -1592,6 +1729,7 @@ fn is_fullscreen_active(tb_hwnd: HWND) -> bool {
                     | "ControlCenterWindow"
                     | "BatTrayPopupWndClass"
                     | "BatTrayTaskbarWidgetClass"
+                    | "BatTrayBarGlassClass"
             ) {
                 return false;
             }
@@ -1619,6 +1757,91 @@ fn is_fullscreen_active(tb_hwnd: HWND) -> bool {
     }
 }
 
+unsafe extern "system" fn glass_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        0x0021 => 3, // WM_MOUSEACTIVATE -> MA_NOACTIVATE
+        WM_ERASEBKGND => 1,
+        WM_PAINT => unsafe {
+            let mut ps: PAINTSTRUCT = zeroed();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let brush = GetStockObject(BLACK_BRUSH) as HBRUSH;
+            FillRect(hdc, &ps.rcPaint, brush);
+            EndPaint(hwnd, &ps);
+            0
+        },
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_glass_backdrop(
+    bar_hwnd: HWND,
+    state: &mut BarState,
+    active: bool,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    radius: i32,
+    light: bool,
+) {
+    if state.glass_hwnd.is_null() || unsafe { IsWindow(state.glass_hwnd) == 0 } {
+        return;
+    }
+    if !active || w <= 0 || h <= 0 {
+        if state.glass_visible {
+            state.glass_visible = false;
+            unsafe {
+                ShowWindow(state.glass_hwnd, SW_HIDE);
+            }
+        }
+        return;
+    }
+    unsafe {
+        if !state.glass_visible || light != state.last_glass_light {
+            let dark_val: i32 = if light { 0 } else { 1 };
+            DwmSetWindowAttribute(
+                state.glass_hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                (&dark_val as *const i32) as *const _,
+                size_of::<i32>() as u32,
+            );
+            state.last_glass_light = light;
+        }
+        if !state.glass_visible
+            || w != state.last_glass_w
+            || h != state.last_glass_h
+            || radius != state.last_glass_r
+        {
+            let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
+            if !rgn.is_null() && SetWindowRgn(state.glass_hwnd, rgn, 1) == 0 {
+                DeleteObject(rgn);
+            }
+            state.last_glass_w = w;
+            state.last_glass_h = h;
+            state.last_glass_r = radius;
+        }
+        SetWindowPos(
+            state.glass_hwnd,
+            bar_hwnd,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        if !state.glass_visible {
+            InvalidateRect(state.glass_hwnd, null(), 0);
+        }
+        state.glass_visible = true;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_layered_bar(
     hwnd: HWND,
@@ -1639,14 +1862,56 @@ fn paint_layered_bar(
     let style = state.style;
     let compact = style != TaskbarStyle::Full;
     let low_thresh = state.low_battery_threshold;
-    let pad_x = s(2);
-    let chip_gap = s(if compact { 4 } else { 6 });
+    let use_glass_backdrop = state.glass_visible;
     let is_floating_island = !is_docked && !state.has_backdrop;
-    let radius = if is_floating_island {
-        (h as f32 * 0.28).min(s(12) as f32)
+    let pad_x = if use_glass_backdrop && is_floating_island {
+        s(8)
+    } else {
+        s(2)
+    };
+    let chip_gap = s(if compact { 4 } else { 6 });
+    let capsule_radius = if use_glass_backdrop && is_floating_island {
+        (h as f32 * 0.5).min(s(22) as f32)
+    } else if use_glass_backdrop {
+        (s(9) as f32).min(h as f32 * 0.5)
     } else {
         s(7) as f32
     };
+    let radius = if use_glass_backdrop {
+        s(8) as f32
+    } else {
+        capsule_radius
+    };
+
+    if use_glass_backdrop {
+        let (tr, tg, tb, ta, br, bg, bb, ba) = if light {
+            (255, 255, 255, 42, 0, 0, 0, 28)
+        } else {
+            (255, 255, 255, 14, 255, 255, 255, 58)
+        };
+        canvas.fill_rounded_rect(
+            0.5,
+            0.5,
+            w as f32 - 0.5,
+            h as f32 - 0.5,
+            capsule_radius,
+            tr,
+            tg,
+            tb,
+            ta,
+        );
+        canvas.stroke_rounded_rect(
+            0.5,
+            0.5,
+            w as f32 - 0.5,
+            h as f32 - 0.5,
+            capsule_radius,
+            br,
+            bg,
+            bb,
+            ba,
+        );
+    }
 
     if count == 0 {
         let r = RECT {
@@ -1657,17 +1922,20 @@ fn paint_layered_bar(
         };
         state.chip_rects.push(r);
         let hovered = state.hovered_chip == Some(0);
-        draw_chip_bg(
-            &mut canvas,
-            &r,
-            radius,
-            light,
-            hovered,
-            false,
-            false,
-            state.pill_bg,
-            is_floating_island,
-        );
+        if !use_glass_backdrop || hovered {
+            draw_chip_bg(
+                &mut canvas,
+                &r,
+                radius,
+                light,
+                hovered,
+                false,
+                false,
+                state.pill_bg && !use_glass_backdrop,
+                is_floating_island && !use_glass_backdrop,
+                state.glass_effect,
+            );
+        }
         let mask = render_text_mask(r.right - r.left, r.bottom - r.top, s(12), "BatTray", true);
         let (tr, tg, tb) = if light { (45, 45, 55) } else { (220, 222, 230) };
         canvas.blit_mask_rect(
@@ -1713,17 +1981,30 @@ fn paint_layered_bar(
                 && !dev.is_sleeping()
                 && matches!(dev.percent, Some(p) if p <= 10);
             let hovered = state.hovered_chip == Some(i);
-            draw_chip_bg(
-                &mut canvas,
-                &r,
-                radius,
-                light,
-                hovered,
-                is_low,
-                is_critical_pulse,
-                state.pill_bg,
-                is_floating_island,
-            );
+            if !use_glass_backdrop || hovered || is_low {
+                let chip_r = if use_glass_backdrop {
+                    RECT {
+                        left: r.left,
+                        top: s(4),
+                        right: r.right,
+                        bottom: h - s(4),
+                    }
+                } else {
+                    r
+                };
+                draw_chip_bg(
+                    &mut canvas,
+                    &chip_r,
+                    radius,
+                    light,
+                    hovered,
+                    is_low,
+                    is_critical_pulse,
+                    state.pill_bg && !use_glass_backdrop,
+                    is_floating_island && !use_glass_backdrop,
+                    state.glass_effect,
+                );
+            }
 
             let (br, bg_c, bb) = if state.monochrome && !is_low {
                 if light { (36, 36, 44) } else { (236, 238, 244) }
@@ -1927,6 +2208,7 @@ fn draw_chip_bg(
     is_critical_pulse: bool,
     show_pill_bg: bool,
     is_floating_island: bool,
+    glass_style: bool,
 ) {
     if !show_pill_bg && !hovered && !is_low {
         return;
@@ -1947,6 +2229,13 @@ fn draw_chip_bg(
             (false, true) => (38, 42, 54, 228),
             (true, false) => (246, 248, 252, 220),
             (true, true) => (234, 238, 246, 236),
+        }
+    } else if glass_style {
+        match (light, hovered) {
+            (false, false) => (255, 255, 255, 26),
+            (false, true) => (255, 255, 255, 48),
+            (true, false) => (255, 255, 255, 86),
+            (true, true) => (255, 255, 255, 118),
         }
     } else {
         match (light, hovered) {
@@ -1974,6 +2263,12 @@ fn draw_chip_bg(
             (0, 0, 0, if hovered { 48 } else { 32 })
         } else {
             (255, 255, 255, if hovered { 58 } else { 40 })
+        }
+    } else if glass_style {
+        if light {
+            (0, 0, 0, if hovered { 46 } else { 32 })
+        } else {
+            (255, 255, 255, if hovered { 92 } else { 68 })
         }
     } else if light {
         (0, 0, 0, if hovered { 34 } else { 18 })
