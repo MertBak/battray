@@ -43,6 +43,43 @@ jobs:
           $f = Get-Item "target/release/battray.exe"
           Write-Output ("Release binary size: {0:N1} KB ({1} bytes)" -f ($f.Length / 1KB), $f.Length)
 
+      - name: Upload unsigned battray.exe for SignPath
+        id: upload-unsigned-exe
+        if: startsWith(github.ref, 'refs/tags/v') && env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: battray-unsigned-exe
+          path: target/release/battray.exe
+          archive: false
+
+      - name: Sign battray.exe via SignPath
+        if: startsWith(github.ref, 'refs/tags/v') && env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: battray
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.upload-unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: target/release/signed-exe
+
+      - name: Install signed battray.exe and verify signature
+        if: startsWith(github.ref, 'refs/tags/v') && env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        shell: pwsh
+        run: |
+          Copy-Item -Force "target/release/signed-exe/battray.exe" "target/release/battray.exe"
+          $sig = Get-AuthenticodeSignature "target/release/battray.exe"
+          if ($sig.Status -ne 'Valid') {
+            throw "Signed battray.exe signature status is $($sig.Status)"
+          }
+
       - name: Build Windows Installer (Inno Setup)
         shell: pwsh
         run: |
@@ -51,6 +88,43 @@ jobs:
             choco install innosetup --no-progress -y
           }
           & $iscc installer/battray.iss
+
+      - name: Upload unsigned BatTray-Setup.exe for SignPath
+        id: upload-unsigned-setup
+        if: startsWith(github.ref, 'refs/tags/v') && env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: battray-unsigned-setup
+          path: target/release/BatTray-Setup.exe
+          archive: false
+
+      - name: Sign BatTray-Setup.exe via SignPath
+        if: startsWith(github.ref, 'refs/tags/v') && env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: battray
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.upload-unsigned-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: target/release/signed-setup
+
+      - name: Install signed BatTray-Setup.exe and verify signature
+        if: startsWith(github.ref, 'refs/tags/v') && env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        shell: pwsh
+        run: |
+          Copy-Item -Force "target/release/signed-setup/BatTray-Setup.exe" "target/release/BatTray-Setup.exe"
+          $sig = Get-AuthenticodeSignature "target/release/BatTray-Setup.exe"
+          if ($sig.Status -ne 'Valid') {
+            throw "Signed BatTray-Setup.exe signature status is $($sig.Status)"
+          }
 
       - name: Build rustyfiles Add-on zip
         shell: pwsh

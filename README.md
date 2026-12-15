@@ -140,6 +140,10 @@ If you use **Nefarius HidHide** to hide PlayStation controllers from games, HidH
 
 Contributions — especially new wireless HID battery protocols (Glorious, Wooting, Endgame Gear, Finalmouse, etc.) — are very welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
+## Code Signing
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for signing roles, build provenance, and privacy guarantees.
+
 ## License
 
 Released under the [MIT License](LICENSE) © 2026 [MertBak](https://github.com/MertBak).
