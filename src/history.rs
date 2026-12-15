@@ -458,6 +458,15 @@ impl BatteryHistory {
         (None, since_charge, sparkline_from(&entry.samples))
     }
 
+    pub fn last_known_percent(&self, key: &str, now_unix: u64, max_age_secs: u64) -> Option<u8> {
+        let entry = self
+            .entries
+            .get(key)
+            .or_else(|| self.entries.get(&sanitize_key(key)))?;
+        let &(ts, pct) = entry.samples.last()?;
+        (now_unix.saturating_sub(ts) <= max_age_secs).then_some(pct)
+    }
+
     pub fn stats_for(&self, key: &str, kind: DeviceKind, name: &str, now_unix: u64) -> DeviceStats {
         let Some(entry) = self.entries.get(key) else {
             return DeviceStats {
@@ -910,5 +919,21 @@ mod tests {
         assert_eq!(st.weekly_charges, 2);
         let avg = st.avg_charge_days.expect("avg_charge_days should be Some");
         assert!((avg - 4.0).abs() < 0.01, "expected ~4.0d, got {}", avg);
+    }
+
+    #[test]
+    fn last_known_percent_respects_max_age() {
+        let mut hist = BatteryHistory::ephemeral();
+        let key = "Mouse:sleepy";
+        hist.record_and_compute(
+            key,
+            DeviceKind::Mouse,
+            "Sleepy Mouse",
+            10_000,
+            Some(64),
+            ChargeStatus::Discharging,
+        );
+        assert_eq!(hist.last_known_percent(key, 10_500, 86_400), Some(64));
+        assert_eq!(hist.last_known_percent(key, 100_000, 86_400), None);
     }
 }

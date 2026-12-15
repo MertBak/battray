@@ -41,19 +41,20 @@ use crate::icon::{battery_bar_rgb, kind_accent_rgb};
 use crate::model::{BatteryEta, ChargeStatus, DeviceBattery, DeviceKind};
 use crate::tray::{
     CMD_ACCENT_AUTO, CMD_ACCENT_CYAN, CMD_ACCENT_GREEN, CMD_ACCENT_ORANGE, CMD_ACCENT_PURPLE,
-    CMD_ACCENT_ROSE, CMD_CHECK_UPDATES, CMD_CLEAR_SOUND, CMD_DEV_DOWN_BASE, CMD_DEV_ICON_BASE,
-    CMD_DEV_RENAME_BASE, CMD_DEV_THRESH_BASE, CMD_DEV_UP_BASE, CMD_EXPORT_CONFIG,
-    CMD_IMPORT_CONFIG, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300,
-    CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR,
-    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE,
-    CMD_OFFSET_0, CMD_OFFSET_M20, CMD_OFFSET_M40, CMD_OFFSET_P20, CMD_OFFSET_P40, CMD_OPEN_UPDATE,
-    CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_SCALE_LARGE,
-    CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT,
-    CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE,
-    CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_CONNECT_NOTIFY,
-    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING,
-    CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES,
-    CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
+    CMD_ACCENT_ROSE, CMD_CHECK_UPDATES, CMD_CLEAR_SOUND, CMD_DEV_DOWN_BASE, CMD_DEV_HIDE_BASE,
+    CMD_DEV_ICON_BASE, CMD_DEV_RENAME_BASE, CMD_DEV_THRESH_BASE, CMD_DEV_UP_BASE,
+    CMD_EXPORT_CONFIG, CMD_IMPORT_CONFIG, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180,
+    CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA,
+    CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20,
+    CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_OFFSET_0, CMD_OFFSET_M20, CMD_OFFSET_M40,
+    CMD_OFFSET_P20, CMD_OFFSET_P40, CMD_OPEN_UPDATE, CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT,
+    CMD_REPORT_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT,
+    CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK,
+    CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
+    CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY,
+    CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
+    CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND,
+    CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES,
 };
 use crate::updater::UpdateInfo;
 
@@ -254,6 +255,7 @@ enum HoverTarget {
     CardRename(usize),
     CardThresh(usize),
     CardExpand(usize),
+    CardHide(usize),
     SettingItem(usize),
 }
 
@@ -292,6 +294,7 @@ struct PopupState {
     card_rename_rects: Vec<Option<RECT>>,
     card_thresh_rects: Vec<Option<RECT>>,
     card_expand_rects: Vec<Option<RECT>>,
+    card_hide_rects: Vec<Option<RECT>>,
     setting_hits: Vec<HitBox>,
     clicked_pin_index: Option<usize>,
 }
@@ -367,6 +370,7 @@ impl PopupWindow {
                 card_rename_rects: Vec::new(),
                 card_thresh_rects: Vec::new(),
                 card_expand_rects: Vec::new(),
+                card_hide_rects: Vec::new(),
                 setting_hits: Vec::new(),
                 clicked_pin_index: None,
             });
@@ -498,10 +502,15 @@ fn compute_popup_size(state: &PopupState, dpi: u32) -> (i32, i32) {
         }
         PopupView::Settings => {
             let extra_mon = if state.monitor_count > 1 { s(34) } else { 0 };
+            let extra_hidden = if !state.config.hidden_devices.is_empty() {
+                s(34)
+            } else {
+                0
+            };
             let total_h = match state.settings_tab {
                 SettingsTab::Appearance => s(520) + extra_mon,
                 SettingsTab::Notifications => s(382),
-                SettingsTab::System => s(412),
+                SettingsTab::System => s(412) + extra_hidden,
             };
             (width, total_h)
         }
@@ -714,6 +723,14 @@ unsafe extern "system" fn popup_wnd_proc(
                         0,
                     );
                 },
+                HoverTarget::CardHide(idx) => unsafe {
+                    PostMessageW(
+                        state.owner_hwnd,
+                        WM_APP_POPUP_COMMAND,
+                        (CMD_DEV_HIDE_BASE + idx as u32) as usize,
+                        0,
+                    );
+                },
                 HoverTarget::CardThresh(idx) => unsafe {
                     PostMessageW(
                         state.owner_hwnd,
@@ -818,6 +835,11 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
                     && pt_in_rect(r, x, y)
                 {
                     return HoverTarget::CardExpand(i);
+                }
+                if let Some(Some(r)) = state.card_hide_rects.get(i)
+                    && pt_in_rect(r, x, y)
+                {
+                    return HoverTarget::CardHide(i);
                 }
                 if let Some(Some(r)) = state.card_icon_rects.get(i)
                     && pt_in_rect(r, x, y)
@@ -1368,6 +1390,7 @@ unsafe fn paint_devices_view(
         state.card_rename_rects.clear();
         state.card_thresh_rects.clear();
         state.card_expand_rects.clear();
+        state.card_hide_rects.clear();
         let mut y = header_h + s(12);
         let card_h = s(92);
         let gap = s(8);
@@ -1418,7 +1441,8 @@ unsafe fn paint_devices_view(
                         | HoverTarget::CardDown(i)
                         | HoverTarget::CardRename(i)
                         | HoverTarget::CardThresh(i)
-                        | HoverTarget::CardExpand(i) if i == idx
+                        | HoverTarget::CardExpand(i)
+                        | HoverTarget::CardHide(i) if i == idx
                 );
                 let fill = if is_hovered {
                     theme.card_hover
@@ -1647,7 +1671,7 @@ unsafe fn paint_devices_view(
                     let mut meta_rc = RECT {
                         left: card_rc.left + s(12),
                         top: card_rc.top + s(68),
-                        right: card_rc.right - s(144),
+                        right: card_rc.right - s(166),
                         bottom: card_rc.top + s(88),
                     };
                     draw_text(
@@ -1792,6 +1816,29 @@ unsafe fn paint_devices_view(
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                 );
                 state.card_expand_rects.push(Some(exp_rc));
+
+                let hide_rc = RECT {
+                    left: exp_rc.left - s(2) - btn_sz,
+                    top: ren_rc.top,
+                    right: exp_rc.left - s(2),
+                    bottom: ren_rc.bottom,
+                };
+                if state.hover == HoverTarget::CardHide(idx) {
+                    draw_round_box(mem_dc, &hide_rc, s(4), theme.btn_hover, None);
+                }
+                let mut h_txt = hide_rc;
+                draw_text(
+                    mem_dc,
+                    "✕",
+                    &mut h_txt,
+                    if state.hover == HoverTarget::CardHide(idx) {
+                        rgb(248, 113, 113)
+                    } else {
+                        theme.text_muted
+                    },
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+                state.card_hide_rects.push(Some(hide_rc));
 
                 if is_expanded {
                     let sep_rc = RECT {
@@ -2739,25 +2786,11 @@ unsafe fn paint_settings_view(
                 } else {
                     format!("{}: {}", s_tr.custom_sound_label, s_tr.sound_default)
                 };
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: row_rc.right - s(132),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    &sound_lbl,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
                 SelectObject(mem_dc, font_pill);
                 let mut rx = row_rc.right - s(8);
                 if has_custom {
                     let clr_rc = RECT {
-                        left: rx - s(54),
+                        left: rx - s(52),
                         top: row_rc.top + s(4),
                         right: rx,
                         bottom: row_rc.bottom - s(4),
@@ -2775,7 +2808,7 @@ unsafe fn paint_settings_view(
                     rx = clr_rc.left - s(4);
                 }
                 let brw_rc = RECT {
-                    left: rx - s(60),
+                    left: rx - s(58),
                     top: row_rc.top + s(4),
                     right: rx,
                     bottom: row_rc.bottom - s(4),
@@ -2789,6 +2822,37 @@ unsafe fn paint_settings_view(
                     state.hover == HoverTarget::SettingItem(idx),
                     theme,
                     s,
+                );
+                rx = brw_rc.left - s(4);
+                let tst_rc = RECT {
+                    left: rx - s(56),
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let tidx = push_hit(&mut state.setting_hits, tst_rc, CMD_TEST_NOTIFY, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &tst_rc,
+                    s_tr.btn_test,
+                    false,
+                    state.hover == HoverTarget::SettingItem(tidx),
+                    theme,
+                    s,
+                );
+                SelectObject(mem_dc, font_row);
+                let mut l_rc = RECT {
+                    left: row_rc.left + s(10),
+                    top: row_rc.top,
+                    right: tst_rc.left - s(6),
+                    bottom: row_rc.bottom,
+                };
+                draw_text(
+                    mem_dc,
+                    &sound_lbl,
+                    &mut l_rc,
+                    theme.text_primary,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
             }
         } else {
@@ -3013,6 +3077,64 @@ unsafe fn paint_settings_view(
                     state.hover == HoverTarget::SettingItem(ii),
                     theme,
                     s,
+                );
+            }
+            if !state.config.hidden_devices.is_empty() {
+                y += s(32);
+                let row_rc = RECT {
+                    left: pad_x,
+                    top: y,
+                    right: w - pad_x,
+                    bottom: y + s(28),
+                };
+                draw_round_box(
+                    mem_dc,
+                    &row_rc,
+                    s(8),
+                    theme.card_bg,
+                    Some(theme.card_border),
+                );
+                SelectObject(mem_dc, font_pill);
+                let btn_w = s(106);
+                let show_rc = RECT {
+                    left: row_rc.right - s(8) - btn_w,
+                    top: row_rc.top + s(4),
+                    right: row_rc.right - s(8),
+                    bottom: row_rc.bottom - s(4),
+                };
+                let si = push_hit(
+                    &mut state.setting_hits,
+                    show_rc,
+                    CMD_UNHIDE_ALL_DEVICES,
+                    false,
+                );
+                draw_pill_btn(
+                    mem_dc,
+                    &show_rc,
+                    s_tr.btn_show_all,
+                    false,
+                    state.hover == HoverTarget::SettingItem(si),
+                    theme,
+                    s,
+                );
+                SelectObject(mem_dc, font_row);
+                let mut l_rc = RECT {
+                    left: row_rc.left + s(10),
+                    top: row_rc.top,
+                    right: show_rc.left - s(6),
+                    bottom: row_rc.bottom,
+                };
+                let hid_lbl = format!(
+                    "{}: {}",
+                    s_tr.hidden_devices_label,
+                    state.config.hidden_devices.len()
+                );
+                draw_text(
+                    mem_dc,
+                    &hid_lbl,
+                    &mut l_rc,
+                    theme.text_primary,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
             }
         }

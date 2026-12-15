@@ -122,6 +122,8 @@ pub const CMD_OFFSET_M20: u32 = 1105;
 pub const CMD_OFFSET_0: u32 = 1106;
 pub const CMD_OFFSET_P20: u32 = 1107;
 pub const CMD_OFFSET_P40: u32 = 1108;
+pub const CMD_TEST_NOTIFY: u32 = 1109;
+pub const CMD_UNHIDE_ALL_DEVICES: u32 = 1110;
 pub const CMD_TOGGLE_AUTOSTART: u32 = 1020;
 pub const CMD_UNPIN: u32 = 1025;
 pub const CMD_TOGGLE_DEVICE_BASE: u32 = 2000;
@@ -138,6 +140,8 @@ pub const CMD_DEV_THRESH_BASE: u32 = 2500;
 pub const CMD_DEV_THRESH_MAX: u32 = 2515;
 pub const CMD_DEV_ICON_BASE: u32 = 2600;
 pub const CMD_DEV_ICON_MAX: u32 = 2615;
+pub const CMD_DEV_HIDE_BASE: u32 = 2700;
+pub const CMD_DEV_HIDE_MAX: u32 = 2715;
 pub const CMD_EXIT: u32 = 1099;
 
 const PRIMARY_UID: u32 = 1;
