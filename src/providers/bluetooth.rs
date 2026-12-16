@@ -451,6 +451,7 @@ fn query_ble_gatt_batteries() -> HashMap<String, u8> {
 }
 
 struct BtContainerGroup {
+    classic_addr: Option<u64>,
     container_id: String,
     primary_name: Option<String>,
     fallback_name: Option<String>,
@@ -459,6 +460,15 @@ struct BtContainerGroup {
     cod: Option<u32>,
     has_audio_node: bool,
     is_system_adapter: bool,
+}
+
+fn classic_address(instance: &str) -> Option<u64> {
+    let token = instance.strip_prefix("BTHENUM\\DEV_")?.split('\\').next()?;
+    if token.len() != 12 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let address = u64::from_str_radix(token, 16).ok()?;
+    (address != 0).then_some(address)
 }
 
 pub fn poll_bluetooth() -> Vec<DeviceBattery> {
@@ -514,6 +524,7 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
             let entry = groups
                 .entry(cid.clone())
                 .or_insert_with(|| BtContainerGroup {
+                    classic_addr: None,
                     container_id: cid,
                     primary_name: None,
                     fallback_name: None,
@@ -533,6 +544,7 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
                 && conn != 0
             {
                 entry.connected = true;
+                entry.classic_addr = entry.classic_addr.or_else(|| classic_address(&upper));
             }
 
             if let Some(batt) = read_prop_u8(dev_info, &dev_data, &DEVPKEY_BLUETOOTH_BATTERY)
@@ -597,6 +609,14 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
             continue;
         }
 
+        let vendor_reading = g.classic_addr.and_then(|address| {
+            super::sony_headphones::read(address, &name)
+                .or_else(|| super::nothing_ear::read(address, &name))
+                .or_else(|| {
+                    super::galaxy_buds::read(address, &name)
+                        .map(|value| (value, ChargeStatus::Unknown))
+                })
+        });
         let kind = classify_bt_device(&name, g.cod, g.has_audio_node);
 
         // Always include connected Bluetooth devices that report battery.
@@ -610,8 +630,10 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
             name,
             kind,
             connection: ConnectionType::Bluetooth,
-            percent: g.battery,
-            status: if g.battery.is_some() {
+            percent: vendor_reading.map(|value| value.0).or(g.battery),
+            status: if let Some((_, state)) = vendor_reading {
+                state
+            } else if g.battery.is_some() {
                 ChargeStatus::Discharging
             } else {
                 ChargeStatus::Unknown

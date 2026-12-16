@@ -52,6 +52,58 @@ Any Bluetooth Classic / LE device exposing the standard **BLE Battery Service (`
 
 ---
 
+## Additional Device Readers
+
+The BatTray test suite uses protocol examples to exercise report decoding and device matching. A listed adapter or cable ID identifies a supported report layout. It may be shared by several retail models. BatTray hardware verification is pending unless a separate report says otherwise. Percentages are withheld when the receiver reports an unsupported status or the report fails validation.
+
+| Device or family | USB receiver, cable or protocol |
+| :--- | :--- |
+| Audeze Maxwell and Maxwell 2 | `3329:4B18/4B19/4B28/4B29` receivers and `4B1A/4B1E` cables. [RACE frames][maxwell] |
+| AKG N9 Hybrid | `0ECB:20D9` receiver, shared RACE battery query. [Receiver coverage][batteryhub] |
+| MCHOSE V9 Turbo, first-generation V9/S9/G9/X9, XIBERIA K03S, AULA A7Pro, Dark Project HS5 V2 | `3837:6009/600A/600D`, `291D:385D`, product-gated `36F9:C001`, `38A6:0001`, and `10D6:B011`. Each reply uses that model's state mapping. [Model table][batteryhub] · [K03S captures][xiberia] |
+| VAXEE / ZYGEN | `3057:1002/2001/2002` receivers, `1011/1013/1014/1015` cables. [VAXEE protocol][vaxee] |
+| EWEADN S7/S9 and Royal Kludge M3 | `372E:1026/1033/103D/1055/1027/1029/105E/108D/1019/102A`, with receiver link check. [MousePix protocol][mousepix] |
+| DARKRIM SHADOW, Inphic IN10 and Machenike L7 Mix | `3654:6901`, `1D57:FA65`, `248A:FF4C/FF4E`. [DARKRIM][darkrim] · [Inphic][inphic] · [Machenike][machenike] |
+| Rapoo VT3 Max Gen 2, VT9 Gen 2, Redragon M915 and MonsGeek ROYUAN | `24AE:1414/1417/4614/4617`, `25A7:FA07/FA08`, `3151:4011`. [Rapoo][rapoo] · [Areson][areson] · [ROYUAN][royuan] |
+| NZXT Lift Elite, Pulsar PRO Dongle / ZYWOO / Feinmann | `1E71:2101/2129`, `3710:5404/5405/7401`. [Model table][batteryhub] |
+| ATK Zero, VXE NearLink and ATK 8K Nano | `373B:1154/1155/1178/1216/124C/124F` on their BITMOUSE or Holtek collections. [Model table][batteryhub] |
+| Fractal Scape, CHERRY MX 3.0S / MX-LP 2.1 and ROCCAT Kone Pro Air / Syn Max Air | `36BC:0001/2001`, `046A:00E3/00EA/01B2/01B7`, `1E7D:2C8E/2C92/3A3F`. [Model table][batteryhub] |
+| HyperX Pulsefire Haste, Haste 2 / Core and Dart | `03F0:028E/048E/0AB5/0D97/0F98`, Dart receiver `0951:16E1`. [Original Haste][haste] · [Haste 2][haste2] · [Dart][dart] |
+| GameSir Super Nova / Tarantula Pro and Flydigi Vader 5 Pro / Apex 5 / Apex 6 | SAPJoy `3537:100E/103E/1050` and Flydigi `37D7:2401/2501/2502` status reports. [GameSir][sapjoy] · [Flydigi][batteryhub] |
+| Selected 8BitDo Ultimate / Pro / SN30 / SF30 controllers and Retro 87 | D-input reports on supported firmware, the Ultimate 2 vendor receiver (`2DC8:310B`), and Retro 87 USB/receiver (`2DC8:2028/202E`). [Controller table][batteryhub] · [Retro 87][retro87] |
+| SONiX keyboards | Compatible `FF60:0061`, 33-byte receivers from the known AJAZZ, AULA, EPOMAKER, Royal Kludge, NuPhy, Lemokey and other VID/PID groups. Lofree Flow2 `388D:0002` requires the LF2-v1 response signature. [SONiX framing and receiver inventory][sonix] |
+| Sony PULSE Explore | `054C:0ECC` PlayStation Link HID collection. BatTray displays a single level derived from the receiver's two earbud fields. [Adapter coverage][batteryhub] |
+| Standard HID battery fields | Generic Device Controls Battery Strength (`06:20`) and Battery System Relative State of Charge (`85:64`), only when declared in the HID report descriptor. [HID Usage Tables][hid-spec] |
+| Fantech Raigor | `1EA7:0064/0066` and matching `32C2:0064/0066` mouse receivers. A receiver can repeat its last known level. [Receiver protocol][raigor] |
+| Samsung Galaxy Buds | Passive status frames over the paired earbuds' RFCOMM service. BatTray shows the lower available earbud percentage. [Device support][batteryhub] |
+| Sony Headphones Connect models | Connected WH, WF, WI, MDR and LinkBuds models exposing a compatible MDR v1/v2 RFCOMM service. BatteryHub documents the protocol for this family. [Device support][batteryhub] |
+| Nothing Ear / CMF Buds | NT Link RFCOMM battery command on connected earbuds. The lower available earbud is displayed. [Device support][batteryhub] |
+| Android via Phone Link | Reads a recent, connected Start menu card locally. English and Japanese card formats are recognized. [Phone Link coverage][batteryhub] |
+
+### BatteryHub coverage still pending
+
+Dedicated Bluetooth protocols for AirPods/Beats and Soundcore remain separate from BatTray's standard Windows Bluetooth battery support. Other outstanding examples include Sony INZONE over USB serial, GameSir Cyclone Pro over its vendor BLE service, Turtle Beach Stealth 700 Gen 3, Jabra GN, additional Logitech and SteelSeries receiver revisions, and other model-specific keyboard and mouse protocols in BatteryHub's table. [Reference device list][batteryhub]
+
+[batteryhub]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/README.md#supported-devices
+[maxwell]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/audeze_maxwell.md
+[xiberia]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/xiberia-k03s.md
+[vaxee]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/vaxee.md
+[mousepix]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/eweadn.md
+[darkrim]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/darkrim.md
+[inphic]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/inphic.md
+[machenike]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/machenike.md
+[rapoo]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/rapoo.md
+[areson]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/areson.md
+[royuan]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/royuan_2.4g_keyboard.md
+[haste]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/hyperx_pulsefire_haste.md
+[haste2]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/hyperx_haste_2.md
+[dart]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/hyperx_pulsefire_dart.md
+[sapjoy]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/gamesir_sapjoy.md
+[retro87]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/8bitdo_retro87.md
+[sonix]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/src/drivers/sonix.cpp
+[raigor]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/src/drivers/raigor.cpp
+[hid-spec]: https://usb.org/sites/default/files/hut1_2.pdf
+
 ## My Device Isn't Showing Up — How to Request Support
 
 You can help add support for a new device in under 30 seconds:

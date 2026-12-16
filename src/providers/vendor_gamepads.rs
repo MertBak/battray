@@ -1,0 +1,258 @@
+use std::collections::HashSet;
+use std::time::Instant;
+
+use super::oem::interrupt_query;
+use crate::hid_util::{HidDeviceEntry, HidHandle};
+use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
+
+type Reading = (Option<u8>, ChargeStatus, ConnectionType);
+
+fn eight_bit_do_name(pid: u16) -> Option<&'static str> {
+    Some(match pid {
+        0x310B | 0x6012 | 0x6013 => "8BitDo Ultimate 2 Wireless",
+        0x202E | 0x202F => "8BitDo Ultimate 3-mode",
+        0x301A | 0x301B | 0x310A => "8BitDo Ultimate 2C Wireless",
+        0x3012 | 0x3013 | 0x3109 => "8BitDo Ultimate 2.4G",
+        0x6007 => "8BitDo Ultimate Bluetooth",
+        0x6009 => "8BitDo Pro 3",
+        0x6003 | 0x6006 => "8BitDo Pro 2",
+        0x6001 | 0x6101 => "8BitDo SN30 Pro",
+        0x6000 | 0x6100 => "8BitDo SF30 Pro",
+        0x3106 => "8BitDo Wireless Controller",
+        _ => return None,
+    })
+}
+
+fn decode_8bitdo_input(report: &[u8], minimum: usize) -> Option<(u8, ChargeStatus)> {
+    if report.len() < minimum || !matches!(report[0], 1 | 4) {
+        return None;
+    }
+    let value = report[14];
+    let level = value & 0x7F;
+    let status = if value & 0x80 == 0 {
+        ChargeStatus::Discharging
+    } else if level == 100 {
+        ChargeStatus::Full
+    } else {
+        ChargeStatus::Charging
+    };
+    (level <= 100).then_some((level, status))
+}
+
+fn vendor_8bitdo_value(report: &[u8], command: u8, count: u8) -> Option<u8> {
+    let [2, 4, 4, 0, echo, 1, size, ..] = report else {
+        return None;
+    };
+    if report.len() != 64 || *echo != command || *size != count {
+        return None;
+    }
+    Some(report[18])
+}
+
+fn read_8bitdo(device: &HidDeviceEntry) -> Option<Reading> {
+    let bluetooth = crate::diagnostics::interface_name(&device.path_str).ends_with("bt");
+    if (device.usage_page, device.usage) == (1, 5) {
+        let min = if device.pid == 0x6012 { 34 } else { 15 };
+        if !(min..=128).contains(&usize::from(device.input_len)) {
+            return None;
+        }
+        let handle = HidHandle::open_read(&device.path, true)?;
+        let mut buffer = vec![0; usize::from(device.input_len)];
+        let deadline = Instant::now() + std::time::Duration::from_millis(430);
+        let (percent, status) =
+            super::oem::read_interrupt(&handle, &mut buffer, deadline, |reply| {
+                decode_8bitdo_input(reply, min)
+            })?;
+        let connection = if bluetooth {
+            ConnectionType::Bluetooth
+        } else if device.pid == 0x3106 {
+            ConnectionType::Usb
+        } else {
+            ConnectionType::Wireless24G
+        };
+        return Some((Some(percent), status, connection));
+    }
+
+    if device.pid != 0x310B
+        || device.usage != 1
+        || !matches!(device.usage_page, 0xFF7A | 0xFFA0)
+        || (device.input_len, device.output_len) != (64, 64)
+    {
+        return None;
+    }
+    let handle = HidHandle::open_rw_overlapped(&device.path)?;
+    let query = |command, count| {
+        let mut request = [0; 64];
+        request[..4].copy_from_slice(&[0x81, 4, command, 1]);
+        if command == 0x21 {
+            request[6] = 6;
+        }
+        interrupt_query(&handle, &request, &mut [0; 64], 380, |reply| {
+            vendor_8bitdo_value(reply, command, count)
+        })
+    };
+    let percent = match query(0x20, 1)? {
+        0 => return Some((None, ChargeStatus::Sleeping, ConnectionType::Wireless24G)),
+        1 => query(0x21, 6)?,
+        _ => return None,
+    };
+    (percent > 0 && percent <= 100).then_some((
+        Some(percent),
+        ChargeStatus::Unknown,
+        ConnectionType::Wireless24G,
+    ))
+}
+
+fn flydigi_payload(report: &[u8], command: u8) -> Option<&[u8]> {
+    let payload = match report {
+        [0 | 4, 0x5A, 0xA5, ..] => &report[1..],
+        _ => report,
+    };
+    payload
+        .starts_with(&[0x5A, 0xA5, command])
+        .then_some(payload)
+}
+
+fn parse_flydigi(payload: &[u8], pid: u16, modern: bool) -> Option<Reading> {
+    if payload.len() < 12 {
+        return None;
+    }
+    let model = payload[5];
+    let max = match (pid, model) {
+        (0x2401, 130) | (0x2501, 128 | 129 | 133..=135) => 5,
+        (0x2502, 149 | 150 | 152) => 10,
+        _ => return None,
+    };
+    let level = payload[11] & 0x0F;
+    let connection = match (modern, payload[6]) {
+        (true, 1) | (false, 2) => ConnectionType::Wireless24G,
+        (true, 0) | (false, 1) => ConnectionType::Usb,
+        _ => return None,
+    };
+    if level > max {
+        return None;
+    }
+    let status = match payload[11] >> 4 {
+        0 => ChargeStatus::Discharging,
+        1 => ChargeStatus::Charging,
+        2 => return Some((Some(100), ChargeStatus::Full, connection)),
+        _ => return None,
+    };
+    Some((Some(level * (100 / max)), status, connection))
+}
+
+fn read_flydigi(dev: &HidDeviceEntry) -> Option<Reading> {
+    if (dev.usage_page, dev.usage) != (0xFFA0, 1)
+        || !(12..=128).contains(&dev.input_len)
+        || !(6..=128).contains(&dev.output_len)
+    {
+        return None;
+    }
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    let id = if dev.pid == 0x2501 { 3 } else { 0 };
+    let mut request = vec![0; usize::from(dev.output_len)];
+    let mut reply = vec![0; usize::from(dev.input_len)];
+    request[..6].copy_from_slice(&[id, 0x5A, 0xA5, 7, 0, 0]);
+    let modern = interrupt_query(&handle, &request, &mut reply, 400, |frame| {
+        Some(flydigi_payload(frame, 7)?.get(3..5)? == [1, 0])
+    })
+    .unwrap_or(false);
+    request[3..5].copy_from_slice(&[1, 2]);
+    interrupt_query(&handle, &request, &mut reply, 650, |frame| {
+        parse_flydigi(flydigi_payload(frame, 1)?, dev.pid, modern)
+    })
+}
+
+pub(super) fn poll(entries: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+    let mut seen = HashSet::new();
+    let mut devices = Vec::new();
+    for dev in entries {
+        let (name, read) = match (dev.vid, dev.pid) {
+            (0x2DC8, pid) if !dev.product.to_ascii_lowercase().contains("retro 87") => {
+                let Some(name) = eight_bit_do_name(pid) else {
+                    continue;
+                };
+                (name, read_8bitdo as fn(&HidDeviceEntry) -> Option<Reading>)
+            }
+            (0x37D7, 0x2401) => (
+                "Flydigi Vader 5 Pro",
+                read_flydigi as fn(&HidDeviceEntry) -> Option<Reading>,
+            ),
+            (0x37D7, 0x2501) => (
+                "Flydigi Apex 5",
+                read_flydigi as fn(&HidDeviceEntry) -> Option<Reading>,
+            ),
+            (0x37D7, 0x2502) => (
+                "Flydigi Apex 6",
+                read_flydigi as fn(&HidDeviceEntry) -> Option<Reading>,
+            ),
+            _ => continue,
+        };
+        if seen.contains(dev.physical_key()) {
+            continue;
+        }
+        let Some((percent, status, connection)) = read(dev) else {
+            continue;
+        };
+        seen.insert(dev.physical_key());
+        devices.push(DeviceBattery {
+            id: dev.stable_id(format!("controller:{:04x}:{:04x}", dev.vid, dev.pid)),
+            name: name.into(),
+            kind: DeviceKind::Gamepad,
+            connection,
+            percent,
+            status,
+            container_id: dev.container_id.clone(),
+            eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
+        });
+    }
+    devices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ultimate_two_requires_new_firmware_length() {
+        let mut packet = [0; 34];
+        packet[0] = 4;
+        packet[14] = 0x80 | 76;
+        assert_eq!(
+            decode_8bitdo_input(&packet, 34),
+            Some((76, ChargeStatus::Charging))
+        );
+        assert_eq!(decode_8bitdo_input(&packet[..15], 34), None);
+        assert_eq!(
+            decode_8bitdo_input(&packet[..15], 15),
+            Some((76, ChargeStatus::Charging))
+        );
+    }
+
+    #[test]
+    fn flydigi_validates_model_and_maps_dual_resolution() {
+        let mut packet = [4, 0x5A, 0xA5, 1, 0, 0, 130, 1, 0, 0, 0, 0, 0x14];
+        let response = flydigi_payload(&packet, 1).unwrap();
+        assert_eq!(
+            parse_flydigi(response, 0x2401, true),
+            Some((
+                Some(80),
+                ChargeStatus::Charging,
+                ConnectionType::Wireless24G
+            ))
+        );
+        assert_eq!(parse_flydigi(response, 0x2501, true), None);
+        packet[6] = 149;
+        assert_eq!(
+            parse_flydigi(flydigi_payload(&packet, 1).unwrap(), 0x2502, true),
+            Some((
+                Some(40),
+                ChargeStatus::Charging,
+                ConnectionType::Wireless24G
+            ))
+        );
+    }
+}

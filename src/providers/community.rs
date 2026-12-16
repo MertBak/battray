@@ -455,6 +455,9 @@ pub fn poll_community(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut seen: HashSet<&str> = HashSet::new();
 
     for entry in hid_devices {
+        if super::oem::claims_collection(entry) || super::sonix::matches(entry) {
+            continue;
+        }
         if seen.contains(entry.physical_key()) {
             continue;
         }

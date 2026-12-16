@@ -256,8 +256,8 @@ impl HidHandle {
         diagnostics::io(self.probe, outcome);
     }
 
-    pub fn open_feature(path: &[u16]) -> Option<Self> {
-        let h = unsafe {
+    fn metadata_handle(path: &[u16]) -> HANDLE {
+        unsafe {
             CreateFileW(
                 path.as_ptr(),
                 0,
@@ -267,8 +267,16 @@ impl HidHandle {
                 0,
                 null_mut(),
             )
-        };
-        Self::opened(path, h)
+        }
+    }
+
+    pub fn open_feature(path: &[u16]) -> Option<Self> {
+        Self::opened(path, Self::metadata_handle(path))
+    }
+
+    pub fn open_metadata(path: &[u16]) -> Option<Self> {
+        let raw = Self::metadata_handle(path);
+        (raw != INVALID_HANDLE_VALUE).then_some(Self { raw, probe: None })
     }
 
     pub fn open_read(path: &[u16], overlapped: bool) -> Option<Self> {
@@ -300,6 +308,11 @@ impl HidHandle {
             )
         };
         Self::opened(path, h)
+    }
+
+    pub fn preparsed_data(&self) -> Option<isize> {
+        let mut data = 0;
+        (unsafe { HidD_GetPreparsedData(self.raw, &mut data) } != 0).then_some(data)
     }
 
     pub fn set_feature(&self, buf: &[u8]) -> bool {

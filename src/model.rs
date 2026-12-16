@@ -62,6 +62,7 @@ pub enum ConnectionType {
     Bluetooth,
     Usb,
     Internal,
+    PhoneLink,
 }
 
 impl ConnectionType {
@@ -71,6 +72,7 @@ impl ConnectionType {
             ConnectionType::Bluetooth => "Bluetooth",
             ConnectionType::Usb => "USB",
             ConnectionType::Internal => "Internal",
+            ConnectionType::PhoneLink => "Phone Link",
         }
     }
 }

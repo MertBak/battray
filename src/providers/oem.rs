@@ -1,0 +1,1226 @@
+use std::collections::HashSet;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::hid_util::{HidDeviceEntry, HidHandle};
+use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
+
+type Reading = (Option<u8>, ChargeStatus);
+
+#[derive(Clone, Copy)]
+enum Protocol {
+    Blk,
+    Xiberia,
+    Aula,
+    DarkProject,
+    Maxwell,
+    Vaxee,
+    MousePix(u8),
+    Retro87,
+    Darkrim,
+    Inphic,
+    Areson,
+    Gamesir,
+    Machenike,
+    Rapoo,
+    Royuan,
+    Nzxt,
+    PulsarB4,
+    PulsarFeinmann,
+    PulseExplore,
+    HasteOriginal,
+    Haste2,
+    Dart,
+    Bitmouse,
+    Fractal,
+    Cherry,
+    RoccatSyn,
+    RoccatKone,
+    Raigor,
+    AtkNano,
+}
+
+struct Profile {
+    name: &'static str,
+    kind: DeviceKind,
+    connection: ConnectionType,
+    protocol: Protocol,
+}
+
+fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
+    use ConnectionType::{Usb, Wireless24G};
+    use DeviceKind::{Gamepad, Headset, Keyboard, Mouse};
+    use Protocol::*;
+
+    let (name, kind, connection, protocol) = match (dev.vid, dev.pid) {
+        (0x3837, 0x6009..=0x600A | 0x600D) => ("MCHOSE V9 Turbo", Headset, Wireless24G, Blk),
+        (0x291D, 0x385D) => ("MCHOSE Wireless Headset", Headset, Wireless24G, Blk),
+        (0x36F9, 0xC001)
+            if dev
+                .product
+                .trim()
+                .eq_ignore_ascii_case("XIBERIA K03S Wireless 7.1")
+                && crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_00") =>
+        {
+            ("XIBERIA K03S Wireless 7.1", Headset, Wireless24G, Xiberia)
+        }
+        (0x38A6, 0x0001) => ("AULA A7Pro", Headset, Wireless24G, Aula),
+        (0x10D6, 0xB011) => ("Dark Project HS5 V2", Headset, Wireless24G, DarkProject),
+        (0x3329, 0x4B18 | 0x4B19 | 0x4B28 | 0x4B29)
+            if !dev.product.to_ascii_lowercase().ends_with("dongle") =>
+        {
+            ("Audeze Maxwell Wireless", Headset, Wireless24G, Maxwell)
+        }
+        (0x3329, 0x4B1A | 0x4B1E) => ("Audeze Maxwell", Headset, Usb, Maxwell),
+        (0x0ECB, 0x20D9) => ("AKG N9 Hybrid", Headset, Wireless24G, Maxwell),
+        (0x3057, 0x1002 | 0x2001 | 0x2002) => ("VAXEE Wireless Mouse", Mouse, Wireless24G, Vaxee),
+        (0x3057, 0x1011 | 0x1013..=0x1015) => ("VAXEE Mouse", Mouse, Usb, Vaxee),
+        (0x372E, 0x1026 | 0x1033 | 0x103D | 0x1055) => {
+            ("EWEADN Wireless Mouse", Mouse, Wireless24G, MousePix(0))
+        }
+        (0x372E, 0x1027 | 0x1029 | 0x105E | 0x108D) => ("EWEADN Mouse", Mouse, Usb, MousePix(0)),
+        (0x372E, 0x1019) => ("Royal Kludge M3", Mouse, Wireless24G, MousePix(2)),
+        (0x372E, 0x102A) => ("Royal Kludge M3", Mouse, Usb, MousePix(2)),
+        (0x2DC8, 0x202E) if dev.product.to_ascii_lowercase().contains("retro 87") => {
+            ("8BitDo Retro 87", Keyboard, Wireless24G, Retro87)
+        }
+        (0x2DC8, 0x2028) => ("8BitDo Retro 87", Keyboard, Usb, Retro87),
+        (0x3654, 0x6901)
+            if crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_03") =>
+        {
+            ("DARKRIM SHADOW", Mouse, Wireless24G, Darkrim)
+        }
+        (0x1D57, 0xFA65)
+            if crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_02") =>
+        {
+            ("Inphic IN10 Wireless", Mouse, Wireless24G, Inphic)
+        }
+        (0x25A7, 0xFA07 | 0xFA08) => ("Redragon Wireless Mouse", Mouse, Wireless24G, Areson),
+        (0x3537, 0x103E | 0x1050) => ("GameSir Wireless Controller", Gamepad, Wireless24G, Gamesir),
+        (0x3537, 0x100E) => ("GameSir Super Nova", Gamepad, Usb, Gamesir),
+        (0x248A, 0xFF4C | 0xFF4E) if dev.product.trim().eq_ignore_ascii_case("L7 Mix") => (
+            "Machenike L7 Mix",
+            Mouse,
+            if dev.pid == 0xFF4C { Wireless24G } else { Usb },
+            Machenike,
+        ),
+        (0x24AE, 0x1417 | 0x1414) => ("Rapoo VT Wireless", Mouse, Wireless24G, Rapoo),
+        (0x24AE, 0x4617 | 0x4614) => ("Rapoo VT", Mouse, Usb, Rapoo),
+        (0x3151, 0x4011)
+            if dev
+                .product
+                .trim()
+                .eq_ignore_ascii_case("ROYUAN MonsGeek 2.4G Wireless Keyboard") =>
+        {
+            ("MonsGeek Wireless Keyboard", Keyboard, Wireless24G, Royuan)
+        }
+        (0x1E71, 0x2101) => ("NZXT Lift Elite Wireless", Mouse, Wireless24G, Nzxt),
+        (0x1E71, 0x2129) => ("NZXT Lift Elite Wireless", Mouse, Usb, Nzxt),
+        (0x3710, 0x5405) => ("Pulsar PRO Dongle", Mouse, Wireless24G, PulsarB4),
+        (0x3710, 0x7401) => ("Pulsar ZYWOO The Chosen X", Mouse, Usb, PulsarB4),
+        (0x3710, 0x5404)
+            if crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_03") =>
+        {
+            ("Pulsar Feinmann FO1", Mouse, Wireless24G, PulsarFeinmann)
+        }
+        (0x054C, 0x0ECC) => ("Sony PULSE Explore", Headset, Wireless24G, PulseExplore),
+        (0x03F0, 0x028E) => (
+            "HyperX Pulsefire Haste Wireless",
+            Mouse,
+            Wireless24G,
+            HasteOriginal,
+        ),
+        (0x03F0, 0x048E) => ("HyperX Pulsefire Haste Wireless", Mouse, Usb, HasteOriginal),
+        (0x03F0, 0x0AB5) => (
+            "HyperX Pulsefire Haste 2 Core Wireless",
+            Mouse,
+            Wireless24G,
+            Haste2,
+        ),
+        (0x03F0, 0x0F98) => (
+            "HyperX Pulsefire Haste 2 Wireless",
+            Mouse,
+            Wireless24G,
+            Haste2,
+        ),
+        (0x03F0, 0x0D97) => ("HyperX Pulsefire Haste 2 Wireless", Mouse, Usb, Haste2),
+        (0x0951, 0x16E1) => ("HyperX Pulsefire Dart", Mouse, Wireless24G, Dart),
+        (0x373B, 0x1216) => ("VXE NearLink Wireless Mouse", Mouse, Wireless24G, Bitmouse),
+        (0x373B, 0x124C) => ("VXE NearLink Mouse", Mouse, Usb, Bitmouse),
+        (0x373B, 0x124F | 0x1155) => ("ATK Zero", Mouse, Wireless24G, Bitmouse),
+        (0x373B, 0x1154) => ("ATK Zero", Mouse, Usb, Bitmouse),
+        (0x36BC, 1) => ("Fractal Scape", Headset, Wireless24G, Fractal),
+        (0x36BC, 0x2001) => ("Fractal Scape", Headset, Usb, Fractal),
+        (0x046A, 0x00EA) => ("CHERRY MX 3.0S Wireless", Keyboard, Wireless24G, Cherry),
+        (0x046A, 0x00E3) => ("CHERRY MX 3.0S Wireless", Keyboard, Usb, Cherry),
+        (0x046A, 0x01B7) => (
+            "CHERRY MX-LP 2.1 Compact Wireless",
+            Keyboard,
+            Wireless24G,
+            Cherry,
+        ),
+        (0x046A, 0x01B2) => ("CHERRY MX-LP 2.1 Compact Wireless", Keyboard, Usb, Cherry),
+        (0x1E7D, 0x3A3F) => ("ROCCAT Syn Max Air", Headset, Wireless24G, RoccatSyn),
+        (0x1E7D, 0x2C8E) => ("ROCCAT Kone Pro Air", Mouse, Wireless24G, RoccatKone),
+        (0x1E7D, 0x2C92) => ("ROCCAT Kone Pro Air", Mouse, Usb, RoccatKone),
+        (0x1EA7, 0x0064 | 0x0066) => ("Fantech Raigor Wireless Mouse", Mouse, Wireless24G, Raigor),
+        (0x32C2, 0x0064 | 0x0066) if dev.product.trim().eq_ignore_ascii_case("2.4G Mouse") => {
+            ("2.4 GHz Wireless Mouse", Mouse, Wireless24G, Raigor)
+        }
+        (0x373B, 0x1178) => ("ATK 8K Nano Mouse", Mouse, Wireless24G, AtkNano),
+        _ => return None,
+    };
+
+    let qualifies = match protocol {
+        Blk => {
+            matches!(dev.usage_page, 0xFF90 | 0xFF82)
+                && dev.usage == 1
+                && (dev.input_len, dev.output_len) == (64, 64)
+        }
+        Xiberia | Aula | DarkProject => interrupt_collection(dev, 0xFF90, 1, 64),
+        Maxwell => interrupt_collection(dev, 0xFF13, 1, 62),
+        Vaxee => (dev.usage_page, dev.usage, dev.feature_len) == (0xFF05, 1, 64),
+        MousePix(_) => (dev.usage_page, dev.usage, dev.feature_len) == (0xFF00, 1, 64),
+        Retro87 => interrupt_collection(dev, 0xFFA0, 1, 64),
+        Darkrim => interrupt_collection(dev, 0xFF02, 2, 65),
+        Inphic => (dev.usage_page, dev.usage, dev.input_len) == (0x000A, 0, 5),
+        Areson => {
+            (dev.usage_page, dev.usage, dev.feature_len) == (0xFF02, 2, 17)
+                && crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_01&col07")
+        }
+        Gamesir => {
+            (
+                dev.usage_page,
+                dev.usage,
+                dev.input_len,
+                dev.output_len,
+                dev.feature_len,
+            ) == (0xFFA0, 1, 64, 32, 0)
+        }
+        Machenike => {
+            (
+                dev.usage_page,
+                dev.usage,
+                dev.input_len,
+                dev.output_len,
+                dev.feature_len,
+            ) == (0x008C, 1, 33, 33, 1001)
+        }
+        Rapoo => {
+            (dev.usage_page, dev.usage) == (0xFF00, 2)
+                && matches!(dev.input_len, 13 | 16 | 19)
+                && dev.input_len == dev.output_len
+        }
+        Royuan => (dev.usage_page, dev.usage, dev.feature_len) == (0xFFFF, 2, 65),
+        Nzxt => {
+            (dev.usage_page, dev.usage) == (0xFFCA, 1)
+                && matches!((dev.input_len, dev.output_len), (64, 64) | (65, 65))
+        }
+        PulsarB4 => interrupt_collection(dev, 1, 0, 65),
+        PulsarFeinmann => interrupt_collection(dev, 0xFFFF, 1, 65) && dev.feature_len == 65,
+        PulseExplore => {
+            (dev.usage_page, dev.usage) == (0xFF01, 0x20) && (56..=128).contains(&dev.feature_len)
+        }
+        HasteOriginal | Dart => {
+            interrupt_collection(dev, 0xFF00, 1, 65)
+                && crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_02")
+        }
+        Haste2 => interrupt_collection(dev, 0xFF00, 1, 64),
+        Bitmouse => interrupt_collection(dev, 0xFF05, 1, 64),
+        Fractal => interrupt_collection(dev, 0xFF00, 1, 64),
+        Cherry => interrupt_collection(dev, 0xFF1C, 0x92, 64),
+        RoccatSyn => {
+            interrupt_collection(dev, 0xFF00, 1, 65)
+                && crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_00")
+        }
+        RoccatKone if dev.pid == 0x2C8E => interrupt_collection(dev, 0xFF00, 1, 65),
+        RoccatKone => {
+            interrupt_collection(dev, 0xFF13, 1, 65)
+                && crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_01")
+        }
+        Raigor => interrupt_collection(dev, 0xFFB5, 1, 8) && dev.feature_len == 0,
+        AtkNano => interrupt_collection(dev, 0xFF10, 1, 65) && dev.feature_len == 9,
+    };
+    qualifies.then_some(Profile {
+        name,
+        kind,
+        connection,
+        protocol,
+    })
+}
+
+fn interrupt_collection(dev: &HidDeviceEntry, page: u16, usage: u16, bytes: u16) -> bool {
+    (dev.usage_page, dev.usage, dev.input_len, dev.output_len) == (page, usage, bytes, bytes)
+}
+
+fn powered(percent: u8) -> ChargeStatus {
+    if percent == 100 {
+        ChargeStatus::Full
+    } else {
+        ChargeStatus::Charging
+    }
+}
+
+pub(super) fn read_interrupt<T>(
+    handle: &HidHandle,
+    input: &mut [u8],
+    deadline: Instant,
+    mut parse: impl FnMut(&[u8]) -> Option<T>,
+) -> Option<T> {
+    for _ in 0..80 {
+        let remaining = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis();
+        if remaining == 0 {
+            break;
+        }
+        let len = handle.read_overlapped(input, remaining as u32)?;
+        if let Some(reading) = parse(&input[..len]) {
+            return Some(reading);
+        }
+    }
+    None
+}
+
+pub(super) fn interrupt_query<T>(
+    handle: &HidHandle,
+    output: &[u8],
+    input: &mut [u8],
+    milliseconds: u64,
+    parse: impl FnMut(&[u8]) -> Option<T>,
+) -> Option<T> {
+    handle.flush_queue();
+    if !handle.write_overlapped(output, 200) {
+        return None;
+    }
+    read_interrupt(
+        handle,
+        input,
+        Instant::now() + Duration::from_millis(milliseconds),
+        parse,
+    )
+}
+
+fn parse_blk(protocol: Protocol, report: &[u8]) -> Option<Reading> {
+    let [0x55, 0x65, level, state, ..] = report else {
+        return None;
+    };
+    if report.len() != 64 {
+        return None;
+    }
+    let level = *level;
+    let state = *state;
+    match protocol {
+        Protocol::DarkProject if level == 1 && (1..=100).contains(&state) => {
+            Some((Some(state), ChargeStatus::Unknown))
+        }
+        Protocol::Blk if state == 0x1A => Some((None, ChargeStatus::Sleeping)),
+        _ if level > 100 => None,
+        Protocol::Xiberia if state == 0 && level > 1 => Some((None, ChargeStatus::Charging)),
+        Protocol::Blk | Protocol::Xiberia | Protocol::Aula if state == 2 => {
+            Some((Some(level), ChargeStatus::Discharging))
+        }
+        Protocol::Aula if state == 0 && level > 1 => Some((Some(level), powered(level))),
+        Protocol::Blk if state == 3 => Some((Some(level), ChargeStatus::Charging)),
+        Protocol::Blk if state == 4 => Some((Some(level), ChargeStatus::Full)),
+        _ => None,
+    }
+}
+
+fn read_blk(handle: &HidHandle, protocol: Protocol) -> Option<Reading> {
+    let mut query = [0; 64];
+    query[..3].copy_from_slice(&[0x55, 0x65, 1]);
+    interrupt_query(handle, &query, &mut [0; 64], 550, |report| {
+        parse_blk(protocol, report)
+    })
+}
+
+fn parse_maxwell(report: &[u8]) -> Option<u8> {
+    let [0x07, new_len, _route, rest @ ..] = report else {
+        return None;
+    };
+    let fresh = rest.get(..usize::from(*new_len))?;
+    fresh.windows(9).find_map(|window| match window {
+        [5, 0x5D, 5, 0, 0xD6, 0x0C, 0, 0, level @ 0..=100] => Some(*level),
+        _ => None,
+    })
+}
+
+fn read_maxwell(handle: &HidHandle, audeze_wired: bool) -> Option<Reading> {
+    let mut query = [0; 62];
+    query[..9].copy_from_slice(&[6, 7, 0x80, 5, 0x5A, 3, 0, 0xD6, 0x0C]);
+    handle.flush_queue();
+    if !handle.write_overlapped(&query, 200) {
+        return None;
+    }
+    for _ in 0..8 {
+        thread::sleep(Duration::from_millis(60));
+        let mut reply = [0; 62];
+        reply[0] = 7;
+        if handle.get_input_report(&mut reply)
+            && let Some(percent) = parse_maxwell(&reply)
+        {
+            let status = if audeze_wired {
+                powered(percent)
+            } else {
+                ChargeStatus::Unknown
+            };
+            return Some((Some(percent), status));
+        }
+    }
+    None
+}
+
+fn feature_query<const N: usize>(
+    handle: &HidHandle,
+    mut request: [u8; N],
+    delay_ms: u64,
+) -> Option<[u8; N]> {
+    let id = request[0];
+    if !handle.set_feature(&request) {
+        return None;
+    }
+    thread::sleep(Duration::from_millis(delay_ms));
+    request.fill(0);
+    request[0] = id;
+    handle.get_feature(&mut request).then_some(request)
+}
+
+fn vaxee_value(report: &[u8], command: u8) -> Option<u8> {
+    let [0x0E, 0xA5, echoed, _, 1, value, ..] = report else {
+        return None;
+    };
+    (*echoed == command).then_some(*value)
+}
+
+fn read_vaxee(handle: &HidHandle) -> Option<Reading> {
+    let query = |command| {
+        let mut request = [0; 64];
+        request[..5].copy_from_slice(&[0x0E, 0xA5, command, 1, 1]);
+        vaxee_value(&feature_query(handle, request, 100)?, command)
+    };
+    let level = query(0x0B).or_else(|| query(0x0B)).filter(|v| *v <= 20)? * 5;
+    let status = match query(0x10) {
+        Some(0) => ChargeStatus::Discharging,
+        Some(_) => powered(level),
+        None => ChargeStatus::Unknown,
+    };
+    Some((Some(level), status))
+}
+
+fn mousepix_value(report: &[u8], sequence: u8) -> Option<u8> {
+    let [3, 0x50, 0, size, echo, 1, payload @ ..] = report else {
+        return None;
+    };
+    (*echo == sequence && *size > 0 && usize::from(*size) <= payload.len()).then(|| payload[0])
+}
+
+fn read_mousepix(handle: &HidHandle, seq: u8, receiver: bool) -> Option<Reading> {
+    let query = |command, page| {
+        let mut request = [0; 64];
+        request[..7].copy_from_slice(&[3, 0, 0x50, 0, seq, command, page]);
+        request[1] = request[2..7]
+            .iter()
+            .fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+        mousepix_value(&feature_query(handle, request, 45)?, seq)
+    };
+    if receiver {
+        match query(0x47, 0) {
+            Some(0) => return Some((None, ChargeStatus::Sleeping)),
+            Some(1) => {}
+            _ => return None,
+        }
+    }
+    let packed = query(0x4F, 0x81)?;
+    decode_packed_percent(packed)
+}
+
+fn decode_packed_percent(value: u8) -> Option<Reading> {
+    let level = value & 0x7F;
+    if level > 100 {
+        return None;
+    }
+    let status = if value & 0x80 != 0 {
+        powered(level)
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(level), status))
+}
+
+fn retro_value(report: &[u8], command: u8, len: u8) -> Option<u8> {
+    let [2, 4, 3, echoed, size, _, _, _, _, _, value, ..] = report else {
+        return None;
+    };
+    (*echoed == command && *size == len && report.len() == 64).then_some(*value)
+}
+
+fn read_retro87(handle: &HidHandle, receiver: bool) -> Option<Reading> {
+    let query = |command, size| {
+        let mut request = [0; 64];
+        request[..3].copy_from_slice(&[0x81, 4, command]);
+        interrupt_query(handle, &request, &mut [0; 64], 300, |report| {
+            retro_value(report, command, size)
+        })
+    };
+    if receiver {
+        match query(0x0B, 1)? {
+            0 => return Some((None, ChargeStatus::Sleeping)),
+            1 => {}
+            _ => return None,
+        }
+    }
+    let level = query(0x0A, 6)?;
+    (level <= 100).then_some((Some(level), ChargeStatus::Unknown))
+}
+
+fn crc16(bytes: &[u8]) -> u16 {
+    bytes.iter().fold(0xFFFF, |mut crc, &byte| {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            let high = crc & 0x8000 != 0;
+            crc <<= 1;
+            if high {
+                crc ^= 0x1021;
+            }
+        }
+        crc
+    })
+}
+
+fn parse_darkrim(report: &[u8]) -> Option<Reading> {
+    let [
+        0,
+        0xFE,
+        3,
+        0x10,
+        0,
+        2,
+        0,
+        0..=1,
+        3,
+        0,
+        1,
+        1,
+        value,
+        hi,
+        lo,
+        ..,
+    ] = report
+    else {
+        return None;
+    };
+    if crc16(&report[1..13]) != u16::from_be_bytes([*hi, *lo]) {
+        return None;
+    }
+    decode_packed_percent(*value)
+}
+
+fn read_darkrim(handle: &HidHandle) -> Option<Reading> {
+    let mut request = [0; 65];
+    request[1..14].copy_from_slice(&[0xFE, 3, 0x10, 0, 1, 0, 1, 2, 0, 1, 0, 0x9B, 0x15]);
+    interrupt_query(handle, &request, &mut [0; 65], 800, parse_darkrim)
+}
+
+fn parse_inphic(report: &[u8]) -> Option<(&'static str, Reading)> {
+    let [3, model, 0x41, state, level @ 0..=100] = report else {
+        return None;
+    };
+    let name = match model {
+        0x73 => "Inphic IN10R MAX",
+        0x74 => "Inphic IN10 MAX",
+        _ => return None,
+    };
+    let status = match state {
+        1 => ChargeStatus::Discharging,
+        2 if *level == 100 => ChargeStatus::Full,
+        3 => powered(*level),
+        _ => return None,
+    };
+    Some((name, (Some(*level), status)))
+}
+
+fn read_inphic(dev: &HidDeviceEntry) -> Option<(&'static str, Reading)> {
+    let handle = HidHandle::open_read(&dev.path, true)?;
+    let deadline = Instant::now() + Duration::from_millis(8700);
+    let mut previous = None;
+    read_interrupt(&handle, &mut [0; 5], deadline, |report| {
+        let reading = parse_inphic(report)?;
+        if reading.1.0 != Some(100) || previous == Some(reading) {
+            return Some(reading);
+        }
+        previous = Some(reading);
+        None
+    })
+}
+
+fn parse_areson(packet: &[u8]) -> Option<Reading> {
+    let [9, 4, 0, 0, 0, 2, level @ 0..=10, charge, ..] = packet else {
+        return None;
+    };
+    if packet.len() != 17 || packet.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)) != 0x55 {
+        return None;
+    }
+    let percent = level * 10;
+    Some((
+        Some(percent),
+        if *charge == 0 {
+            ChargeStatus::Discharging
+        } else {
+            powered(percent)
+        },
+    ))
+}
+
+fn read_areson(dev: &HidDeviceEntry, entries: &[HidDeviceEntry]) -> Option<Reading> {
+    let container = dev.container_id.as_deref()?;
+    let input = entries.iter().find(|entry| {
+        entry.container_id.as_deref() == Some(container)
+            && (
+                entry.vid,
+                entry.pid,
+                entry.usage_page,
+                entry.usage,
+                entry.input_len,
+            ) == (dev.vid, dev.pid, 0xFF01, 0, 17)
+            && crate::diagnostics::interface_name(&entry.path_str).starts_with("mi_01&col05")
+    })?;
+    let reader = HidHandle::open_read(&input.path, true)?;
+    let writer = HidHandle::open_feature(&dev.path)?;
+    let mut query = [0; 17];
+    query[..2].copy_from_slice(&[8, 4]);
+    query[16] = 0x49;
+    reader.flush_queue();
+    if !writer.set_feature(&query) {
+        return None;
+    }
+    read_interrupt(
+        &reader,
+        &mut [0; 17],
+        Instant::now() + Duration::from_millis(900),
+        parse_areson,
+    )
+}
+
+fn parse_gamesir(report: &[u8]) -> Option<Reading> {
+    let [6, size, 0x0A, 1, ..] = report else {
+        return None;
+    };
+    if report.len() != 64 || !(14..=63).contains(size) {
+        return None;
+    }
+    Some(match report[13] {
+        0xFF => (None, ChargeStatus::Charging),
+        value => (Some(value.min(100)), ChargeStatus::Discharging),
+    })
+}
+
+fn read_gamesir(handle: &HidHandle) -> Option<Reading> {
+    let mut query = [0; 32];
+    query[..4].copy_from_slice(&[7, 3, 0x0A, 1]);
+    interrupt_query(handle, &query, &mut [0; 64], 400, parse_gamesir)
+}
+
+fn parse_machenike(report: &[u8], receiver: bool) -> Option<Reading> {
+    let [
+        0x51,
+        6,
+        _,
+        _,
+        0x8A,
+        0x24,
+        0x4E,
+        0xFF,
+        _,
+        _,
+        mode,
+        level,
+        charge,
+        ..,
+    ] = report
+    else {
+        return None;
+    };
+    if report.len() != 21 || mode & 7 != u8::from(receiver) {
+        return None;
+    }
+    if receiver && mode & 8 == 0 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    if *level > 100 || *charge > 1 {
+        return None;
+    }
+    Some((
+        Some(*level),
+        if *charge == 0 {
+            ChargeStatus::Discharging
+        } else {
+            powered(*level)
+        },
+    ))
+}
+
+fn read_machenike(handle: &HidHandle, receiver: bool) -> Option<Reading> {
+    let mut query = [0; 21];
+    query[..2].copy_from_slice(&[0x51, 6]);
+    parse_machenike(&feature_query(handle, query, 10)?, receiver)
+}
+
+fn parse_rapoo(report: &[u8], receiver: bool) -> Option<Reading> {
+    let [7, mode, _, _, _, _, _, state, level @ 0..=100, ..] = report else {
+        return None;
+    };
+    if mode & 0x0F != if receiver { 0 } else { 2 } {
+        return None;
+    }
+    match state {
+        1 => Some((Some(*level), ChargeStatus::Discharging)),
+        2 if !receiver && *level <= 1 => Some((None, ChargeStatus::Charging)),
+        2 => Some((Some(*level), powered(*level))),
+        _ => None,
+    }
+}
+
+fn read_rapoo(dev: &HidDeviceEntry, receiver: bool) -> Option<Reading> {
+    let handle = HidHandle::open_read(&dev.path, true)?;
+    let mut reply = vec![0; usize::from(dev.input_len)];
+    read_interrupt(
+        &handle,
+        &mut reply,
+        Instant::now() + Duration::from_millis(400),
+        |report| parse_rapoo(report, receiver),
+    )
+}
+
+fn read_royuan(handle: &HidHandle) -> Option<Reading> {
+    let mut query = [0; 65];
+    query[1] = 0xF7;
+    query[8] = 8;
+    let report = feature_query(handle, query, 20)?;
+    let [0, response, percent @ 1..=100, _, _, _, 1, ..] = report else {
+        return None;
+    };
+    (response != 0).then_some((Some(percent), ChargeStatus::Unknown))
+}
+
+fn parse_nzxt(report: &[u8]) -> Option<Reading> {
+    let reply = report.strip_prefix(&[0]).unwrap_or(report);
+    if !reply.starts_with(&[0x4E, 2, 0x97]) || reply.len() < 23 {
+        return None;
+    }
+    let percent = u16::from_le_bytes([reply[17], reply[18]]);
+    if percent > 100 {
+        return None;
+    }
+    let percent = percent as u8;
+    Some((
+        Some(percent),
+        if reply[22] & 1 != 0 {
+            powered(percent)
+        } else {
+            ChargeStatus::Discharging
+        },
+    ))
+}
+
+fn read_nzxt(dev: &HidDeviceEntry, handle: &HidHandle) -> Option<Reading> {
+    let mut request = vec![0; usize::from(dev.output_len)];
+    let offset = usize::from(dev.output_len == 65);
+    request[offset..offset + 5].copy_from_slice(&[0x4E, 2, 0x81, 0, 0xB0]);
+    let mut reply = vec![0; usize::from(dev.input_len)];
+    interrupt_query(handle, &request, &mut reply, 550, parse_nzxt)
+}
+
+fn parse_pulsar_b4(report: &[u8]) -> Option<Reading> {
+    let reply = report.strip_prefix(&[0]).unwrap_or(report);
+    let [0xB4, level @ 0..=100, _, _, _, 0x40, charging @ 0..=1, ..] = reply else {
+        return None;
+    };
+    Some((
+        Some(*level),
+        if *charging == 0 {
+            ChargeStatus::Discharging
+        } else {
+            powered(*level)
+        },
+    ))
+}
+
+fn read_pulsar_b4(handle: &HidHandle) -> Option<Reading> {
+    let mut request = [0; 65];
+    request[1] = 0xB4;
+    interrupt_query(handle, &request, &mut [0; 65], 700, parse_pulsar_b4)
+}
+
+fn read_pulsar_feinmann(handle: &HidHandle) -> Option<Reading> {
+    let mut request = [0; 65];
+    request[2..5].copy_from_slice(&[8, 0x81, 1]);
+    request[63] = 0x8A;
+    if !handle.set_feature(&request) {
+        return None;
+    }
+    for _ in 0..6 {
+        thread::sleep(Duration::from_millis(50));
+        let mut reply = [0; 65];
+        if !handle.get_feature(&mut reply) {
+            break;
+        }
+        if reply[..5] == [0, 1, 8, 0x81, 1] && (1..=100).contains(&reply[7]) {
+            return Some((Some(reply[7]), ChargeStatus::Unknown));
+        }
+    }
+    None
+}
+
+fn read_pulse_explore(handle: &HidHandle, feature_len: u16) -> Option<Reading> {
+    let mut report = vec![0; usize::from(feature_len)];
+    for report_id in [0x82, 0xA0, 0xB0] {
+        report.fill(0);
+        report[0] = report_id;
+        if !handle.get_feature(&mut report) || report[0] != report_id {
+            return None;
+        }
+    }
+    let sides = report[55];
+    let level = [sides & 0x0F, sides >> 4]
+        .into_iter()
+        .filter(|level| *level > 0)
+        .min()?;
+    Some((
+        Some((u16::from(level) * 100 / 15) as u8),
+        ChargeStatus::Unknown,
+    ))
+}
+
+fn parse_hyperx_mouse(report: &[u8], protocol: Protocol) -> Option<Reading> {
+    let (percent, state) = match (protocol, report) {
+        (Protocol::HasteOriginal, [0, 0x51, _, _, _, pct @ 1..=100, state, ..]) => (*pct, *state),
+        (Protocol::Dart, [0, 0x51, 0, 0, 3, pct @ 0..=100, state, ..]) => (*pct, *state),
+        (Protocol::Dart, [0, 0x51, 0, 2, 0xEC, ..]) => return Some((None, ChargeStatus::Sleeping)),
+        (Protocol::Haste2, [0x51, 2, pct @ 0..=100, state, ..]) => (*pct, *state),
+        _ => return None,
+    };
+    let status = match state {
+        0 => ChargeStatus::Discharging,
+        1 => powered(percent),
+        2 if !matches!(protocol, Protocol::Dart) => ChargeStatus::Full,
+        _ => return None,
+    };
+    Some((Some(percent), status))
+}
+
+fn read_hyperx_mouse(handle: &HidHandle, protocol: Protocol, receiver: bool) -> Option<Reading> {
+    if matches!(protocol, Protocol::Haste2) {
+        let mut request = [0; 64];
+        if receiver {
+            request[..2].copy_from_slice(&[0x52, 1]);
+            if interrupt_query(handle, &request, &mut [0; 64], 450, |reply| match reply {
+                [0x53, 1, link @ 0..=1, ..] => Some(*link),
+                _ => None,
+            }) == Some(0)
+            {
+                return Some((None, ChargeStatus::Sleeping));
+            }
+        }
+        request[..2].copy_from_slice(&[0x50, 2]);
+        return (0..3).find_map(|_| {
+            interrupt_query(handle, &request, &mut [0; 64], 350, |reply| {
+                parse_hyperx_mouse(reply, protocol)
+            })
+        });
+    }
+    let mut request = [0; 65];
+    request[1] = 0x51;
+    interrupt_query(handle, &request, &mut [0; 65], 800, |reply| {
+        parse_hyperx_mouse(reply, protocol)
+    })
+}
+
+fn read_bitmouse(handle: &HidHandle, zero: bool, receiver: bool) -> Option<Reading> {
+    let query = |cmd| {
+        let target = u8::from(!zero || receiver);
+        let mut request = [0; 64];
+        request[..8].copy_from_slice(&[8, 0, 0x72, 2, 0, target, cmd, 1]);
+        request[1] = if zero {
+            0x7D
+        } else {
+            request[2..8]
+                .iter()
+                .fold(0u8, |sum, &byte| sum.wrapping_add(byte))
+        };
+        interrupt_query(handle, &request, &mut [0; 64], 700, |reply| match reply {
+            [8, 0x72, status, _, 0, echo, 1, value, ..]
+                if *echo == cmd && (if zero { *status == 0 } else { *status != 0xFF }) =>
+            {
+                Some(*value)
+            }
+            _ => None,
+        })
+    };
+    let percent = query(7).filter(|n| *n <= 100)?;
+    let charging = match (zero, receiver) {
+        (true, true) => None,
+        (true, false) => query(8).map(|n| n == 2),
+        (false, _) => query(0x0F).filter(|n| *n <= 1).map(|n| n == 1),
+    };
+    let status = match charging {
+        Some(true) => powered(percent),
+        Some(false) => ChargeStatus::Discharging,
+        None => ChargeStatus::Unknown,
+    };
+    Some((Some(percent), status))
+}
+
+fn read_fractal(handle: &HidHandle, receiver: bool) -> Option<Reading> {
+    let query = |recipient| {
+        let mut request = [0; 64];
+        request[..3].copy_from_slice(&[2, recipient, 0x21]);
+        interrupt_query(handle, &request, &mut [0; 64], 850, |reply| {
+            if !reply.starts_with(&[2, recipient, 0x21]) {
+                return None;
+            }
+            Some((*reply.get(4)?, *reply.get(15)?, *reply.get(23)?))
+        })
+    };
+    if receiver && query(0x11)?.0 != 1 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    let (_, percent, powered_state) = query(0xF1)?;
+    if percent > 100 || powered_state > 1 {
+        return None;
+    }
+    Some((
+        Some(percent),
+        if powered_state == 1 {
+            powered(percent)
+        } else {
+            ChargeStatus::Discharging
+        },
+    ))
+}
+
+fn parse_cherry(report: &[u8]) -> Option<Reading> {
+    let [4, _, _, 0x1A, _, _, _, _, percent @ 0..=100, charge, ..] = report else {
+        return None;
+    };
+    Some((
+        Some(*percent),
+        if *charge != 0 {
+            powered(*percent)
+        } else {
+            ChargeStatus::Discharging
+        },
+    ))
+}
+
+fn read_cherry(handle: &HidHandle) -> Option<Reading> {
+    let mut request = [0; 64];
+    request[..8].copy_from_slice(&[4, 0x72, 0, 0x1A, 3, 0, 0, 0x55]);
+    interrupt_query(handle, &request, &mut [0; 64], 950, parse_cherry)
+}
+
+fn parse_roccat_kone(report: &[u8]) -> Option<Reading> {
+    match report {
+        [0, 0x90, 0x0A, 4, 0, 0, percent @ 0..=100, ..] => {
+            Some((Some(*percent), ChargeStatus::Unknown))
+        }
+        [0, 0x90, 0x0A, 3, ..] => Some((None, ChargeStatus::Sleeping)),
+        _ => None,
+    }
+}
+
+fn read_roccat(handle: &HidHandle, headset: bool) -> Option<Reading> {
+    let mut query = [0; 65];
+    if headset {
+        query[..5].copy_from_slice(&[0, 0x8A, 7, 6, 1]);
+        interrupt_query(handle, &query, &mut [0; 65], 1100, |report| match report {
+            [0, 0x8A, 0x83, 6, 2, level, _, _, _, _, _, state, ..] => match state {
+                0 if *level <= 5 => Some((Some(*level * 20), ChargeStatus::Discharging)),
+                1 if *level <= 6 => Some((None, ChargeStatus::Charging)),
+                _ => None,
+            },
+            _ => None,
+        })
+    } else {
+        query[..3].copy_from_slice(&[0, 0x90, 0x0A]);
+        interrupt_query(handle, &query, &mut [0; 65], 700, parse_roccat_kone)
+    }
+}
+
+fn parse_raigor(report: &[u8]) -> Option<Reading> {
+    let level = match report {
+        [0xB5, 5, 0x94, 4, _, _, percent @ 1..=100, _]
+        | [0xB5, 0x67, _, _, _, _, _, percent @ 1..=100] => *percent,
+        _ => return None,
+    };
+    Some((Some(level), ChargeStatus::Unknown))
+}
+
+fn read_atk_nano(handle: &HidHandle) -> Option<Reading> {
+    handle.flush_queue();
+    if !handle.set_feature(&[0, 0x82, 0, 0, 0, 0, 0, 0, 0]) {
+        return None;
+    }
+    read_interrupt(
+        handle,
+        &mut [0; 65],
+        Instant::now() + Duration::from_millis(700),
+        |report| match report {
+            [0, 0x82, _, _, _, _, _, _, _, _, 0, ..] => Some((None, ChargeStatus::Sleeping)),
+            [0, 0x82, _, _, _, _, _, _, _, value, _, ..] if (value & 0x7F) > 0 => {
+                decode_packed_percent(*value)
+            }
+            _ => None,
+        },
+    )
+}
+
+fn read_device(
+    dev: &HidDeviceEntry,
+    spec: &Profile,
+    entries: &[HidDeviceEntry],
+) -> Option<(&'static str, Reading)> {
+    use Protocol::*;
+    if matches!(spec.protocol, Inphic) {
+        return read_inphic(dev);
+    }
+    let receiver = spec.connection == ConnectionType::Wireless24G;
+    let reading = match spec.protocol {
+        Areson => read_areson(dev, entries),
+        Rapoo => read_rapoo(dev, receiver),
+        Machenike => read_machenike(&HidHandle::open_feature(&dev.path)?, receiver),
+        Royuan => read_royuan(&HidHandle::open_feature(&dev.path)?),
+        PulsarFeinmann => read_pulsar_feinmann(&HidHandle::open_feature(&dev.path)?),
+        PulseExplore => read_pulse_explore(&HidHandle::open_feature(&dev.path)?, dev.feature_len),
+        Vaxee => read_vaxee(&HidHandle::open_feature(&dev.path)?),
+        MousePix(seq) => read_mousepix(&HidHandle::open_feature(&dev.path)?, seq, receiver),
+        protocol => {
+            let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+            match protocol {
+                Blk | Xiberia | Aula | DarkProject => read_blk(&handle, protocol),
+                Maxwell => read_maxwell(&handle, !receiver),
+                Gamesir => read_gamesir(&handle),
+                Nzxt => read_nzxt(dev, &handle),
+                HasteOriginal | Haste2 | Dart => read_hyperx_mouse(&handle, protocol, receiver),
+                PulsarB4 => read_pulsar_b4(&handle),
+                Raigor => interrupt_query(
+                    &handle,
+                    &[0xB5, 5, 0, 0, 0, 0, 0, 0],
+                    &mut [0; 8],
+                    1100,
+                    parse_raigor,
+                ),
+                AtkNano => read_atk_nano(&handle),
+                Bitmouse => read_bitmouse(&handle, !matches!(dev.pid, 0x1216 | 0x124C), receiver),
+                Fractal => read_fractal(&handle, receiver),
+                Cherry => read_cherry(&handle),
+                RoccatSyn | RoccatKone => read_roccat(&handle, matches!(protocol, RoccatSyn)),
+                Retro87 => read_retro87(&handle, receiver),
+                Darkrim => read_darkrim(&handle),
+                _ => None,
+            }
+        }
+    };
+    Some((spec.name, reading?))
+}
+
+pub(super) fn claims_collection(device: &HidDeviceEntry) -> bool {
+    profile(device).is_some()
+}
+
+pub fn poll(hid: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+    let mut seen = HashSet::new();
+    let mut devices = Vec::new();
+    for entry in hid {
+        let Some(spec) = profile(entry) else { continue };
+        if seen.contains(entry.physical_key()) {
+            continue;
+        }
+        let Some((name, (percent, status))) = read_device(entry, &spec, hid) else {
+            continue;
+        };
+        seen.insert(entry.physical_key());
+        devices.push(DeviceBattery {
+            id: entry.stable_id(format!("oem:{:04x}:{:04x}", entry.vid, entry.pid)),
+            name: name.into(),
+            kind: spec.kind,
+            connection: spec.connection,
+            percent,
+            status,
+            container_id: entry.container_id.clone(),
+            eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
+        });
+    }
+    devices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blk_decoding_uses_model_specific_states() {
+        let mut packet = [0; 64];
+        packet[..4].copy_from_slice(&[0x55, 0x65, 45, 2]);
+        assert_eq!(
+            parse_blk(Protocol::Xiberia, &packet),
+            Some((Some(45), ChargeStatus::Discharging))
+        );
+        packet[3] = 0;
+        assert_eq!(
+            parse_blk(Protocol::Xiberia, &packet),
+            Some((None, ChargeStatus::Charging))
+        );
+        assert_eq!(
+            parse_blk(Protocol::Aula, &packet),
+            Some((Some(45), ChargeStatus::Charging))
+        );
+        packet[2] = 1;
+        assert_eq!(parse_blk(Protocol::Blk, &packet), None);
+        assert_eq!(parse_blk(Protocol::Xiberia, &packet), None);
+    }
+
+    #[test]
+    fn maxwell_requires_a_fresh_result_not_an_acknowledgement() {
+        let reply = [7, 9, 0x80, 5, 0x5D, 5, 0, 0xD6, 0x0C, 0, 0, 71];
+        assert_eq!(parse_maxwell(&reply), Some(71));
+        let mut stale = reply;
+        stale[1] = 0;
+        assert_eq!(parse_maxwell(&stale), None);
+        let mut ack = reply;
+        ack[4] = 0x5B;
+        assert_eq!(parse_maxwell(&ack), None);
+    }
+
+    #[test]
+    fn split_areson_and_controller_packets_require_matching_status_frames() {
+        let mut areson = [9, 4, 0, 0, 0, 2, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x3E];
+        assert_eq!(
+            parse_areson(&areson),
+            Some((Some(80), ChargeStatus::Discharging))
+        );
+        areson[6] -= 1;
+        assert_eq!(parse_areson(&areson), None);
+        let mut pad = [0; 64];
+        pad[..4].copy_from_slice(&[6, 14, 0x0A, 1]);
+        pad[13] = 255;
+        assert_eq!(parse_gamesir(&pad), Some((None, ChargeStatus::Charging)));
+        pad[3] = 2;
+        assert_eq!(parse_gamesir(&pad), None);
+    }
+
+    #[test]
+    fn refuses_old_machenike_receiver_data_and_checks_rapoo_transport() {
+        let mut reply = [0; 21];
+        reply[..13].copy_from_slice(&[0x51, 6, 1, 0, 0x8A, 0x24, 0x4E, 0xFF, 5, 1, 9, 64, 0]);
+        assert_eq!(
+            parse_machenike(&reply, true),
+            Some((Some(64), ChargeStatus::Discharging))
+        );
+        reply[10] = 1;
+        assert_eq!(
+            parse_machenike(&reply, true),
+            Some((None, ChargeStatus::Sleeping))
+        );
+        assert_eq!(parse_machenike(&reply, false), None);
+        let rapoo = [7, 0x20, 3, 0x20, 3, 0x20, 3, 1, 25];
+        assert_eq!(
+            parse_rapoo(&rapoo, true),
+            Some((Some(25), ChargeStatus::Discharging))
+        );
+        assert_eq!(parse_rapoo(&rapoo, false), None);
+    }
+
+    #[test]
+    fn lift_and_pulsar_ignore_acknowledgements_and_invalid_fields() {
+        let mut lift = [0; 65];
+        lift[1..4].copy_from_slice(&[0x4E, 2, 0x97]);
+        lift[18] = 91;
+        lift[23] = 1;
+        assert_eq!(parse_nzxt(&lift), Some((Some(91), ChargeStatus::Charging)));
+        lift[2] = 0xE5;
+        assert_eq!(parse_nzxt(&lift), None);
+        assert_eq!(
+            parse_pulsar_b4(&[0, 0xB4, 100, 0, 0, 0x84, 0x40, 1]),
+            Some((Some(100), ChargeStatus::Full))
+        );
+        assert_eq!(parse_pulsar_b4(&[0, 0xB4, 101, 0, 0, 0x84, 0x40, 1]), None);
+    }
+
+    #[test]
+    fn hyperx_mouse_protocols_keep_distinct_report_layouts() {
+        assert_eq!(
+            parse_hyperx_mouse(&[0, 0x51, 0, 0, 3, 74, 0], Protocol::Dart),
+            Some((Some(74), ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            parse_hyperx_mouse(&[0, 0x51, 0, 2, 0xEC, 5, 0], Protocol::Dart),
+            Some((None, ChargeStatus::Sleeping))
+        );
+        assert_eq!(
+            parse_hyperx_mouse(&[0, 0x51, 0, 0, 0, 70, 1], Protocol::HasteOriginal),
+            Some((Some(70), ChargeStatus::Charging))
+        );
+        assert_eq!(
+            parse_hyperx_mouse(&[0x51, 2, 65, 0], Protocol::Haste2),
+            Some((Some(65), ChargeStatus::Discharging))
+        );
+        assert_eq!(parse_hyperx_mouse(&[0x51, 2, 65, 0], Protocol::Dart), None);
+    }
+
+    #[test]
+    fn cherry_and_roccat_ignore_unrelated_reports() {
+        assert_eq!(
+            parse_cherry(&[4, 0, 0, 0x1A, 0, 0, 0, 0, 92, 1]),
+            Some((Some(92), ChargeStatus::Charging))
+        );
+        assert_eq!(parse_cherry(&[4, 0, 0, 0xAA, 0, 0, 0, 0, 92, 1]), None);
+        assert_eq!(
+            parse_roccat_kone(&[0, 0x90, 0x0A, 4, 0, 0, 55]),
+            Some((Some(55), ChargeStatus::Unknown))
+        );
+        assert_eq!(
+            parse_roccat_kone(&[0, 0x90, 0x0A, 3, 0, 0, 55]),
+            Some((None, ChargeStatus::Sleeping))
+        );
+    }
+
+    #[test]
+    fn raigor_reads_only_the_battery_page_or_a_radio_announcement() {
+        assert_eq!(
+            parse_raigor(&[0xB5, 5, 0x94, 4, 0x35, 9, 64, 0x38]),
+            Some((Some(64), ChargeStatus::Unknown))
+        );
+        assert_eq!(parse_raigor(&[0xB5, 5, 0x90, 4, 0x35, 9, 64, 0x38]), None);
+        assert_eq!(
+            parse_raigor(&[0xB5, 0x67, 0, 0, 0, 0, 0, 57]),
+            Some((Some(57), ChargeStatus::Unknown))
+        );
+    }
+
+    #[test]
+    fn validates_framing_and_checksums() {
+        let mut darkrim = [0, 0xFE, 3, 0x10, 0, 2, 0, 0, 3, 0, 1, 1, 0x28, 0x96, 0x0D];
+        assert_eq!(
+            parse_darkrim(&darkrim),
+            Some((Some(40), ChargeStatus::Discharging))
+        );
+        darkrim[12] ^= 0x80;
+        assert_eq!(parse_darkrim(&darkrim), None);
+        assert_eq!(mousepix_value(&[3, 0x50, 0, 1, 2, 1, 0x5E], 2), Some(94));
+        assert_eq!(mousepix_value(&[3, 0x50, 0, 2, 2, 1, 0x5E], 2), None);
+        assert_eq!(vaxee_value(&[0x0E, 0xA5, 0x0B, 1, 1, 14], 0x0B), Some(14));
+        assert_eq!(
+            parse_inphic(&[3, 0x73, 0x41, 1, 100]),
+            Some(("Inphic IN10R MAX", (Some(100), ChargeStatus::Discharging)))
+        );
+        let mut retro = [0; 64];
+        retro[..5].copy_from_slice(&[2, 4, 3, 0x0A, 6]);
+        retro[10] = 73;
+        assert_eq!(retro_value(&retro, 0x0A, 6), Some(73));
+        assert_eq!(retro_value(&retro, 0x0B, 1), None);
+    }
+}

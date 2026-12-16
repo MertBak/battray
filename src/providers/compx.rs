@@ -516,6 +516,9 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut resolved = HashSet::new();
 
     for dev in hid_devices {
+        if super::oem::claims_collection(dev) || super::sonix::matches(dev) {
+            continue;
+        }
         let prod_lower = dev.product.to_ascii_lowercase();
         let key = dev.physical_key();
         if resolved.contains(&key) {

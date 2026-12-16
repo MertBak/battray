@@ -4,13 +4,22 @@ pub mod community;
 pub mod compx;
 pub mod controllers;
 pub mod corsair;
+pub mod galaxy_buds;
 pub mod hyperx;
 pub mod logitech;
 pub mod meetion;
+mod nothing_ear;
+pub mod oem;
+pub mod phone_link;
 pub mod power;
 pub mod razer;
+mod rfcomm;
+pub mod sonix;
 pub mod sony;
+mod sony_headphones;
+pub mod standard_hid;
 pub mod steelseries;
+pub mod vendor_gamepads;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -249,6 +258,8 @@ impl DevicePoller {
             razer::poll_razer(&hid_devices)
         }));
         devices.extend(diagnostics::probe("ASUS", || asus::poll_asus(&hid_devices)));
+        devices.extend(diagnostics::probe("OEM", || oem::poll(&hid_devices)));
+        devices.extend(diagnostics::probe("SONiX", || sonix::poll(&hid_devices)));
         devices.extend(diagnostics::probe("CompX", || {
             compx::poll_compx(&hid_devices)
         }));
@@ -276,6 +287,10 @@ impl DevicePoller {
                 power::poll_power(&hid_devices)
             }));
         }
+
+        devices.extend(diagnostics::probe("Vendor gamepads", || {
+            vendor_gamepads::poll(&hid_devices)
+        }));
 
         let hid_containers: HashSet<String> = devices
             .iter()
@@ -314,6 +329,11 @@ impl DevicePoller {
         devices.extend(diagnostics::probe("Controllers", || {
             controllers::poll_controllers(&hid_devices)
         }));
+        let standard = diagnostics::probe("Standard HID", || {
+            standard_hid::poll(&hid_devices, &devices)
+        });
+        devices.extend(standard);
+        devices.extend(phone_link::poll());
         self.legacy_ids = assign_physical_ids(&mut devices);
         self.legacy_ids.extend(bluetooth_aliases);
         devices = deduplicate_physical_devices(devices, &mut self.transport_aliases);
