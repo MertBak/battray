@@ -152,9 +152,15 @@ const MULTI_UID_BASE: u32 = 100;
 
 fn copy_wide_into(dst: &mut [u16], text: &str) {
     dst.fill(0);
-    let max_chars = dst.len().saturating_sub(1);
-    for (i, ch) in text.encode_utf16().take(max_chars).enumerate() {
-        dst[i] = ch;
+    let limit = dst.len().saturating_sub(1);
+    let mut offset = 0;
+    for ch in text.chars() {
+        let end = offset + ch.len_utf16();
+        if end > limit {
+            break;
+        }
+        ch.encode_utf16(&mut dst[offset..end]);
+        offset = end;
     }
 }
 
@@ -210,10 +216,15 @@ impl TrayManager {
                 }
             }
         }
-        self.sync(devices, cfg);
+        self.sync(devices, cfg, false);
     }
 
-    pub fn sync(&mut self, devices: &[DeviceBattery], cfg: &AppConfig) -> bool {
+    pub fn sync(
+        &mut self,
+        devices: &[DeviceBattery],
+        cfg: &AppConfig,
+        observe_devices: bool,
+    ) -> bool {
         let icon_sz = current_tray_icon_size();
         let light_tb = is_system_light_theme();
 
@@ -254,7 +265,7 @@ impl TrayManager {
             promote_unconfigured_tray_icons();
         }
 
-        self.check_battery_notifications(devices, cfg)
+        observe_devices && self.check_battery_notifications(devices, cfg)
     }
 
     fn upsert_icon(&mut self, uid: u32, new_hicon: HICON, tip: &str) {
@@ -307,104 +318,112 @@ impl TrayManager {
         }
     }
 
+    pub fn has_icons(&self) -> bool {
+        !self.icons.is_empty()
+    }
+
     fn check_battery_notifications(&mut self, devices: &[DeviceBattery], cfg: &AppConfig) -> bool {
         let Some(uid) = self.icons.keys().min().copied() else {
             return false;
         };
+        let hwnd = self.hwnd;
+        self.observe_batteries(devices, cfg, |title, body, flags| {
+            Self::send_balloon(hwnd, uid, title, body, flags)
+        })
+    }
+
+    fn observe_batteries(
+        &mut self,
+        devices: &[DeviceBattery],
+        cfg: &AppConfig,
+        mut send: impl FnMut(&str, &str, u32) -> bool,
+    ) -> bool {
         let quiet = cfg.quiet_in_games && is_fullscreen_game_active();
         let s = tr();
         let mut fired = false;
         let now = Instant::now();
-
-        let cur_awake: HashSet<String> = devices
-            .iter()
-            .filter(|d| !d.is_sleeping())
-            .map(|d| d.id.clone())
-            .collect();
-        let cur_charging: HashSet<String> = devices
-            .iter()
-            .filter(|d| d.is_charging())
-            .map(|d| d.id.clone())
-            .collect();
-
+        let mut awake = HashSet::new();
+        let mut charging = HashSet::new();
         for dev in devices {
+            if !dev.is_sleeping() {
+                awake.insert(dev.id.clone());
+            }
+            if dev.is_charging() {
+                charging.insert(dev.id.clone());
+            }
             let Some(pct) = dev.percent else { continue };
 
-            // 0. Connect / wake / plug-in mini notification (suppressed on initial startup poll)
             if self.initialized_presence && cfg.connect_notify && !quiet {
                 let newly_charging = dev.is_charging() && !self.prev_charging_ids.contains(&dev.id);
                 let newly_awake = !dev.is_sleeping() && !self.prev_awake_ids.contains(&dev.id);
-                if newly_charging {
-                    let title = format!("{}: {}", s.dev_charging_title, dev.name);
+                if newly_charging || newly_awake {
+                    let heading = if newly_charging {
+                        s.dev_charging_title
+                    } else {
+                        s.dev_connected_title
+                    };
+                    let title = format!("{heading}: {}", dev.name);
                     let body = format!("{} — {}", dev.name, format_percent(pct));
-                    self.show_balloon(uid, &title, &body, NIIF_INFO);
-                    fired = true;
-                } else if newly_awake {
-                    let title = format!("{}: {}", s.dev_connected_title, dev.name);
-                    let body = format!("{} — {}", dev.name, format_percent(pct));
-                    self.show_balloon(uid, &title, &body, NIIF_INFO);
-                    fired = true;
+                    if send(&title, &body, NIIF_INFO) {
+                        fired = true;
+                    } else {
+                        if newly_charging {
+                            charging.remove(&dev.id);
+                        }
+                        if newly_awake {
+                            awake.remove(&dev.id);
+                        }
+                    }
                 }
             }
 
-            // 1. Low-battery alert + repeating critical warning (<=10%, every 5 minutes)
             if cfg.low_battery_notify {
                 let threshold = cfg.low_threshold_for(&dev.id);
-                let is_low = pct <= threshold && dev.status == ChargeStatus::Discharging;
-                let is_critical = pct <= 10 && dev.status == ChargeStatus::Discharging;
-                if is_low {
-                    if !quiet && self.notified_low.insert(dev.id.clone()) {
-                        let title = format!("{}: {}", s.low_batt_title, dev.name);
-                        let body = format!(
-                            "{} — {} ({})",
-                            dev.name,
-                            format_percent(pct),
-                            s.low_batt_body_suffix
-                        );
-                        self.show_balloon(uid, &title, &body, NIIF_WARNING);
-                        if cfg.low_battery_sound {
-                            play_alert_sound(&cfg.custom_sound_path);
+                let discharging = dev.status == ChargeStatus::Discharging;
+                let low = discharging && pct <= threshold;
+                let critical = discharging && pct <= 10;
+                let first_low = low && !self.notified_low.contains(&dev.id);
+                let repeat_critical = critical
+                    && cfg.repeat_critical_notify
+                    && self
+                        .last_critical_notify
+                        .get(&dev.id)
+                        .is_none_or(|t| now.duration_since(*t) >= Duration::from_secs(300));
+                if !quiet && (first_low || repeat_critical) {
+                    let heading = if first_low {
+                        s.low_batt_title
+                    } else {
+                        s.critical_batt_title
+                    };
+                    let title = format!("{heading}: {}", dev.name);
+                    let body = format!(
+                        "{} — {} ({})",
+                        dev.name,
+                        format_percent(pct),
+                        s.low_batt_body_suffix
+                    );
+                    if send(&title, &body, NIIF_WARNING) {
+                        if low {
+                            self.notified_low.insert(dev.id.clone());
                         }
-                        if is_critical {
+                        if critical {
                             self.last_critical_notify.insert(dev.id.clone(), now);
                         }
-                        fired = true;
-                    } else if !quiet
-                        && cfg.repeat_critical_notify
-                        && is_critical
-                        && self
-                            .last_critical_notify
-                            .get(&dev.id)
-                            .is_none_or(|t| now.duration_since(*t) >= Duration::from_secs(300))
-                    {
-                        let title = format!("{}: {}", s.critical_batt_title, dev.name);
-                        let body = format!(
-                            "{} — {} ({})",
-                            dev.name,
-                            format_percent(pct),
-                            s.low_batt_body_suffix
-                        );
-                        self.show_balloon(uid, &title, &body, NIIF_WARNING);
                         if cfg.low_battery_sound {
                             play_alert_sound(&cfg.custom_sound_path);
                         }
-                        self.last_critical_notify.insert(dev.id.clone(), now);
                         fired = true;
                     }
-                } else if pct > threshold.saturating_add(5)
-                    || dev.is_charging()
-                    || dev.status == ChargeStatus::Full
-                {
+                }
+                let refilling = matches!(dev.status, ChargeStatus::Charging | ChargeStatus::Full);
+                if !low && (pct > threshold.saturating_add(5) || refilling) {
                     self.notified_low.remove(&dev.id);
                 }
-                if !is_critical
-                    && (pct > 15 || dev.is_charging() || dev.status == ChargeStatus::Full)
-                {
+                if !critical && (pct > 15 || refilling) {
                     self.last_critical_notify.remove(&dev.id);
                 }
             }
 
-            // 2. Full-charge alert (only after device was observed actively charging below 100%)
             if cfg.full_battery_notify {
                 if dev.is_charging() && pct < 100 {
                     self.seen_charging.insert(dev.id.clone());
@@ -412,11 +431,13 @@ impl TrayManager {
                 } else if (dev.status == ChargeStatus::Full || (dev.is_charging() && pct >= 100))
                     && self.seen_charging.contains(&dev.id)
                 {
-                    if !quiet && self.notified_full.insert(dev.id.clone()) {
+                    if !quiet && !self.notified_full.contains(&dev.id) {
                         let title = format!("{}: {}", s.full_batt_title, dev.name);
-                        self.show_balloon(uid, &title, s.full_batt_body, NIIF_INFO);
-                        self.seen_charging.remove(&dev.id);
-                        fired = true;
+                        if send(&title, s.full_batt_body, NIIF_INFO) {
+                            self.notified_full.insert(dev.id.clone());
+                            self.seen_charging.remove(&dev.id);
+                            fired = true;
+                        }
                     }
                 } else if dev.status == ChargeStatus::Discharging && pct <= 95 {
                     self.seen_charging.remove(&dev.id);
@@ -425,28 +446,28 @@ impl TrayManager {
             }
         }
         self.initialized_presence = true;
-        self.prev_awake_ids = cur_awake;
-        self.prev_charging_ids = cur_charging;
+        self.prev_awake_ids = awake;
+        self.prev_charging_ids = charging;
         fired
     }
 
     pub fn show_info_balloon(&self, title: &str, body: &str) {
         if let Some(uid) = self.icons.keys().min().copied() {
-            self.show_balloon(uid, title, body, NIIF_INFO);
+            Self::send_balloon(self.hwnd, uid, title, body, NIIF_INFO);
         }
     }
 
-    fn show_balloon(&self, uid: u32, title: &str, body: &str, info_flags: u32) {
+    fn send_balloon(hwnd: HWND, uid: u32, title: &str, body: &str, info_flags: u32) -> bool {
         unsafe {
             let mut nid: NOTIFYICONDATAW = zeroed();
             nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-            nid.hWnd = self.hwnd;
+            nid.hWnd = hwnd;
             nid.uID = uid;
             nid.uFlags = NIF_INFO;
             nid.dwInfoFlags = info_flags;
             copy_wide_into(&mut nid.szInfoTitle, title);
             copy_wide_into(&mut nid.szInfo, body);
-            Shell_NotifyIconW(NIM_MODIFY, &nid);
+            Shell_NotifyIconW(NIM_MODIFY, &nid) != 0
         }
     }
 
@@ -635,5 +656,63 @@ mod tests {
 
         // Subsequent poll does not duplicate
         assert!(!(!quiet && notified_low.insert(id)));
+    }
+
+    fn battery(pct: u8) -> DeviceBattery {
+        DeviceBattery {
+            id: "fixture".into(),
+            name: "Fixture".into(),
+            kind: crate::model::DeviceKind::Mouse,
+            connection: crate::model::ConnectionType::Wireless24G,
+            percent: Some(pct),
+            status: ChargeStatus::Discharging,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            history_points: vec![],
+            last_seen: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn empty_bootstrap_does_not_consume_initial_presence() {
+        let mut mgr = TrayManager::new(null_mut());
+
+        let cfg = AppConfig {
+            connect_notify: true,
+            quiet_in_games: false,
+            low_battery_sound: false,
+            ..Default::default()
+        };
+        mgr.sync(&[], &cfg, false);
+        assert!(!mgr.initialized_presence);
+        assert!(!mgr.observe_batteries(&[battery(75)], &cfg, |_, _, _| true));
+    }
+
+    #[test]
+    fn critical_alert_uses_critical_threshold() {
+        let mut mgr = TrayManager::new(null_mut());
+        mgr.icons
+            .insert(PRIMARY_UID, ActiveIcon { hicon: null_mut() });
+        let cfg = AppConfig {
+            connect_notify: false,
+            quiet_in_games: false,
+            low_battery_notify: true,
+            repeat_critical_notify: true,
+            low_battery_sound: false,
+            low_battery_threshold: 5,
+            ..Default::default()
+        };
+        assert!(!mgr.observe_batteries(&[battery(8)], &cfg, |_, _, _| false));
+        assert!(mgr.observe_batteries(&[battery(8)], &cfg, |_, _, _| true));
+        assert!(!mgr.observe_batteries(&[battery(8)], &cfg, |_, _, _| true));
+    }
+
+    #[test]
+    fn tray_text_does_not_split_surrogate_pair() {
+        let mut dst = [0; 4];
+        copy_wide_into(&mut dst, "AB🎧");
+        let end = dst.iter().position(|&c| c == 0).unwrap();
+        assert!(String::from_utf16(&dst[..end]).is_ok());
     }
 }

@@ -629,7 +629,7 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             }
         };
 
-        if !seen_pids.insert(dev.physical_key()) {
+        if seen_pids.contains(dev.physical_key()) {
             continue;
         }
 
@@ -648,6 +648,7 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         };
 
         if let Some((percent, status)) = result {
+            seen_pids.insert(dev.physical_key());
             out.push(DeviceBattery {
                 id: dev.stable_id(format!("steelseries:{:04x}", dev.pid)),
                 name,

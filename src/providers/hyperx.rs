@@ -355,15 +355,11 @@ fn read_cloud3s_battery(
         return Some((None, ChargeStatus::Sleeping));
     }
 
-    let charging = query(CLOUD3S_CHARGE_STATE) == Some(1);
-    let status = if charging {
-        if pct >= 100 {
-            ChargeStatus::Full
-        } else {
-            ChargeStatus::Charging
-        }
-    } else {
-        ChargeStatus::Discharging
+    let status = match query(CLOUD3S_CHARGE_STATE) {
+        Some(0) => ChargeStatus::Discharging,
+        Some(1) if pct == 100 => ChargeStatus::Full,
+        Some(1) => ChargeStatus::Charging,
+        _ => ChargeStatus::Unknown,
     };
     Some((Some(pct), status))
 }
@@ -700,7 +696,7 @@ mod tests {
             (op == CLOUD3S_BATTERY).then_some(68)
         });
         assert_eq!(calls, [CLOUD3S_BATTERY, CLOUD3S_CHARGE_STATE]);
-        assert_eq!(battery, Some((Some(68), ChargeStatus::Discharging)));
+        assert_eq!(battery, Some((Some(68), ChargeStatus::Unknown)));
 
         assert_eq!(
             read_cloud3s_battery(|op| {
@@ -726,5 +722,11 @@ mod tests {
             None
         );
         assert_eq!(cloud3s_value(&[0x0D, 2, 3, 0, 1], CLOUD3S_BATTERY), None);
+    }
+
+    #[test]
+    fn unavailable_charge_telemetry_does_not_imply_discharging() {
+        let reading = read_cloud3s_battery(|op| (op == CLOUD3S_BATTERY).then_some(8));
+        assert_eq!(reading, Some((Some(8), ChargeStatus::Unknown)));
     }
 }

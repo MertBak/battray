@@ -293,10 +293,12 @@ pub fn config_path() -> Option<PathBuf> {
 }
 
 pub fn reset_config_file() -> Option<PathBuf> {
-    let path = config_path()?;
-    let default_cfg = AppConfig::default();
-    default_cfg.save();
-    Some(path)
+    reset_config_at(config_path()?).ok()
+}
+
+fn reset_config_at(path: PathBuf) -> std::io::Result<PathBuf> {
+    AppConfig::default().try_save_at(&path)?;
+    Ok(path)
 }
 
 impl AppConfig {
@@ -725,19 +727,28 @@ impl AppConfig {
     }
 
     pub fn save(&self) {
-        let Some(path) = config_path() else {
-            return;
-        };
+        let _ = self.try_save();
+    }
+
+    fn try_save(&self) -> std::io::Result<()> {
+        let path = config_path().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "APPDATA is unavailable")
+        })?;
+        self.try_save_at(&path)
+    }
+
+    fn try_save_at(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
         let tmp = path.with_extension("ini.tmp");
-        if fs::write(&tmp, self.to_ini()).is_ok() {
-            let _ = fs::rename(&tmp, &path).or_else(|_| {
-                let _ = fs::remove_file(&path);
-                fs::rename(&tmp, &path)
-            });
+        fs::write(&tmp, self.to_ini())?;
+        // Keep an existing configuration if replacement fails.
+        let result = fs::rename(&tmp, path);
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
         }
+        result
     }
 }
 
@@ -1277,5 +1288,11 @@ mod tests {
             let restored = AppConfig::parse_ini(&format!("ui_font={invalid}\n"));
             assert_eq!(restored.ui_font, crate::font::DEFAULT_FACE);
         }
+    }
+
+    #[test]
+    fn failed_config_reset_reports_failure() {
+        let blocked = std::env::current_exe().unwrap().join("config.ini");
+        assert!(reset_config_at(blocked).is_err());
     }
 }

@@ -5,7 +5,9 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_NCRENDERING_ENABLED, DwmGetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, Arc, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
     BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, CreatePen, CreateSolidBrush,
@@ -29,15 +31,15 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, FindWindowExW, GA_PARENT,
-    GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetAncestor, GetClassNameW,
-    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IDC_HAND, IsWindow, IsWindowVisible,
-    KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE, SWP_HIDEWINDOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetParent, SetTimer,
-    SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
-    WINDOWPOS, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER,
-    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GW_CHILD, GW_HWNDNEXT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetAncestor,
+    GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowLongW,
+    GetWindowRect, GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IDC_HAND, IsWindow,
+    IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetParent,
+    SetTimer, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, ULW_ALPHA,
+    UpdateLayeredWindow, WINDOWPOS, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP,
+    WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::config::{
@@ -904,6 +906,10 @@ impl TaskbarWidget {
         }
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.is_alive() && unsafe { IsWindowVisible(self.hwnd) != 0 }
+    }
+
     fn redraw_and_anchor(&mut self, force_redraw: bool) {
         if !self.state.enabled || !self.is_alive() {
             self.hide();
@@ -1534,11 +1540,38 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, HashSet<isize>) {
         } else {
             String::new()
         };
-        if matches!(
+        let is_backdrop = matches!(
             cls.as_str(),
-            "rustyfiles.DockCorner" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-        ) {
-            return 1;
+            "rustyfiles.DockBackdropGlass" | "rustyfiles.DockBackdropLayered"
+        );
+        // The host gives every island a custom hit region and turns off DWM's
+        // non-client rendering. Ordinary GPUI windows share its window class.
+        if !is_backdrop {
+            let mut region: RECT = unsafe { zeroed() };
+            let mut nc_enabled = 1u32;
+            let has_island_frame = (ex & WS_EX_NOACTIVATE) != 0
+                && unsafe { GetWindow(hwnd, GW_OWNER) }.is_null()
+                && unsafe { GetWindowRgnBox(hwnd, &mut region) } > 1
+                && unsafe {
+                    DwmGetWindowAttribute(
+                        hwnd,
+                        DWMWA_NCRENDERING_ENABLED as u32,
+                        (&mut nc_enabled as *mut u32).cast(),
+                        size_of::<u32>() as u32,
+                    )
+                } == 0
+                && nc_enabled == 0;
+            if !has_island_frame
+                || matches!(
+                    cls.as_str(),
+                    "rustyfiles.DockGap"
+                        | "rustyfiles.DockCorner"
+                        | "Shell_TrayWnd"
+                        | "Shell_SecondaryTrayWnd"
+                )
+            {
+                return 1;
+            }
         }
         let mut win_rc: RECT = unsafe { zeroed() };
         if unsafe { GetWindowRect(hwnd, &mut win_rc) } == 0 {
@@ -1560,7 +1593,7 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, HashSet<isize>) {
             || glass.bottom <= mi.rcMonitor.top + 4
             || glass.left >= mi.rcMonitor.right - 4
             || glass.right <= mi.rcMonitor.left + 4;
-        if hidden && cls.starts_with("rustyfiles.Dock") {
+        if hidden {
             state.hidden_monitors.insert(hmon as isize);
             return 1;
         }
@@ -1607,15 +1640,9 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, HashSet<isize>) {
             return 1;
         };
 
-        if hidden {
-            state.hidden_monitors.insert(hmon as isize);
-            return 1;
-        }
-
         let mon_w = (mi.rcMonitor.right - mi.rcMonitor.left).max(1);
         let mon_h = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(1);
-        let is_backdrop = cls == "rustyfiles.DockBackdropGlass"
-            || cls == "rustyfiles.DockBackdropLayered"
+        let is_backdrop = is_backdrop
             || (!edge.is_vertical() && glass_w >= (mon_w * 85) / 100)
             || (edge.is_vertical() && glass_h >= (mon_h * 75) / 100);
 

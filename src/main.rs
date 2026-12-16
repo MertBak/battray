@@ -182,6 +182,8 @@ struct AppState {
     update_checking: bool,
     update_installing: bool,
     report_pending: bool,
+    hotkey_registered: bool,
+    update_ready_token: Option<String>,
     last_balloon_was_update: bool,
     last_balloon_release_url: Option<String>,
     last_poll_completed: Instant,
@@ -395,14 +397,28 @@ impl AppState {
         }
     }
 
-    fn finish_device_report(&mut self) {
+    fn finish_device_report(&mut self, hwnd: HWND) {
         self.report_pending = false;
         let (lock, _) = &*self.shared;
         let report = lock.lock().ok().and_then(|mut ctrl| ctrl.report.take());
         let Some((devices, report)) = report else {
             return;
         };
-        let copied = copy_text_to_clipboard(&format_diagnostics(&self.config, &devices, &report));
+        let text = format_diagnostics(&self.config, &devices, &report);
+        let copied = copy_text_to_clipboard(hwnd, &text);
+        if !copied {
+            let Some(path) = file_dialog::pick_save_file(
+                hwnd,
+                tr().report_copied_title,
+                "battray-diagnostics.txt",
+                &[("Text (*.txt)", "*.txt")],
+            ) else {
+                return;
+            };
+            if std::fs::write(path, &text).is_err() {
+                return;
+            }
+        }
         open_url_in_browser(
             "https://github.com/MertBak/battray/issues/new?template=device_request.yml",
         );
@@ -412,6 +428,25 @@ impl AppState {
             self.last_balloon_release_url = None;
             self.tray
                 .show_info_balloon(s.report_copied_title, s.report_copied_body);
+        }
+    }
+
+    fn acknowledge_update_ready(&mut self) {
+        let has_entry_point =
+            self.tray.has_icons() || self.bar.as_ref().is_some_and(TaskbarWidget::is_visible);
+        if self.popup.is_some()
+            && has_entry_point
+            && let Some(token) = self.update_ready_token.take()
+        {
+            signal_update_ready(&token);
+        }
+    }
+
+    fn set_hotkey_registration(&mut self, hwnd: HWND, requested: bool) {
+        self.hotkey_registered = sync_global_hotkey(hwnd, requested);
+        if requested && !self.hotkey_registered {
+            let s = tr();
+            self.tray.show_info_balloon(s.hotkey_label, s.hotkey_failed);
         }
     }
 
@@ -465,7 +500,10 @@ impl AppState {
         if self.config.export_status_json {
             write_status_json_file(&visible, &updated);
         }
-        if self.tray.sync(&visible, &self.config) {
+        if self
+            .tray
+            .sync(&visible, &self.config, updated != "--:--:--")
+        {
             self.last_balloon_was_update = false;
             self.last_balloon_release_url = None;
         }
@@ -481,6 +519,7 @@ impl AppState {
                 &self.config,
                 &updated,
                 is_autostart_enabled(),
+                self.hotkey_registered,
                 self.available_update.as_ref(),
                 self.update_checking,
                 self.update_installing,
@@ -549,8 +588,8 @@ impl AppState {
                 self.apply_latest_to_ui();
             }
             CMD_TOGGLE_HOTKEY => {
-                self.config.global_hotkey_enabled = !self.config.global_hotkey_enabled;
-                sync_global_hotkey(hwnd, self.config.global_hotkey_enabled);
+                self.set_hotkey_registration(hwnd, !self.hotkey_registered);
+                self.config.global_hotkey_enabled = self.hotkey_registered;
                 self.config.save();
                 self.apply_latest_to_ui();
             }
@@ -718,7 +757,7 @@ impl AppState {
                     self.config = AppConfig::parse_ini(&text);
                     self.config.save();
                     set_lang_pref(self.config.language);
-                    sync_global_hotkey(hwnd, self.config.global_hotkey_enabled);
+                    self.set_hotkey_registration(hwnd, self.config.global_hotkey_enabled);
                     {
                         let (lock, cv) = &*self.shared;
                         if let Ok(mut ctrl) = lock.lock() {
@@ -1145,29 +1184,26 @@ fn format_hid_dump_report(entries: &[HidDeviceEntry]) -> String {
     out
 }
 
-fn copy_text_to_clipboard(text: &str) -> bool {
+fn copy_text_to_clipboard(owner: HWND, text: &str) -> bool {
     let wide = to_wide(text);
     let byte_len = wide.len() * std::mem::size_of::<u16>();
     unsafe {
-        if OpenClipboard(null_mut()) == 0 {
-            return false;
-        }
-        EmptyClipboard();
         let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
         if hmem.is_null() {
-            CloseClipboard();
             return false;
         }
         let ptr = GlobalLock(hmem) as *mut u16;
         if ptr.is_null() {
             GlobalFree(hmem);
-            CloseClipboard();
             return false;
         }
         std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
         GlobalUnlock(hmem);
-        // CF_UNICODETEXT = 13
-        let ok = !SetClipboardData(13, hmem).is_null();
+        if OpenClipboard(owner) == 0 {
+            GlobalFree(hmem);
+            return false;
+        }
+        let ok = EmptyClipboard() != 0 && !SetClipboardData(13, hmem).is_null();
         if !ok {
             GlobalFree(hmem);
         }
@@ -1183,17 +1219,16 @@ fn run_cli_dump_hid() {
     print!("{}", format_hid_dump_report(&entries));
 }
 
-fn sync_global_hotkey(hwnd: HWND, enabled: bool) {
+fn sync_global_hotkey(hwnd: HWND, enabled: bool) -> bool {
     unsafe {
         UnregisterHotKey(hwnd, HOTKEY_ID_TOGGLE_POPUP);
-        if enabled {
-            RegisterHotKey(
+        enabled
+            && RegisterHotKey(
                 hwnd,
                 HOTKEY_ID_TOGGLE_POPUP,
                 MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
                 VK_B,
-            );
-        }
+            ) != 0
     }
 }
 
@@ -1496,15 +1531,24 @@ fn main() {
         }
 
         let wm_taskbar_created = RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr());
-        let popup = PopupWindow::new(hwnd);
+        let hotkey_registered = sync_global_hotkey(hwnd, config.global_hotkey_enabled);
+        let popup = PopupWindow::new(
+            hwnd,
+            &config,
+            is_autostart_enabled(),
+            hotkey_registered,
+            taskbar_bar::taskbar_monitor_count(),
+        );
         let mut bar = TaskbarWidget::new(hwnd, config.show_taskbar_bar);
         if let Some(ref mut b) = bar {
             b.set_appearance(&config);
         }
-        sync_global_hotkey(hwnd, config.global_hotkey_enabled);
-
         let mut tray = TrayManager::new(hwnd);
-        tray.sync(&[], &config);
+        tray.sync(&[], &config, false);
+        if config.global_hotkey_enabled && !hotkey_registered {
+            let s = tr();
+            tray.show_info_balloon(s.hotkey_label, s.hotkey_failed);
+        }
 
         let cur_ver = env!("CARGO_PKG_VERSION");
         let mut startup_release_url = None;
@@ -1538,6 +1582,8 @@ fn main() {
             update_checking: false,
             update_installing: false,
             report_pending: false,
+            hotkey_registered,
+            update_ready_token: ready_token.map(str::to_owned),
             last_balloon_was_update: false,
             last_balloon_release_url: startup_release_url,
             last_poll_completed: Instant::now() - Duration::from_secs(60),
@@ -1650,10 +1696,6 @@ fn main() {
             poller.flush_history();
         });
 
-        if let Some(token) = ready_token {
-            signal_update_ready(token);
-        }
-
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
@@ -1675,7 +1717,15 @@ fn main() {
                 cv.notify_all();
             }
         }
-        let _ = worker.join();
+        // Driver calls can outlive cancellation. Give the worker time to flush
+        // normally, but don't let a stuck device keep the entire process alive.
+        let shutdown_deadline = Instant::now() + Duration::from_secs(2);
+        while !worker.is_finished() && Instant::now() < shutdown_deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        if worker.is_finished() {
+            let _ = worker.join();
+        }
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         let mut app = host.app.borrow_mut();
@@ -1752,7 +1802,7 @@ fn dispatch_host_message(
     taskbar_created: bool,
 ) -> LRESULT {
     if taskbar_created {
-        let (all_devices, _) = app.latest_all_devices();
+        let (all_devices, updated) = app.latest_all_devices();
         let visible: Vec<DeviceBattery> = all_devices
             .into_iter()
             .filter(|d| !app.config.hidden_devices.contains(&d.id))
@@ -1763,6 +1813,9 @@ fn dispatch_host_message(
             bar.set_appearance(&app.config);
             let bar_devs = bar_devices_for(&visible, app.config.hide_sleeping_bar);
             bar.update_devices(&bar_devs);
+        }
+        if updated != "--:--:--" {
+            app.acknowledge_update_ready();
         }
         return 0;
     }
@@ -1780,12 +1833,13 @@ fn dispatch_host_message(
             0
         }
         WM_APP_DEVICE_REPORT => {
-            app.finish_device_report();
+            app.finish_device_report(hwnd);
             0
         }
         WM_APP_POLL_DONE => {
             app.last_poll_completed = Instant::now();
             app.apply_latest_to_ui();
+            app.acknowledge_update_ready();
             app.maybe_start_silent_auto_update(hwnd);
             if app.config.auto_check_updates
                 && app

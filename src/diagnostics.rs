@@ -188,20 +188,23 @@ impl HidReport {
             let collection = hid_collection(&self.interfaces[*index]);
             let result = if obs.opened == 0 {
                 "open failed"
-            } else if obs.receiver_found {
-                "provider detected this receiver"
-            } else if obs.reads > 0 {
-                "reports received; provider returned no device"
-            } else if obs.timeouts > 0 {
+            } else if obs.reads == 0 && obs.timeouts > 0 {
                 "timed out"
-            } else if obs.io_errors > 0 {
+            } else if obs.reads == 0 && obs.io_errors > 0 {
                 "HID I/O failed"
+            } else if obs.reads > 0 {
+                "reports received"
             } else {
                 "opened; no telemetry returned"
             };
+            let receiver = if obs.receiver_found {
+                "detected"
+            } else {
+                "no device returned"
+            };
             let _ = writeln!(
                 out,
-                "  {provider} | {collection} | {result} | opens={} open_errors={} reads={} writes={} timeouts={} io_errors={}\r",
+                "  {provider} | {collection} | {result} | opens={} open_errors={} reads={} writes={} timeouts={} io_errors={} | receiver={receiver}\r",
                 obs.opened, obs.open_errors, obs.reads, obs.writes, obs.timeouts, obs.io_errors
             );
         }
@@ -251,5 +254,52 @@ mod tests {
         assert!(!text.contains("PRIVATE"));
         assert!(!text.contains("secret-guid"));
         assert!(opened(&entry.path, true).is_none());
+    }
+
+    #[test]
+    fn timeout_on_one_collection_not_masked_by_other() {
+        use crate::model::{ChargeStatus, ConnectionType, DeviceKind};
+        let bad = HidDeviceEntry {
+            path: vec![31, 0],
+            path_str: "hid#vid_03f0&mi_03&col02".into(),
+            vid: 0x03F0,
+            pid: 0x06BE,
+            usage_page: 0xFF13,
+            usage: 1,
+            input_len: 62,
+            output_len: 62,
+            feature_len: 0,
+            product: "HyperX".into(),
+            container_id: Some("shared".into()),
+        };
+        let good = HidDeviceEntry {
+            path: vec![32, 0],
+            path_str: "hid#vid_03f0&mi_03&col05".into(),
+            usage_page: 0x01C0,
+            ..bad.clone()
+        };
+        let (_, r) = capture(|| {
+            inventory(&[good.clone(), bad.clone()]);
+            probe("HyperX", || {
+                io(opened(&bad.path, true), IoOutcome::Timeout);
+                io(opened(&good.path, true), IoOutcome::Read);
+                vec![DeviceBattery {
+                    id: good.stable_id("hyperx:06be".into()),
+                    name: "HyperX".into(),
+                    kind: DeviceKind::Headset,
+                    connection: ConnectionType::Wireless24G,
+                    percent: Some(60),
+                    status: ChargeStatus::Discharging,
+                    container_id: good.container_id.clone(),
+                    eta_minutes: None,
+                    since_charge_mins: None,
+                    history_points: vec![],
+                    last_seen: std::time::Instant::now(),
+                }]
+            });
+        });
+        let summary = r.summary();
+        let timed = summary.lines().find(|line| line.contains("col02")).unwrap();
+        assert!(timed.contains(" | timed out |"), "{timed}");
     }
 }

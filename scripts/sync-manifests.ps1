@@ -70,11 +70,50 @@ try {
     $encoding = New-Object Text.UTF8Encoding($false)
     $scoopText = ($scoop | ConvertTo-Json -Depth 6) + [char]10
     $addonText = ($addon | ConvertTo-Json -Depth 6) + [char]10
+    $changes = @()
     if (($scoop | ConvertTo-Json -Depth 6 -Compress) -cne $scoopBefore) {
-        [IO.File]::WriteAllText($scoopPath, $scoopText, $encoding)
+        $changes += @{ Path = $scoopPath; Text = $scoopText }
     }
     if (($addon | ConvertTo-Json -Depth 6 -Compress) -cne $addonBefore) {
-        [IO.File]::WriteAllText($addonPath, $addonText, $encoding)
+        $changes += @{ Path = $addonPath; Text = $addonText }
+    }
+
+    $transaction = [guid]::NewGuid().ToString('N')
+    try {
+        foreach ($change in $changes) {
+            $change.Staged = "$($change.Path).$transaction.tmp"
+            $change.Backup = "$($change.Path).$transaction.bak"
+            [IO.File]::WriteAllText($change.Staged, $change.Text, $encoding)
+        }
+        foreach ($change in $changes) {
+            [IO.File]::Replace($change.Staged, $change.Path, $change.Backup)
+        }
+    } catch {
+        $failure = $_
+        $recovery = @()
+        foreach ($change in $changes) {
+            if ($change.Backup -and [IO.File]::Exists($change.Backup)) {
+                try {
+                    [IO.File]::Replace($change.Backup, $change.Path, [NullString]::Value)
+                } catch {
+                    $change.KeepBackup = $true
+                    $recovery += $change.Backup
+                }
+            }
+        }
+        if ($recovery.Count -gt 0) {
+            throw "Manifest update failed ($failure). Recovery backups: $($recovery -join ', ')"
+        }
+        throw $failure
+    } finally {
+        foreach ($change in $changes) {
+            if ($change.Staged) {
+                [IO.File]::Delete($change.Staged)
+            }
+            if ($change.Backup -and -not $change.KeepBackup) {
+                [IO.File]::Delete($change.Backup)
+            }
+        }
     }
     Write-Output "Verified release assets and synced both manifests for $Tag."
 } finally {

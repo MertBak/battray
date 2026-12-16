@@ -306,7 +306,7 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 
     for (dev, report_id, report_len) in select_logitech_collections(hid_devices) {
         let key = (dev.pid, dev.physical_key());
-        if !seen.insert(key) {
+        if seen.contains(&key) {
             continue;
         }
 
@@ -321,8 +321,8 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         };
         let mut found_any = false;
 
-        // Try direct (0xFF) first, then receiver slots 1..=2
-        for &dev_idx in &[0xFFu8, 1, 2] {
+        // Try a direct HID++ device first, then the six receiver slots.
+        for dev_idx in std::iter::once(0xFF).chain(1..=6) {
             if let Some((pct, status)) = read_hidpp_battery(&handle, report_id, report_len, dev_idx)
             {
                 found_any = true;
@@ -352,10 +352,12 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             }
         }
 
-        if !found_any
-            && report_len == 20
+        if found_any {
+            seen.insert(key);
+        } else if report_len == 20
             && let Some((pct, status)) = read_legacy_headset_battery(&handle, dev.pid)
         {
+            seen.insert(key);
             out.push(DeviceBattery {
                 id: dev.stable_id(format!("logitech:{:04x}:hs", dev.pid)),
                 kind: DeviceKind::Headset,
@@ -443,5 +445,36 @@ mod tests {
             "USB Receiver #2"
         );
         assert_eq!(resolve_slot_name("G733", None, 0xFF), "G733");
+    }
+
+    #[test]
+    fn logitech_tries_fallback_collection_after_open_failure() {
+        let long = HidDeviceEntry {
+            path: vec![0],
+            path_str: "no-device-long".into(),
+            vid: 0x046D,
+            pid: 0xC548,
+            usage_page: 0xFF00,
+            usage: 1,
+            input_len: 20,
+            output_len: 20,
+            feature_len: 0,
+            product: "Logi".into(),
+            container_id: Some("one-receiver".into()),
+        };
+        let short = HidDeviceEntry {
+            path: vec![u16::from(b'?'), 0],
+            path_str: "no-device-short".into(),
+            input_len: 7,
+            output_len: 7,
+            ..long.clone()
+        };
+        let (_, report) = crate::diagnostics::capture(|| {
+            let entries = [short, long];
+            crate::diagnostics::inventory(&entries);
+            crate::diagnostics::probe("Logitech", || poll_logitech(&entries))
+        });
+        let s = report.summary();
+        assert!(s.contains("in=7 out=7"), "{s}");
     }
 }

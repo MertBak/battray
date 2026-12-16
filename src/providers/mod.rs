@@ -97,6 +97,7 @@ fn deduplicate_physical_devices(
         }
     }
 
+    let present: HashSet<_> = by_model.values().flatten().map(|d| d.id.clone()).collect();
     let mut result = Vec::new();
     for group in by_model.into_values() {
         if group.len() == 2 {
@@ -113,6 +114,8 @@ fn deduplicate_physical_devices(
                 // Older providers without a container can still report one dormant receiver
                 // alongside its same-model charging interface.
                 if radio.container_id.is_none() && usb.container_id.is_none() {
+                    // Each remembered receiver can represent at most one wired device.
+                    aliases.retain(|wired, receiver| wired == &usb.id || receiver != &radio.id);
                     aliases.insert(usb.id.clone(), radio.id.clone());
                     result.push(merge_readings(radio, usb));
                     continue;
@@ -120,7 +123,6 @@ fn deduplicate_physical_devices(
             }
         }
         // If both transports report active devices separately, their identities remain distinct.
-        let present: HashSet<_> = group.iter().map(|d| d.id.clone()).collect();
         for mut dev in group {
             if let Some(alias) = aliases.get(&dev.id) {
                 if present.contains(alias) {
@@ -541,5 +543,35 @@ mod tests {
         let observed = deduplicate_physical_devices(wireless, &mut HashMap::new());
         assert_eq!(observed.len(), 1);
         assert_eq!(observed[0].status, ChargeStatus::Charging);
+    }
+
+    #[test]
+    fn aliases_never_return_two_cards_with_same_identity() {
+        let mk = |id: &str, connection, status| DeviceBattery {
+            id: id.into(),
+            name: "Same model".into(),
+            kind: DeviceKind::Mouse,
+            connection,
+            status,
+            percent: Some(60),
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            history_points: vec![],
+            last_seen: Instant::now(),
+        };
+        let mut aliases = HashMap::new();
+        let radio = mk("radio", ConnectionType::Wireless24G, ChargeStatus::Sleeping);
+        let a = mk("wired-a", ConnectionType::Usb, ChargeStatus::Charging);
+        let b = mk("wired-b", ConnectionType::Usb, ChargeStatus::Charging);
+        deduplicate_physical_devices(vec![radio.clone(), a.clone()], &mut aliases);
+        deduplicate_physical_devices(vec![radio, b.clone()], &mut aliases);
+        let actual = deduplicate_physical_devices(vec![a, b], &mut aliases);
+        let unique: HashSet<_> = actual.iter().map(|device| &device.id).collect();
+        assert_eq!(
+            unique.len(),
+            actual.len(),
+            "both remaining wired devices now share one id"
+        );
     }
 }

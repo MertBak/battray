@@ -305,10 +305,11 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             if dev.usage_page != 0xFFC5 || dev.usage != 0x0001 {
                 continue;
             }
-            if !seen_pids.insert(dev.physical_key()) {
+            if seen_pids.contains(dev.physical_key()) {
                 continue;
             }
             if let Some((percent, status)) = poll_corsair_void(dev) {
+                seen_pids.insert(dev.physical_key());
                 let name = if !dev.product.is_empty() {
                     dev.product.clone()
                 } else {

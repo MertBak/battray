@@ -37,7 +37,7 @@ use crate::config::{
     AccentPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, ThemePref,
     is_apps_light_theme, windows_accent_rgb,
 };
-use crate::history::{BatteryHealthTrend, DeviceStats};
+use crate::history::{BatteryHealthTrend, DeviceStats, ONE_DAY_SECS, SEVEN_DAYS_SECS};
 use crate::i18n::{
     LangPref, device_kind_label, format_charge_eta, format_duration_short, format_eta,
     format_percent, tr,
@@ -51,15 +51,16 @@ use crate::tray::{
     CMD_EXPORT_CONFIG, CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_IMPORT_CONFIG, CMD_INTERVAL_30,
     CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN,
     CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
-    CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_OFFSET_0, CMD_OFFSET_M20,
-    CMD_OFFSET_M40, CMD_OFFSET_P20, CMD_OFFSET_P40, CMD_OPEN_UPDATE, CMD_PICK_SOUND, CMD_POS_LEFT,
-    CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL,
-    CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TEST_NOTIFY, CMD_THEME_AUTO,
-    CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART,
-    CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON,
-    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY,
-    CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL,
-    CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES,
+    CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OFFSET_0,
+    CMD_OFFSET_M20, CMD_OFFSET_M40, CMD_OFFSET_P20, CMD_OFFSET_P40, CMD_OPEN_UPDATE,
+    CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_SCALE_LARGE,
+    CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT,
+    CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED,
+    CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL,
+    CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS,
+    CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY,
+    CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
+    CMD_UNHIDE_ALL_DEVICES,
 };
 use crate::updater::UpdateInfo;
 
@@ -262,6 +263,7 @@ enum HoverTarget {
     CardRename(usize),
     CardThresh(usize),
     CardExpand(usize),
+    ChartRange,
     CardHide(usize),
     SettingItem(usize),
 }
@@ -281,6 +283,7 @@ struct PopupState {
     expanded_device_id: Option<String>,
     config: AppConfig,
     autostart_on: bool,
+    hotkey_active: bool,
     available_update: Option<UpdateInfo>,
     checking_updates: bool,
     installing_update: bool,
@@ -295,6 +298,10 @@ struct PopupState {
     bar_toggle_rect: RECT,
     tab_rects: [RECT; 3],
     card_rects: Vec<RECT>,
+    painted_device_ids: Vec<String>,
+    chart_range_rect: Option<RECT>,
+    show_week: bool,
+    anchor_top: Option<bool>,
     card_icon_rects: Vec<Option<RECT>>,
     card_up_rects: Vec<Option<RECT>>,
     card_down_rects: Vec<Option<RECT>>,
@@ -317,7 +324,13 @@ pub struct PopupWindow {
 }
 
 impl PopupWindow {
-    pub fn new(owner_hwnd: HWND) -> Option<Self> {
+    pub fn new(
+        owner_hwnd: HWND,
+        config: &AppConfig,
+        autostart_on: bool,
+        hotkey_active: bool,
+        monitor_count: usize,
+    ) -> Option<Self> {
         unsafe {
             let hinst = GetModuleHandleW(null());
             let class_w = to_wide(POPUP_CLASS_NAME);
@@ -360,12 +373,13 @@ impl PopupWindow {
                 devices: Vec::new(),
                 device_stats: HashMap::new(),
                 expanded_device_id: None,
-                config: AppConfig::default(),
-                autostart_on: false,
+                config: config.clone(),
+                autostart_on,
+                hotkey_active,
                 available_update: None,
                 checking_updates: false,
                 installing_update: false,
-                monitor_count: 1,
+                monitor_count: monitor_count.max(1),
                 last_updated: String::from("--:--:--"),
                 visible: false,
                 last_hidden_at: Instant::now() - Duration::from_secs(10),
@@ -376,6 +390,10 @@ impl PopupWindow {
                 bar_toggle_rect: zeroed(),
                 tab_rects: [zeroed(); 3],
                 card_rects: Vec::new(),
+                painted_device_ids: Vec::new(),
+                chart_range_rect: None,
+                show_week: false,
+                anchor_top: None,
                 card_icon_rects: Vec::new(),
                 card_up_rects: Vec::new(),
                 card_down_rects: Vec::new(),
@@ -408,6 +426,7 @@ impl PopupWindow {
         cfg: &AppConfig,
         last_updated: &str,
         autostart_on: bool,
+        hotkey_active: bool,
         available_update: Option<&UpdateInfo>,
         checking_updates: bool,
         installing_update: bool,
@@ -420,6 +439,7 @@ impl PopupWindow {
             state.config = cfg.clone();
             state.last_updated = last_updated.to_string();
             state.autostart_on = autostart_on;
+            state.hotkey_active = hotkey_active;
             state.available_update = available_update.cloned();
             state.checking_updates = checking_updates;
             state.installing_update = installing_update;
@@ -548,7 +568,11 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
 }
 
 fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
-    let extra_mon = if state.monitor_count > 1 { s(34) } else { 0 };
+    let extra_mon = match state.monitor_count {
+        0 | 1 => 0,
+        2..=4 => s(34),
+        _ => s(64),
+    };
     let extra_hidden = if state.config.hidden_devices.is_empty() {
         0
     } else {
@@ -586,7 +610,7 @@ fn compute_popup_rect_pos(
     let anchor_top = if use_cursor {
         pt.y < (wa.top + wa.bottom) / 2
     } else {
-        cur_rect.is_some_and(|r| r.top < (wa.top + wa.bottom) / 2)
+        cur_rect.is_some_and(|r| r.top - wa.top < wa.bottom - r.bottom)
     };
     let y = if anchor_top { min_y } else { max_y };
     (x, y)
@@ -612,10 +636,14 @@ fn reposition_popup_hwnd(hwnd: HWND, state: &RefCell<PopupState>, use_cursor: bo
         }
         let wa = mi.rcWork;
         let max_h_limit = wa.bottom - wa.top - margin * 2;
-        let Ok(state_ref) = state.try_borrow() else {
+        let Ok(mut state_ref) = state.try_borrow_mut() else {
             return;
         };
         let (w, h) = compute_popup_size(&state_ref, dpi, max_h_limit);
+        if use_cursor {
+            state_ref.anchor_top = Some(pt.y < wa.top + (wa.bottom - wa.top) / 2);
+        }
+        let preferred_edge = state_ref.anchor_top;
         drop(state_ref);
         let w = w.min((wa.right - wa.left - margin * 2).max(1));
 
@@ -623,7 +651,12 @@ fn reposition_popup_hwnd(hwnd: HWND, state: &RefCell<PopupState>, use_cursor: bo
         let cur_opt =
             (windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut cur_rc) != 0)
                 .then_some(cur_rc);
-        let (x, y) = compute_popup_rect_pos(wa, pt, cur_opt, w, h, margin, use_cursor);
+        let (x, inferred_y) = compute_popup_rect_pos(wa, pt, cur_opt, w, h, margin, use_cursor);
+        let y = match preferred_edge {
+            Some(true) => wa.top + margin,
+            Some(false) => (wa.bottom - h - margin).max(wa.top + margin),
+            None => inferred_y,
+        };
 
         if cur_opt.is_none_or(|r| {
             r.left != x || r.top != y || r.right - r.left != w || r.bottom - r.top != h
@@ -792,15 +825,19 @@ unsafe extern "system" fn popup_wnd_proc(
                 HoverTarget::CardHide(idx) => post_device_action(state, idx, CMD_DEV_HIDE_BASE),
                 HoverTarget::CardThresh(idx) => post_device_action(state, idx, CMD_DEV_THRESH_BASE),
                 HoverTarget::CardExpand(idx) => {
-                    if let Some(dev) = state.devices.get(idx) {
-                        if state.expanded_device_id.as_deref() == Some(dev.id.as_str()) {
+                    if let Some(device_id) = state.painted_device_ids.get(idx) {
+                        if state.expanded_device_id.as_deref() == Some(device_id.as_str()) {
                             state.expanded_device_id = None;
                         } else {
-                            state.expanded_device_id = Some(dev.id.clone());
+                            state.expanded_device_id = Some(device_id.clone());
                         }
                         state.hover = HoverTarget::None;
                         unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                     }
+                }
+                HoverTarget::ChartRange => {
+                    state.show_week = !state.show_week;
+                    unsafe { InvalidateRect(hwnd, null(), 0) };
                 }
                 HoverTarget::SettingsTab(tab) => {
                     if state.settings_tab != tab {
@@ -811,7 +848,7 @@ unsafe extern "system" fn popup_wnd_proc(
                     }
                 }
                 HoverTarget::Card(idx) => {
-                    state.clicked_pin_id = state.devices.get(idx).map(|dev| dev.id.clone());
+                    state.clicked_pin_id = state.painted_device_ids.get(idx).cloned();
                     unsafe {
                         PostMessageW(state.owner_hwnd, WM_APP_POPUP_PIN_DEVICE, idx, 0);
                     }
@@ -862,10 +899,10 @@ unsafe extern "system" fn popup_wnd_proc(
 }
 
 fn post_device_action(state: &mut PopupState, index: usize, command: u32) {
-    if let Some(device) = state.devices.get(index)
+    if let Some(device_id) = state.painted_device_ids.get(index)
         && unsafe { PostMessageW(state.owner_hwnd, WM_APP_POPUP_DEVICE_ACTION, 0, 0) } != 0
     {
-        state.device_actions.push_back((command, device.id.clone()));
+        state.device_actions.push_back((command, device_id.clone()));
     }
 }
 
@@ -883,6 +920,9 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
             }
             if y < state.cards_clip_top || y >= state.cards_clip_bottom {
                 return HoverTarget::None;
+            }
+            if state.chart_range_rect.is_some_and(|r| pt_in_rect(&r, x, y)) {
+                return HoverTarget::ChartRange;
             }
             for i in 0..state.card_rects.len() {
                 if let Some(Some(r)) = state.card_up_rects.get(i)
@@ -1124,8 +1164,8 @@ unsafe fn draw_sparkline(
 unsafe fn draw_detail_chart(
     hdc: HDC,
     r: &RECT,
-    points: &[u8],
-    badge: &str,
+    points: &[(u64, u8)],
+    time_window: (u64, u64),
     color: COLORREF,
     theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
@@ -1146,14 +1186,18 @@ unsafe fn draw_detail_chart(
         SelectObject(hdc, old_p);
         DeleteObject(guide_pen);
 
-        if points.len() >= 2 {
+        if !points.is_empty() {
             let pen = CreatePen(PS_SOLID, s(2).max(2), color);
             let old_p = SelectObject(hdc, pen);
-            let n = points.len();
+            let (now, span) = time_window;
+            let start = now.saturating_sub(span);
             let mut last_px = r.left + pad_x;
             let mut last_py = r.bottom - pad_y;
-            for (i, &val) in points.iter().enumerate() {
-                let px = r.left + pad_x + ((i as f32 / (n - 1) as f32) * cw as f32).round() as i32;
+            for (i, &(at, val)) in points.iter().enumerate() {
+                let elapsed = at.saturating_sub(start).min(span);
+                let px = r.left
+                    + pad_x
+                    + ((elapsed as f64 / span as f64) * f64::from(cw)).round() as i32;
                 let norm = (val.min(100) as f32 / 100.0).clamp(0.0, 1.0);
                 let py = r.bottom - pad_y - (norm * ch as f32).round() as i32;
                 if i == 0 {
@@ -1184,20 +1228,6 @@ unsafe fn draw_detail_chart(
             DeleteObject(brush);
             DeleteObject(dpen);
         }
-
-        let mut b_rc = RECT {
-            left: r.left + s(6),
-            top: r.top + s(2),
-            right: r.left + s(40),
-            bottom: r.top + s(16),
-        };
-        draw_text(
-            hdc,
-            badge,
-            &mut b_rc,
-            theme.text_muted,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
     }
 }
 
@@ -1447,6 +1477,8 @@ unsafe fn paint_devices_view(
         state.cards_clip_top = header_h;
         state.cards_clip_bottom = footer_top;
         state.card_rects.clear();
+        state.painted_device_ids.clear();
+        state.chart_range_rect = None;
         state.card_icon_rects.clear();
         state.card_up_rects.clear();
         state.card_down_rects.clear();
@@ -1516,6 +1548,7 @@ unsafe fn paint_devices_view(
                     bottom: y + this_card_h,
                 };
                 state.card_rects.push(card_rc);
+                state.painted_device_ids.push(dev.id.clone());
 
                 let is_pinned = pinned_id == Some(dev.id.as_str());
                 let is_hovered = matches!(
@@ -1935,18 +1968,47 @@ unsafe fn paint_devices_view(
                     FillRect(mem_dc, &sep_rc, div_brush);
 
                     let stats = state.device_stats.get(&dev.id);
-                    let (pts, badge) = match stats {
-                        Some(st) if st.samples_24h.len() >= 2 => (st.samples_24h.as_slice(), "24h"),
-                        Some(st) if st.samples_7d.len() >= 2 => (st.samples_7d.as_slice(), "7d"),
-                        _ => (dev.history_points.as_slice(), "24h"),
+                    let span = if state.show_week {
+                        SEVEN_DAYS_SECS
+                    } else {
+                        ONE_DAY_SECS
                     };
+                    let (pts, now) = stats.map_or((&[][..], 0), |st| {
+                        let points = if state.show_week {
+                            &st.samples_7d
+                        } else {
+                            &st.samples_24h
+                        };
+                        (points.as_slice(), st.sampled_at_unix)
+                    });
                     let chart_rc = RECT {
                         left: card_rc.left + s(12),
                         top: card_rc.top + s(100),
                         right: card_rc.right - s(12),
                         bottom: card_rc.top + s(166),
                     };
-                    draw_detail_chart(mem_dc, &chart_rc, pts, badge, bar_color, theme, s);
+                    draw_detail_chart(mem_dc, &chart_rc, pts, (now, span), bar_color, theme, s);
+                    let range_rc = RECT {
+                        left: chart_rc.left + s(4),
+                        top: chart_rc.top + s(3),
+                        right: chart_rc.left + s(74),
+                        bottom: chart_rc.top + s(23),
+                    };
+                    state.chart_range_rect = Some(range_rc);
+                    let period = if state.show_week {
+                        "7d  ›  24h"
+                    } else {
+                        "24h  ›  7d"
+                    };
+                    draw_pill_btn(
+                        mem_dc,
+                        &range_rc,
+                        period,
+                        false,
+                        state.hover == HoverTarget::ChartRange,
+                        theme,
+                        s,
+                    );
 
                     let daily_str = match stats.and_then(|st| st.daily_drain_pct) {
                         Some(d) => format!("~{:.0}%{}", d.min(999.0), s_tr.daily_avg_suffix),
@@ -2824,7 +2886,7 @@ unsafe fn paint_settings_view(
                     left: pad_x,
                     top: y,
                     right: w - pad_x,
-                    bottom: y + s(30),
+                    bottom: y + s(if state.monitor_count > 4 { 58 } else { 30 }),
                 };
                 draw_round_box(
                     mem_dc,
@@ -2838,7 +2900,7 @@ unsafe fn paint_settings_view(
                     left: row_rc.left + s(10),
                     top: row_rc.top,
                     right: row_rc.right - s(160),
-                    bottom: row_rc.bottom,
+                    bottom: row_rc.top + s(30),
                 };
                 draw_text(
                     mem_dc,
@@ -2848,20 +2910,26 @@ unsafe fn paint_settings_view(
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE,
                 );
                 SelectObject(mem_dc, font_pill);
-                let mcount = state.monitor_count.min(4);
-                let mut rx = row_rc.right - s(8);
-                for m in (0..mcount).rev() {
-                    let lbl = if m == 0 {
-                        s_tr.monitor_primary.to_string()
-                    } else {
-                        format!("{}", m + 1)
-                    };
-                    let pw = if m == 0 { s(58) } else { s(28) };
+                let mcount = state
+                    .monitor_count
+                    .min((CMD_MONITOR_MAX - CMD_MONITOR_BASE + 1) as usize);
+                let gap = s(4);
+                let right = row_rc.right - s(8);
+                let left = (row_rc.left + s(110)).min(right - s(96));
+                let bw = (right - left - 3 * gap) / 4;
+                for m in 0..mcount {
+                    let bx = left + (m % 4) as i32 * (bw + gap);
+                    let by = row_rc.top + s(4) + (m / 4) as i32 * s(28);
                     let pr = RECT {
-                        left: rx - pw,
-                        top: row_rc.top + s(4),
-                        right: rx,
-                        bottom: row_rc.bottom - s(4),
+                        left: bx,
+                        right: bx + bw,
+                        top: by,
+                        bottom: by + s(22),
+                    };
+                    let lbl = if m == 0 && bw >= s(52) {
+                        s_tr.monitor_primary.to_owned()
+                    } else {
+                        (m + 1).to_string()
                     };
                     let idx = push_hit(
                         &mut state.setting_hits,
@@ -2878,7 +2946,6 @@ unsafe fn paint_settings_view(
                         theme,
                         s,
                     );
-                    rx = pr.left - s(4);
                 }
             }
         } else if state.settings_tab == SettingsTab::Notifications {
@@ -3215,7 +3282,7 @@ unsafe fn paint_settings_view(
                 mem_dc,
                 y,
                 s_tr.hotkey_label,
-                state.config.global_hotkey_enabled,
+                state.hotkey_active,
                 CMD_TOGGLE_HOTKEY,
                 state.hover,
                 &mut state.setting_hits,
@@ -3500,10 +3567,8 @@ mod tests {
         assert_eq!(ny, 600 - 400 - 12);
     }
 
-    #[test]
-    fn compute_popup_size_caps_to_work_area_height() {
-        use crate::model::{ChargeStatus, ConnectionType};
-        let mut st = PopupState {
+    fn state_fixture() -> PopupState {
+        PopupState {
             owner_hwnd: null_mut(),
             view: PopupView::Devices,
             settings_tab: SettingsTab::Appearance,
@@ -3512,6 +3577,7 @@ mod tests {
             expanded_device_id: None,
             config: AppConfig::default(),
             autostart_on: false,
+            hotkey_active: false,
             available_update: None,
             checking_updates: false,
             installing_update: false,
@@ -3526,6 +3592,10 @@ mod tests {
             bar_toggle_rect: unsafe { zeroed() },
             tab_rects: [unsafe { zeroed() }; 3],
             card_rects: Vec::new(),
+            painted_device_ids: Vec::new(),
+            chart_range_rect: None,
+            show_week: false,
+            anchor_top: None,
             card_icon_rects: Vec::new(),
             card_up_rects: Vec::new(),
             card_down_rects: Vec::new(),
@@ -3540,7 +3610,13 @@ mod tests {
             max_scroll_y: 0,
             cards_clip_top: 0,
             cards_clip_bottom: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn compute_popup_size_caps_to_work_area_height() {
+        use crate::model::{ChargeStatus, ConnectionType};
+        let mut st = state_fixture();
         for i in 0..8 {
             st.devices.push(DeviceBattery {
                 id: format!("dev:{i}"),
@@ -3563,5 +3639,101 @@ mod tests {
         st.view = PopupView::Settings;
         let (_, settings_height) = compute_popup_size(&st, 144, 650);
         assert_eq!(settings_height, 650);
+    }
+
+    #[test]
+    fn tall_panel_stays_at_bottom_after_refresh() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let point = POINT { x: 1550, y: 1070 };
+        let (w, h) = (368, 740);
+        let (x, y) = compute_popup_rect_pos(work, point, None, w, h, 12, true);
+        let rect = RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let (_, after) = compute_popup_rect_pos(work, point, Some(rect), w, h, 12, false);
+        assert_eq!(after, y);
+    }
+
+    #[test]
+    fn appearance_offers_eighth_monitor() {
+        let mut st = state_fixture();
+        st.view = PopupView::Settings;
+        st.settings_tab = SettingsTab::Appearance;
+        st.monitor_count = 8;
+        let dims = compute_popup_size(&st, 96, 1200);
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
+            paint_settings_view(dc, dims.0, dims.1, &|n| n, &theme, &mut st);
+            DeleteDC(dc);
+        }
+        assert!(
+            st.setting_hits
+                .iter()
+                .any(|hit| hit.cmd_id == CMD_MONITOR_BASE + 7)
+        );
+    }
+
+    #[test]
+    fn card_actions_target_last_painted_device() {
+        use crate::model::{ChargeStatus, ConnectionType};
+        let mut st = state_fixture();
+        st.view = PopupView::Devices;
+        let make = |id: &str| DeviceBattery {
+            id: id.into(),
+            name: id.into(),
+            kind: DeviceKind::Mouse,
+            connection: ConnectionType::Wireless24G,
+            percent: Some(60),
+            status: ChargeStatus::Discharging,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
+        };
+        st.devices.push(make("old painted device"));
+        unsafe {
+            let class = to_wide("STATIC");
+            st.owner_hwnd = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                null(),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            );
+            assert!(!st.owner_hwnd.is_null(), "fixture window");
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
+            paint_devices_view(dc, 368, 270, &|n| n, &theme, &mut st);
+            DeleteDC(dc);
+            let r = st.card_rename_rects[0].unwrap();
+            // A new poll updates model state before Windows processes the queued repaint.
+            st.devices[0] = make("new unpainted device");
+            assert!(hit_test(&st, r.left + 1, r.top + 1) == HoverTarget::CardRename(0));
+            post_device_action(&mut st, 0, CMD_DEV_RENAME_BASE);
+            DestroyWindow(st.owner_hwnd);
+        }
+        assert_eq!(
+            st.device_actions.pop_front().unwrap().1,
+            "old painted device"
+        );
     }
 }

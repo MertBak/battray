@@ -1,7 +1,9 @@
 use crate::diagnostics::{self, IoOutcome, ProbeKey};
+use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
@@ -341,89 +343,142 @@ impl HidHandle {
     }
 
     pub fn write_overlapped(&self, data: &[u8], timeout_ms: u32) -> bool {
-        unsafe {
-            let ev = CreateEventW(null(), 1, 0, null());
-            if ev.is_null() {
-                self.record_io(IoOutcome::Error);
-                return false;
-            }
-            let mut ov: OVERLAPPED = zeroed();
-            ov.hEvent = ev;
-            let mut written = 0u32;
-            let mut ok = WriteFile(
-                self.raw,
-                data.as_ptr(),
-                data.len() as u32,
-                &mut written,
-                &mut ov,
-            ) != 0;
-            let mut timed_out = false;
-            if !ok && GetLastError() == ERROR_IO_PENDING {
-                let wait = WaitForSingleObject(ev, timeout_ms);
-                if wait == WAIT_OBJECT_0 {
-                    ok = GetOverlappedResult(self.raw, &ov, &mut written, 0) != 0;
-                } else {
-                    timed_out = wait == WAIT_TIMEOUT;
-                    CancelIoEx(self.raw, &ov);
-                    let mut canceled = 0u32;
-                    let _ = GetOverlappedResult(self.raw, &ov, &mut canceled, 1);
-                }
-            }
-            CloseHandle(ev);
-            self.record_io(if ok {
-                IoOutcome::Write
-            } else if timed_out {
-                IoOutcome::Timeout
-            } else {
-                IoOutcome::Error
-            });
-            ok
-        }
+        let result = PendingIo::new(data.to_vec()).and_then(|request| {
+            let immediate = unsafe {
+                WriteFile(
+                    self.raw,
+                    request.buffer.as_ptr(),
+                    request.buffer.len() as u32,
+                    null_mut(),
+                    request.overlapped.get(),
+                ) != 0
+            };
+            request.complete(self.raw, immediate, timeout_ms)
+        });
+        let outcome = match result {
+            Ok((_, len)) if len == data.len() => IoOutcome::Write,
+            Ok(_) => IoOutcome::Error,
+            Err(outcome) => outcome,
+        };
+        let written = matches!(outcome, IoOutcome::Write);
+        self.record_io(outcome);
+        written
     }
 
     pub fn read_overlapped(&self, buf: &mut [u8], timeout_ms: u32) -> Option<usize> {
-        unsafe {
-            let ev = CreateEventW(null(), 1, 0, null());
-            if ev.is_null() {
-                self.record_io(IoOutcome::Error);
-                return None;
+        let result = PendingIo::new(vec![0; buf.len()]).and_then(|request| {
+            let immediate = unsafe {
+                ReadFile(
+                    self.raw,
+                    request.buffer_ptr,
+                    request.buffer.len() as u32,
+                    null_mut(),
+                    request.overlapped.get(),
+                ) != 0
+            };
+            request.complete(self.raw, immediate, timeout_ms)
+        });
+        match result {
+            Ok((request, len)) if len > 0 && len <= buf.len() => {
+                buf[..len].copy_from_slice(&request.buffer[..len]);
+                self.record_io(IoOutcome::Read);
+                Some(len)
             }
-            let mut ov: OVERLAPPED = zeroed();
-            ov.hEvent = ev;
-            let mut read = 0u32;
-            let mut ok = ReadFile(
-                self.raw,
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-                &mut read,
-                &mut ov,
-            ) != 0;
-            let mut timed_out = false;
-            if !ok && GetLastError() == ERROR_IO_PENDING {
-                let wait = WaitForSingleObject(ev, timeout_ms);
-                if wait == WAIT_OBJECT_0 {
-                    ok = GetOverlappedResult(self.raw, &ov, &mut read, 0) != 0;
-                } else {
-                    timed_out = wait == WAIT_TIMEOUT;
-                    CancelIoEx(self.raw, &ov);
-                    let mut canceled = 0u32;
-                    let _ = GetOverlappedResult(self.raw, &ov, &mut canceled, 1);
-                }
-            }
-            CloseHandle(ev);
-            self.record_io(if ok && read > 0 {
-                IoOutcome::Read
-            } else if timed_out {
-                IoOutcome::Timeout
-            } else {
-                IoOutcome::Error
-            });
-            if ok && read > 0 {
-                Some(read as usize)
-            } else {
+            result => {
+                self.record_io(result.err().unwrap_or(IoOutcome::Error));
                 None
             }
         }
+    }
+}
+
+const MAX_HID_REQUESTS: usize = 32;
+static HID_REQUESTS: AtomicUsize = AtomicUsize::new(0);
+
+struct PendingIo {
+    overlapped: UnsafeCell<OVERLAPPED>,
+    buffer: Vec<u8>,
+    buffer_ptr: *mut u8,
+    event: HANDLE,
+}
+
+impl PendingIo {
+    fn new(mut buffer: Vec<u8>) -> Result<Box<Self>, IoOutcome> {
+        HID_REQUESTS
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                (count < MAX_HID_REQUESTS).then_some(count + 1)
+            })
+            .map_err(|_| IoOutcome::Error)?;
+        let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+        let mut overlapped: OVERLAPPED = unsafe { zeroed() };
+        overlapped.hEvent = event;
+        let request = Box::new(Self {
+            overlapped: UnsafeCell::new(overlapped),
+            buffer_ptr: buffer.as_mut_ptr(),
+            buffer,
+            event,
+        });
+        if event.is_null() {
+            return Err(IoOutcome::Error);
+        }
+        Ok(request)
+    }
+
+    fn complete(
+        self: Box<Self>,
+        device: HANDLE,
+        immediate: bool,
+        timeout_ms: u32,
+    ) -> Result<(Box<Self>, usize), IoOutcome> {
+        unsafe {
+            if !immediate {
+                if GetLastError() != ERROR_IO_PENDING {
+                    return Err(IoOutcome::Error);
+                }
+                let wait = WaitForSingleObject(self.event, timeout_ms);
+                if wait != WAIT_OBJECT_0 {
+                    CancelIoEx(device, self.overlapped.get());
+                    if WaitForSingleObject(self.event, 0) != WAIT_OBJECT_0 {
+                        self.reap_when_signaled();
+                    }
+                    return Err(if wait == WAIT_TIMEOUT {
+                        IoOutcome::Timeout
+                    } else {
+                        IoOutcome::Error
+                    });
+                }
+            }
+            let mut transferred = 0;
+            if GetOverlappedResult(device, self.overlapped.get(), &mut transferred, 0) == 0 {
+                return Err(IoOutcome::Error);
+            }
+            Ok((self, transferred as usize))
+        }
+    }
+
+    fn reap_when_signaled(self: Box<Self>) {
+        // A driver may still access the allocation after cancellation. Keep it
+        // alive until the request's private event signals completion.
+        let event = self.event as usize;
+        let request = Box::into_raw(self) as usize;
+        let _ = std::thread::Builder::new()
+            .name("battray-hid-cancel".into())
+            .spawn(move || unsafe {
+                if WaitForSingleObject(event as HANDLE, u32::MAX) == WAIT_OBJECT_0 {
+                    drop(Box::from_raw(request as *mut Self));
+                }
+            });
+        // Thread-creation failure deliberately retains the allocation and its
+        // reservation. The cap also bounds requests from unresponsive drivers.
+    }
+}
+
+impl Drop for PendingIo {
+    fn drop(&mut self) {
+        if !self.event.is_null() {
+            unsafe { CloseHandle(self.event) };
+        }
+        HID_REQUESTS.fetch_sub(1, Ordering::Relaxed);
     }
 }
 

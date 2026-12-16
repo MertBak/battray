@@ -6,9 +6,9 @@ use crate::model::{BatteryEta, ChargeStatus, DeviceKind};
 
 const RATE_SAMPLES: usize = 96;
 const MAX_SPARKLINE_POINTS: usize = 12;
-const SEVEN_DAYS_SECS: u64 = 7 * 24 * 3600;
+pub const SEVEN_DAYS_SECS: u64 = 7 * 24 * 3600;
 const THIRTY_DAYS_SECS: u64 = 30 * 24 * 3600;
-const ONE_DAY_SECS: u64 = 24 * 3600;
+pub const ONE_DAY_SECS: u64 = 24 * 3600;
 const MIN_RATE_PCT_PER_HR: f32 = 0.15;
 const MAX_RATE_PCT_PER_HR: f32 = 60.0;
 const MIN_CHARGE_PCT_PER_HR: f32 = 10.0;
@@ -24,8 +24,9 @@ pub enum BatteryHealthTrend {
 
 #[derive(Debug, Clone, Default)]
 pub struct DeviceStats {
-    pub samples_24h: Vec<u8>,
-    pub samples_7d: Vec<u8>,
+    pub samples_24h: Vec<(u64, u8)>,
+    pub samples_7d: Vec<(u64, u8)>,
+    pub sampled_at_unix: u64,
     pub weekly_charges: u16,
     pub avg_charge_days: Option<f32>,
     pub daily_drain_pct: Option<f32>,
@@ -359,9 +360,23 @@ impl BatteryHistory {
     ) -> (Option<BatteryEta>, Option<u32>, Vec<u8>) {
         let entry = self.entries.entry(sanitize_key(key)).or_default();
 
+        let old_len = entry.samples.len();
+        trim_samples(&mut entry.samples, now_unix);
+        self.dirty |= old_len != entry.samples.len();
+        if entry.last_charged_unix > now_unix {
+            entry.last_charged_unix = 0;
+            entry.charging_session = false;
+            self.dirty = true;
+        }
+
         let was_charging = entry.charging_session;
         if matches!(status, ChargeStatus::Charging | ChargeStatus::Full) {
-            if !was_charging {
+            // A substantial drop between observations proves the battery was used
+            // even when the last observed session never reported an unplug.
+            let battery_used = pct
+                .zip(entry.samples.last())
+                .is_some_and(|(p, &(_, last))| p.saturating_add(4) < last);
+            if !was_charging || battery_used {
                 record_charge_event(&mut entry.charge_events, now_unix);
                 self.dirty = true;
                 self.force_save = true;
@@ -553,8 +568,12 @@ impl BatteryHistory {
             .entries
             .get(key)
             .or_else(|| self.entries.get(&sanitize_key(key)))?;
-        let &(ts, pct) = entry.samples.last()?;
-        (now_unix.saturating_sub(ts) <= max_age_secs).then_some(pct)
+        entry.samples.iter().rev().find_map(|&(ts, pct)| {
+            now_unix
+                .checked_sub(ts)
+                .filter(|age| *age <= max_age_secs)
+                .map(|_| pct)
+        })
     }
 
     pub fn stats_for(&self, key: &str, kind: DeviceKind, name: &str, now_unix: u64) -> DeviceStats {
@@ -571,25 +590,30 @@ impl BatteryHistory {
         };
         let cutoff_24h = now_unix.saturating_sub(ONE_DAY_SECS);
         let cutoff_7d = now_unix.saturating_sub(SEVEN_DAYS_SECS);
-        let raw_24h: Vec<u8> = entry
+        let raw_24h: Vec<_> = entry
             .samples
             .iter()
-            .filter(|&&(t, _)| t >= cutoff_24h)
-            .map(|&(_, p)| p)
+            .copied()
+            .filter(|&(t, _)| (cutoff_24h..=now_unix).contains(&t))
             .collect();
-        let raw_7d: Vec<u8> = entry
+        let raw_7d: Vec<_> = entry
             .samples
             .iter()
-            .filter(|&&(t, _)| t >= cutoff_7d)
-            .map(|&(_, p)| p)
+            .copied()
+            .filter(|&(t, _)| (cutoff_7d..=now_unix).contains(&t))
             .collect();
-        let weekly_charges = entry
+        let events: Vec<_> = entry
             .charge_events
+            .iter()
+            .copied()
+            .filter(|&t| t <= now_unix)
+            .collect();
+        let weekly_charges = events
             .iter()
             .filter(|&&t| t >= cutoff_7d)
             .count()
             .min(u16::MAX as usize) as u16;
-        let avg_charge_days = compute_avg_charge_days(&entry.charge_events);
+        let avg_charge_days = compute_avg_charge_days(&events);
         let is_measured = entry.drain_pct_per_hour.is_some();
         let eff_rate = entry
             .drain_pct_per_hour
@@ -602,6 +626,7 @@ impl BatteryHistory {
         DeviceStats {
             samples_24h: downsample_points(&raw_24h, 24),
             samples_7d: downsample_points(&raw_7d, 28),
+            sampled_at_unix: now_unix,
             weekly_charges,
             avg_charge_days,
             daily_drain_pct: Some(eff_rate * 24.0),
@@ -662,7 +687,7 @@ fn record_charge_event(events: &mut Vec<u64>, now_unix: u64) {
     events.push(now_unix);
 }
 
-fn downsample_points(pts: &[u8], max_pts: usize) -> Vec<u8> {
+fn downsample_points(pts: &[(u64, u8)], max_pts: usize) -> Vec<(u64, u8)> {
     if pts.len() <= max_pts || max_pts < 2 {
         return pts.to_vec();
     }
@@ -677,7 +702,7 @@ fn downsample_points(pts: &[u8], max_pts: usize) -> Vec<u8> {
 
 fn trim_samples(samples: &mut Vec<(u64, u8)>, now_unix: u64) {
     let cutoff = now_unix.saturating_sub(SEVEN_DAYS_SECS);
-    samples.retain(|&(t, _)| t >= cutoff);
+    samples.retain(|&(t, _)| (cutoff..=now_unix).contains(&t));
 }
 
 fn sparkline_from(samples: &[(u64, u8)]) -> Vec<u8> {
@@ -1106,7 +1131,10 @@ mod tests {
             Some(72)
         );
         let st_d = reparsed.stats_for(dirty_key, DeviceKind::Headset, "My=Headset|Pro", 10_100);
-        assert_eq!(st_d.samples_24h, vec![72]);
+        assert_eq!(
+            st_d.samples_24h.iter().map(|&(_, p)| p).collect::<Vec<_>>(),
+            vec![72]
+        );
     }
 
     #[test]
@@ -1145,8 +1173,8 @@ mod tests {
             );
         }
         let s = h.stats_for("x", DeviceKind::Mouse, "Mouse", t + (5 * 96 - 1) * 900);
-        assert!(s.samples_7d.contains(&78));
-        assert!(!s.samples_24h.contains(&78));
+        assert!(s.samples_7d.iter().any(|&(_, p)| p == 78));
+        assert!(!s.samples_24h.iter().any(|&(_, p)| p == 78));
     }
 
     #[test]
@@ -1166,7 +1194,88 @@ mod tests {
         assert!(
             h.stats_for("x", DeviceKind::Mouse, "Mouse", t + 86400)
                 .samples_7d
-                .contains(&60)
+                .iter()
+                .any(|&(_, p)| p == 60)
         );
+    }
+
+    #[test]
+    fn sleep_between_charges_does_not_hide_second_session() {
+        let t = 1_800_000_000;
+        let mut h = BatteryHistory::ephemeral();
+        h.record_and_compute(
+            "device:x",
+            DeviceKind::Headset,
+            "Headset",
+            t,
+            Some(20),
+            ChargeStatus::Charging,
+        );
+        h.record_and_compute(
+            "device:x",
+            DeviceKind::Headset,
+            "Headset",
+            t + 3600,
+            Some(100),
+            ChargeStatus::Full,
+        );
+        h.record_and_compute(
+            "device:x",
+            DeviceKind::Headset,
+            "Headset",
+            t + 7200,
+            None,
+            ChargeStatus::Sleeping,
+        );
+        let mut h = BatteryHistory::parse_ini(&h.to_ini());
+        h.record_and_compute(
+            "device:x",
+            DeviceKind::Headset,
+            "Headset",
+            t + 86400,
+            Some(35),
+            ChargeStatus::Charging,
+        );
+        assert_eq!(
+            h.stats_for("device:x", DeviceKind::Headset, "Headset", t + 86400)
+                .weekly_charges,
+            2
+        );
+    }
+
+    #[test]
+    fn future_sample_is_not_fresh_after_clock_correction() {
+        let t = 1_800_000_000;
+        let mut h = BatteryHistory::ephemeral();
+        h.record_and_compute(
+            "x",
+            DeviceKind::Headset,
+            "Headset",
+            t + 86400,
+            Some(90),
+            ChargeStatus::Discharging,
+        );
+        assert_eq!(h.last_known_percent("x", t, 3600), None);
+    }
+
+    #[test]
+    fn time_graph_distinguishes_hour_from_day() {
+        let t = 1_800_000_000;
+        let makestats = |middle| {
+            let mut h = BatteryHistory::ephemeral();
+            for (at, pct) in [(t, 80), (middle, 70), (t + 86400, 60)] {
+                h.record_and_compute(
+                    "x",
+                    DeviceKind::Headset,
+                    "Headset",
+                    at,
+                    Some(pct),
+                    ChargeStatus::Discharging,
+                );
+            }
+            h.stats_for("x", DeviceKind::Headset, "Headset", t + 86400)
+                .samples_24h
+        };
+        assert_ne!(makestats(t + 3600), makestats(t + 12 * 3600));
     }
 }

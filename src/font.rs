@@ -1,11 +1,14 @@
 use std::mem::{size_of, zeroed};
 
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{CreateFontW, HFONT, LF_FACESIZE, LOGFONTW};
 use windows_sys::Win32::UI::Controls::Dialogs::{
-    CF_FORCEFONTEXIST, CF_INITTOLOGFONTSTRUCT, CF_NOSIZESEL, CF_NOSTYLESEL, CF_NOVERTFONTS,
-    CF_SCALABLEONLY, CF_SCREENFONTS, CHOOSEFONTW, ChooseFontW,
+    CF_ENABLEHOOK, CF_FORCEFONTEXIST, CF_INITTOLOGFONTSTRUCT, CF_NOVERTFONTS, CF_SCALABLEONLY,
+    CF_SCREENFONTS, CHOOSEFONTW, ChooseFontW,
 };
+
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetDlgItem, WM_INITDIALOG};
 
 pub const DEFAULT_FACE: &str = "Segoe UI";
 pub const PRESETS: [&str; 6] = [
@@ -26,10 +29,24 @@ pub fn family_name(name: &str) -> Option<&str> {
         .then_some(name)
 }
 
+unsafe extern "system" fn family_dialog_hook(hwnd: HWND, msg: u32, _: WPARAM, _: LPARAM) -> usize {
+    // Stock ChooseFont control IDs from dlgs.h (cmb2 and cmb3).
+    if msg == WM_INITDIALOG {
+        const STYLE_COMBO: i32 = 0x0471;
+        const SIZE_COMBO: i32 = 0x0472;
+        unsafe {
+            EnableWindow(GetDlgItem(hwnd, STYLE_COMBO), 0);
+            EnableWindow(GetDlgItem(hwnd, SIZE_COMBO), 0);
+        }
+    }
+    0
+}
+
 pub fn choose_family(owner: HWND, current: &str) -> Option<String> {
     unsafe {
         let mut log_font: LOGFONTW = zeroed();
         log_font.lfHeight = -13;
+        log_font.lfWeight = 400;
         log_font.lfCharSet = 1; // DEFAULT_CHARSET
         for (dest, unit) in log_font.lfFaceName.iter_mut().zip(current.encode_utf16()) {
             *dest = unit;
@@ -38,11 +55,11 @@ pub fn choose_family(owner: HWND, current: &str) -> Option<String> {
         dialog.lStructSize = size_of::<CHOOSEFONTW>() as u32;
         dialog.hwndOwner = owner;
         dialog.lpLogFont = &mut log_font;
+        dialog.lpfnHook = Some(family_dialog_hook);
         dialog.Flags = CF_SCREENFONTS
             | CF_INITTOLOGFONTSTRUCT
             | CF_FORCEFONTEXIST
-            | CF_NOSIZESEL
-            | CF_NOSTYLESEL
+            | CF_ENABLEHOOK
             | CF_NOVERTFONTS
             | CF_SCALABLEONLY;
         if ChooseFontW(&mut dialog) == 0 {
