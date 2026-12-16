@@ -460,29 +460,25 @@ impl AppState {
             return;
         };
         let text = format_diagnostics(&self.config, &devices, &report);
-        let copied = copy_text_to_clipboard(hwnd, &text);
-        if !copied {
-            let Some(path) = file_dialog::pick_save_file(
-                hwnd,
-                tr().report_copied_title,
-                "battray-diagnostics.txt",
-                &[("Text (*.txt)", "*.txt")],
-            ) else {
-                return;
-            };
-            if std::fs::write(path, &text).is_err() {
-                return;
-            }
+        let (url, complete) = diagnostics::device_issue_url(&devices, &text);
+        let opened = open_url_in_browser(&url);
+        if opened && complete {
+            return;
         }
-        open_url_in_browser(
-            "https://github.com/MertBak/battray/issues/new?template=device_request.yml",
-        );
-        if copied {
-            let s = tr();
+
+        let s = tr();
+        if copy_text_to_clipboard(hwnd, &text) {
             self.last_balloon_was_update = false;
             self.last_balloon_release_url = None;
             self.tray
                 .show_info_balloon(s.report_copied_title, s.report_copied_body);
+        } else if let Some(path) = file_dialog::pick_save_file(
+            hwnd,
+            s.btn_report_device,
+            "battray-diagnostics.txt",
+            &[("Text (*.txt)", "*.txt")],
+        ) {
+            let _ = std::fs::write(path, &text);
         }
     }
 
@@ -615,10 +611,12 @@ impl AppState {
             }
             CMD_REPORT_DEVICE => self.request_report(ReportTarget::All),
             CMD_REPORT_SELECTED_DEVICE => {
-                let (devices, _) = self.latest_all_devices();
-                if let Some(device) =
-                    device_id.and_then(|id| devices.into_iter().find(|dev| dev.id == id))
-                {
+                let (lock, _) = &*self.shared;
+                let device = device_id.and_then(|id| {
+                    let ctrl = lock.lock().ok()?;
+                    ctrl.latest_devices.iter().find(|dev| dev.id == id).cloned()
+                });
+                if let Some(device) = device {
                     self.request_report(ReportTarget::Device(Box::new(device)));
                 }
             }

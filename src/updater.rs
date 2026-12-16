@@ -356,9 +356,9 @@ pub fn check_for_update() -> UpdateCheckResult {
 }
 
 /// Open a trusted HTTPS URL in the user's default browser via `ShellExecuteW`.
-pub fn open_url_in_browser(url: &str) {
+pub fn open_url_in_browser(url: &str) -> bool {
     if !url.starts_with("https://github.com/MertBak/battray/") {
-        return;
+        return false;
     }
     let verb = to_wide("open");
     let target = to_wide(url);
@@ -370,7 +370,8 @@ pub fn open_url_in_browser(url: &str) {
             null(),
             null(),
             SW_SHOWNORMAL,
-        );
+        ) as isize
+            > 32
     }
 }
 

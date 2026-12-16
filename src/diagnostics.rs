@@ -174,6 +174,77 @@ pub fn one_line(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).collect()
 }
 
+// Keep the URL short enough for the Windows browser association.
+const ISSUE_URL_LIMIT: usize = 2_000;
+
+pub fn device_issue_url(devices: &[DeviceBattery], report: &str) -> (String, bool) {
+    let mut title = String::from("[Device]: ");
+    let name = match devices {
+        [device] => one_line(&device.name),
+        _ => String::new(),
+    };
+    if name.trim().is_empty() {
+        title.push_str("Hardware support request");
+    } else {
+        title.extend(name.trim().chars().take(64));
+    }
+
+    let mut url = String::from("https://github.com/MertBak/battray/issues/new?title=");
+    append_query_value(&mut url, &title);
+    url.push_str("&body=");
+    append_query_value(&mut url, "### BatTray diagnostics\n\n");
+
+    let mut footer = String::new();
+    append_query_value(
+        &mut footer,
+        "\n### Additional notes\n\n<!-- Add anything that would help reproduce the issue. -->\n",
+    );
+    let mut shortened = String::new();
+    append_query_value(
+        &mut shortened,
+        "\nThe diagnostics above are abbreviated. The full BatTray report can be added if needed.\n",
+    );
+    let mut encoded_lines = String::new();
+    for line in report.lines() {
+        // Indent to show hardware-provided names and report lines as plain text.
+        append_query_value(&mut encoded_lines, "    ");
+        append_query_value(&mut encoded_lines, line);
+        append_query_value(&mut encoded_lines, "\n");
+    }
+    let complete = url.len() + encoded_lines.len() + footer.len() <= ISSUE_URL_LIMIT;
+    if complete {
+        url.push_str(&encoded_lines);
+    } else {
+        let reserved = shortened.len() + footer.len();
+        for line in encoded_lines.split_inclusive("%0A") {
+            if url.len() + line.len() + reserved > ISSUE_URL_LIMIT {
+                break;
+            }
+            url.push_str(line);
+        }
+        url.push_str(&shortened);
+    }
+    url.push_str(&footer);
+    (url, complete)
+}
+
+fn append_query_value(out: &mut String, value: &str) {
+    const HEX: &[u8] = b"0123456789ABCDEF";
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(byte));
+            }
+            b' ' => out.push('+'),
+            _ => {
+                out.push('%');
+                out.push(char::from(HEX[usize::from(byte >> 4)]));
+                out.push(char::from(HEX[usize::from(byte & 15)]));
+            }
+        }
+    }
+}
+
 impl HidReport {
     pub fn interfaces(&self) -> &[HidDeviceEntry] {
         &self.interfaces
@@ -252,6 +323,47 @@ impl HidReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_url_prefills_title_and_diagnostics_with_encoded_values() {
+        use crate::model::{ChargeStatus, ConnectionType, DeviceKind};
+
+        let device = DeviceBattery {
+            id: "PRIVATE-ID".into(),
+            name: "Klavye Ç & #1".into(),
+            kind: DeviceKind::Keyboard,
+            connection: ConnectionType::Usb,
+            percent: None,
+            status: ChargeStatus::Unknown,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: std::time::Instant::now(),
+        };
+        let (url, complete) = device_issue_url(&[device], "Klavye Ç & #1 (USB)\r\n1234:ABCD");
+        assert!(complete);
+        assert!(url.contains("title=%5BDevice%5D%3A+Klavye+%C3%87+%26+%231&body="));
+        assert!(url.contains("Klavye+%C3%87+%26+%231+%28USB%29%0A++++1234%3AABCD"));
+        assert_eq!(url.matches('&').count(), 1);
+        assert!(!url.contains("PRIVATE-ID"));
+    }
+
+    #[test]
+    fn lengthy_issue_report_keeps_the_opening_lines_and_valid_url() {
+        let report = format!(
+            "Bluetooth test device\n{}",
+            "Other HID collection %0A ç\n".repeat(200)
+        );
+        let (url, complete) = device_issue_url(&[], &report);
+        assert!(!complete);
+        assert!(url.len() <= ISSUE_URL_LIMIT);
+        assert!(url.contains("++++Bluetooth+test+device%0A"));
+        assert!(url.contains("collection+%250A+%C3%A7%0A"));
+        assert!(url.contains("diagnostics+above+are+abbreviated"));
+        assert!(url.contains("Additional+notes"));
+    }
 
     #[test]
     fn reports_hid_failures_without_disclosing_instance_paths() {
