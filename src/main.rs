@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 
 mod config;
+mod diagnostics;
 mod file_dialog;
+mod font;
 mod hid_util;
 mod history;
 mod i18n;
@@ -58,7 +60,8 @@ use config::{
     apply_user_device_prefs, ensure_default_autostart, is_autostart_enabled, reset_config_file,
     set_autostart_enabled,
 };
-use hid_util::enumerate_hid_devices;
+use diagnostics::HidReport;
+use hid_util::{HidDeviceEntry, enumerate_hid_devices};
 use history::DeviceStats;
 use i18n::{LangPref, set_lang_pref, tr};
 use model::{BatteryEta, DeviceBattery};
@@ -76,14 +79,15 @@ use tray::{
     CMD_DEV_HIDE_BASE, CMD_DEV_HIDE_MAX, CMD_DEV_ICON_BASE, CMD_DEV_ICON_MAX, CMD_DEV_RENAME_BASE,
     CMD_DEV_RENAME_MAX, CMD_DEV_RESET_NAME_BASE, CMD_DEV_RESET_NAME_MAX, CMD_DEV_THRESH_BASE,
     CMD_DEV_THRESH_MAX, CMD_DEV_UP_BASE, CMD_DEV_UP_MAX, CMD_EXIT, CMD_EXPORT_CONFIG,
-    CMD_IMPORT_CONFIG, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300,
-    CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR,
-    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE,
-    CMD_MONITOR_MAX, CMD_OFFSET_0, CMD_OFFSET_M20, CMD_OFFSET_M40, CMD_OFFSET_P20, CMD_OFFSET_P40,
-    CMD_OPEN_SETTINGS, CMD_OPEN_UPDATE, CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH,
-    CMD_REPORT_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT,
-    CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK,
-    CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
+    CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_FONT_PRESET_MAX, CMD_IMPORT_CONFIG, CMD_INTERVAL_30,
+    CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN,
+    CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
+    CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OFFSET_0,
+    CMD_OFFSET_M20, CMD_OFFSET_M40, CMD_OFFSET_P20, CMD_OFFSET_P40, CMD_OPEN_SETTINGS,
+    CMD_OPEN_UPDATE, CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE,
+    CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL,
+    CMD_STYLE_PERCENT, CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT,
+    CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
     CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_COMPACT, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_DEVICE_BASE,
     CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS,
     CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI,
@@ -100,6 +104,7 @@ const WM_APP_POLL_DONE: u32 = 0x8000 + 2;
 const WM_APP_BAR_ZORDER: u32 = 0x8000 + 3;
 const WM_APP_UPDATE_RESULT: u32 = 0x8000 + 4;
 const WM_APP_SELF_UPDATE_DONE: u32 = 0x8000 + 5;
+const WM_APP_DEVICE_REPORT: u32 = 0x8000 + 6;
 const NIN_SELECT: u32 = 0x0400;
 const NIN_KEYSELECT: u32 = 0x0401;
 const NIN_BALLOONUSERCLICK: u32 = 0x0405;
@@ -159,6 +164,8 @@ struct PollControl {
     latest_stats: HashMap<String, DeviceStats>,
     latest_time: String,
     legacy_ids: Vec<(String, String)>,
+    report_requested: bool,
+    report: Option<(Vec<DeviceBattery>, HidReport)>,
 }
 
 struct AppState {
@@ -174,6 +181,7 @@ struct AppState {
     auto_install_retry_at: Option<Instant>,
     update_checking: bool,
     update_installing: bool,
+    report_pending: bool,
     last_balloon_was_update: bool,
     last_balloon_release_url: Option<String>,
     last_poll_completed: Instant,
@@ -387,6 +395,34 @@ impl AppState {
         }
     }
 
+    fn finish_device_report(&mut self) {
+        self.report_pending = false;
+        let (lock, _) = &*self.shared;
+        let report = lock.lock().ok().and_then(|mut ctrl| ctrl.report.take());
+        let Some((devices, report)) = report else {
+            return;
+        };
+        let copied = copy_text_to_clipboard(&format_diagnostics(&self.config, &devices, &report));
+        open_url_in_browser(
+            "https://github.com/MertBak/battray/issues/new?template=device_request.yml",
+        );
+        if copied {
+            let s = tr();
+            self.last_balloon_was_update = false;
+            self.last_balloon_release_url = None;
+            self.tray
+                .show_info_balloon(s.report_copied_title, s.report_copied_body);
+        }
+    }
+
+    fn set_ui_font(&mut self, face: &str) {
+        if self.config.ui_font != face {
+            face.clone_into(&mut self.config.ui_font);
+            self.config.save();
+            self.apply_latest_to_ui();
+        }
+    }
+
     fn set_language(&mut self, pref: LangPref) {
         self.config.language = pref;
         set_lang_pref(pref);
@@ -434,19 +470,7 @@ impl AppState {
             self.last_balloon_release_url = None;
         }
         if let Some(ref mut bar) = self.bar {
-            bar.set_appearance(
-                self.config.show_taskbar_bar,
-                self.config.taskbar_style,
-                self.config.taskbar_scale,
-                self.config.taskbar_pill_bg,
-                self.config.glass_effect,
-                self.config.monochrome_bar,
-                self.config.low_battery_threshold,
-                &self.config.device_thresholds,
-                self.config.taskbar_position,
-                self.config.taskbar_offset_px,
-                self.config.taskbar_monitor,
-            );
+            bar.set_appearance(&self.config);
             let bar_devs = bar_devices_for(&visible, self.config.hide_sleeping_bar);
             bar.update_devices(&bar_devs);
         }
@@ -496,23 +520,15 @@ impl AppState {
                 self.start_self_update(hwnd, false);
             }
             CMD_REPORT_DEVICE => {
-                let diag = format!(
-                    "BatTray v{} | theme={} | bar={} | sys_batt={}\n{}",
-                    env!("CARGO_PKG_VERSION"),
-                    self.config.theme.as_str(),
-                    self.config.show_taskbar_bar,
-                    self.config.show_system_battery,
-                    format_hid_dump_report()
-                );
-                let _ = copy_text_to_clipboard(&diag);
-                let issue_url =
-                    "https://github.com/MertBak/battray/issues/new?template=device_request.yml";
-                open_url_in_browser(issue_url);
-                let s = tr();
-                self.last_balloon_was_update = false;
-                self.last_balloon_release_url = None;
-                self.tray
-                    .show_info_balloon(s.report_copied_title, s.report_copied_body);
+                let (lock, cv) = &*self.shared;
+                if !self.report_pending
+                    && let Ok(mut ctrl) = lock.lock()
+                {
+                    self.report_pending = true;
+                    ctrl.report_requested = true;
+                    ctrl.refresh_now = true;
+                    cv.notify_all();
+                }
             }
             CMD_STYLE_FULL => {
                 self.config.taskbar_style = TaskbarStyle::Full;
@@ -602,6 +618,18 @@ impl AppState {
                 self.config.hide_sleeping_bar = !self.config.hide_sleeping_bar;
                 self.config.save();
                 self.apply_latest_to_ui();
+            }
+            CMD_FONT_PRESET_BASE..=CMD_FONT_PRESET_MAX => {
+                let face = font::PRESETS[(cmd - CMD_FONT_PRESET_BASE) as usize];
+                self.set_ui_font(face);
+            }
+            CMD_FONT_CHOOSE => {
+                if let Some(face) = font::choose_family(hwnd, &self.config.ui_font) {
+                    self.set_ui_font(&face);
+                }
+                if let Some(popup) = &mut self.popup {
+                    popup.show_settings();
+                }
             }
             CMD_SCALE_SMALL => {
                 self.config.taskbar_scale = TaskbarScale::Small;
@@ -1093,53 +1121,26 @@ fn run_cli_check_update() {
     }
 }
 
-fn extract_hid_interface_tag(path_str: &str) -> String {
-    let lower = path_str.to_ascii_lowercase();
-    let mut parts = Vec::new();
-    if let Some(mi_idx) = lower.find("mi_") {
-        let end = (mi_idx + 5).min(lower.len());
-        parts.push(lower[mi_idx..end].to_string());
-    }
-    if let Some(col_idx) = lower.find("col") {
-        let end = (col_idx + 5).min(lower.len());
-        parts.push(lower[col_idx..end].to_string());
-    }
-    if lower.contains("bth") || lower.contains("00001124") || lower.contains("00001812") {
-        parts.push("bt".to_string());
-    }
-    if parts.is_empty() {
-        "-".to_string()
-    } else {
-        parts.join("&")
-    }
-}
+fn format_hid_dump_report(entries: &[HidDeviceEntry]) -> String {
+    use std::fmt::Write;
 
-fn format_hid_dump_report() -> String {
-    let mut entries = enumerate_hid_devices();
-    entries.sort_by_key(|e| (e.vid, e.pid, e.usage_page, e.usage));
     let mut out = format!(
-        "BatTray {} HID dump — {} interface(s) (privacy-safe, no serials):\r\n",
+        "BatTray {} HID dump — {} interface(s) (no device paths or serial numbers):\r\n",
         updater::current_version(),
         entries.len()
     );
-    for e in &entries {
-        let prod = if e.product.is_empty() {
+    for entry in entries {
+        let product = if entry.product.is_empty() {
             "-"
         } else {
-            e.product.as_str()
+            &entry.product
         };
-        out.push_str(&format!(
-            "  {:04X}:{:04X} | UP=0x{:04X} U=0x{:04X} | in={} out={} feat={} | iface={} | {}\r\n",
-            e.vid,
-            e.pid,
-            e.usage_page,
-            e.usage,
-            e.input_len,
-            e.output_len,
-            e.feature_len,
-            extract_hid_interface_tag(&e.path_str),
-            prod
-        ));
+        let _ = writeln!(
+            out,
+            "  {} | {}\r",
+            diagnostics::hid_collection(entry),
+            diagnostics::one_line(product)
+        );
     }
     out
 }
@@ -1177,7 +1178,9 @@ fn copy_text_to_clipboard(text: &str) -> bool {
 
 fn run_cli_dump_hid() {
     attach_cli_console();
-    print!("{}", format_hid_dump_report());
+    let mut entries = enumerate_hid_devices();
+    entries.sort_by_key(|e| (e.vid, e.pid, e.usage_page, e.usage));
+    print!("{}", format_hid_dump_report(&entries));
 }
 
 fn sync_global_hotkey(hwnd: HWND, enabled: bool) {
@@ -1274,12 +1277,12 @@ fn write_status_json_file(devices: &[DeviceBattery], updated: &str) {
     }
 }
 
-fn run_cli_diagnostics() {
-    attach_cli_console();
-    let cfg = AppConfig::load();
-    println!("=== BatTray {} Diagnostics ===", env!("CARGO_PKG_VERSION"));
-    println!(
-        "Config: interval={}s | bar={} | style={} | scale={} | theme={} | accent={} | glass={} | sys_batt={}",
+fn format_diagnostics(cfg: &AppConfig, devices: &[DeviceBattery], report: &HidReport) -> String {
+    use std::fmt::Write;
+
+    let mut out = format!(
+        "=== BatTray {} Diagnostics ===\r\nConfig: interval={}s | bar={} | style={} | scale={} | theme={} | accent={} | glass={} | sys_batt={}\r\n\r\n",
+        env!("CARGO_PKG_VERSION"),
         cfg.poll_interval_secs,
         cfg.show_taskbar_bar,
         cfg.taskbar_style.as_str(),
@@ -1287,29 +1290,38 @@ fn run_cli_diagnostics() {
         cfg.theme.as_str(),
         cfg.accent.as_str(),
         cfg.glass_effect,
-        cfg.show_system_battery
+        cfg.show_system_battery,
     );
-    println!();
-    let mut poller = DevicePoller::new_ephemeral();
-    let devs = poller.poll_all_with_options(cfg.show_system_battery);
-    println!("Detected devices ({}):", devs.len());
-    for d in &devs {
+    let _ = writeln!(out, "Detected devices ({}):\r", devices.len());
+    for d in devices {
         let pct = d
             .percent
-            .map(|p| format!("{}%", p))
-            .unwrap_or_else(|| "—".to_string());
-        println!(
-            "  [{:?}] {} ({}) -> {} | {:?} | id={}",
+            .map(|p| format!("{p}%"))
+            .unwrap_or_else(|| "—".to_owned());
+        let _ = writeln!(
+            out,
+            "  [{:?}] {} ({}) -> {} | {:?}\r",
             d.kind,
-            d.name,
+            diagnostics::one_line(&d.name),
             d.connection.label(),
             pct,
-            d.status,
-            d.id
+            d.status
         );
     }
-    println!();
-    println!("{}", format_hid_dump_report());
+    out.push_str("\r\n");
+    out.push_str(&report.summary());
+    out.push_str("\r\n");
+    out.push_str(&format_hid_dump_report(report.interfaces()));
+    out
+}
+
+fn run_cli_diagnostics() {
+    attach_cli_console();
+    let cfg = AppConfig::load();
+    let mut poller = DevicePoller::new_ephemeral();
+    let (devices, report) =
+        diagnostics::capture(|| poller.poll_all_with_options(cfg.show_system_battery));
+    print!("{}", format_diagnostics(&cfg, &devices, &report));
 }
 
 fn run_cli_probe(as_json: bool) {
@@ -1439,6 +1451,8 @@ fn main() {
             latest_stats: HashMap::new(),
             latest_time: String::from("--:--:--"),
             legacy_ids: Vec::new(),
+            report_requested: false,
+            report: None,
         }),
         Condvar::new(),
     ));
@@ -1485,19 +1499,7 @@ fn main() {
         let popup = PopupWindow::new(hwnd);
         let mut bar = TaskbarWidget::new(hwnd, config.show_taskbar_bar);
         if let Some(ref mut b) = bar {
-            b.set_appearance(
-                config.show_taskbar_bar,
-                config.taskbar_style,
-                config.taskbar_scale,
-                config.taskbar_pill_bg,
-                config.glass_effect,
-                config.monochrome_bar,
-                config.low_battery_threshold,
-                &config.device_thresholds,
-                config.taskbar_position,
-                config.taskbar_offset_px,
-                config.taskbar_monitor,
-            );
+            b.set_appearance(&config);
         }
         sync_global_hotkey(hwnd, config.global_hotkey_enabled);
 
@@ -1535,6 +1537,7 @@ fn main() {
             auto_install_retry_at: None,
             update_checking: false,
             update_installing: false,
+            report_pending: false,
             last_balloon_was_update: false,
             last_balloon_release_url: startup_release_url,
             last_poll_completed: Instant::now() - Duration::from_secs(60),
@@ -1579,16 +1582,25 @@ fn main() {
         let worker = thread::spawn(move || {
             let mut poller = DevicePoller::new();
             loop {
-                let include_sys = {
+                let (include_sys, report_requested) = {
                     let (lock, _) = &*worker_shared;
                     let Ok(mut ctrl) = lock.lock() else { break };
                     if ctrl.stop {
                         break;
                     }
                     ctrl.refresh_now = false;
-                    ctrl.show_system_battery
+                    (
+                        ctrl.show_system_battery,
+                        std::mem::take(&mut ctrl.report_requested),
+                    )
                 };
-                let devices = poller.poll_all_with_options(include_sys);
+                let (devices, report) = if report_requested {
+                    let (devices, report) =
+                        diagnostics::capture(|| poller.poll_all_with_options(include_sys));
+                    (devices, Some(report))
+                } else {
+                    (poller.poll_all_with_options(include_sys), None)
+                };
                 let stats = poller.latest_stats();
                 let legacy_ids = poller.latest_legacy_ids();
                 let ts = local_time_hms();
@@ -1598,6 +1610,9 @@ fn main() {
                         if ctrl.stop {
                             break;
                         }
+                        if let Some(report) = report {
+                            ctrl.report = Some((devices.clone(), report));
+                        }
                         ctrl.latest_devices = devices;
                         ctrl.latest_stats = stats;
                         ctrl.latest_time = ts;
@@ -1605,6 +1620,9 @@ fn main() {
                     }
                 }
                 PostMessageW(hwnd_raw as HWND, WM_APP_POLL_DONE, 0, 0);
+                if report_requested {
+                    PostMessageW(hwnd_raw as HWND, WM_APP_DEVICE_REPORT, 0, 0);
+                }
 
                 let (lock, cv) = &*worker_shared;
                 let Ok(mut ctrl) = lock.lock() else { break };
@@ -1697,6 +1715,7 @@ unsafe extern "system" fn host_wnd_proc(
                 WM_APP_POLL_DONE
                     | WM_APP_UPDATE_RESULT
                     | WM_APP_SELF_UPDATE_DONE
+                    | WM_APP_DEVICE_REPORT
                     | WM_APP_POPUP_DEVICE_ACTION
                     | WM_APP_BAR_ZORDER
                     | WM_DEVICECHANGE
@@ -1741,19 +1760,7 @@ fn dispatch_host_message(
         app.tray.rebuild_all(&visible, &app.config);
         app.bar = TaskbarWidget::new(hwnd, app.config.show_taskbar_bar);
         if let Some(ref mut bar) = app.bar {
-            bar.set_appearance(
-                app.config.show_taskbar_bar,
-                app.config.taskbar_style,
-                app.config.taskbar_scale,
-                app.config.taskbar_pill_bg,
-                app.config.glass_effect,
-                app.config.monochrome_bar,
-                app.config.low_battery_threshold,
-                &app.config.device_thresholds,
-                app.config.taskbar_position,
-                app.config.taskbar_offset_px,
-                app.config.taskbar_monitor,
-            );
+            bar.set_appearance(&app.config);
             let bar_devs = bar_devices_for(&visible, app.config.hide_sleeping_bar);
             bar.update_devices(&bar_devs);
         }
@@ -1770,6 +1777,10 @@ fn dispatch_host_message(
                     app.trigger_refresh();
                 }
             }
+            0
+        }
+        WM_APP_DEVICE_REPORT => {
+            app.finish_device_report();
             0
         }
         WM_APP_POLL_DONE => {

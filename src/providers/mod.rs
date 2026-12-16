@@ -14,6 +14,7 @@ pub mod steelseries;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::diagnostics;
 use crate::hid_util::{enumerate_hid_devices, physical_id_hash};
 use crate::history::{BatteryHistory, DeviceStats};
 use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
@@ -237,20 +238,37 @@ impl DevicePoller {
 
     pub fn poll_all_with_options(&mut self, include_system_power: bool) -> Vec<DeviceBattery> {
         let hid_devices = enumerate_hid_devices();
+        diagnostics::inventory(&hid_devices);
 
         let mut devices = Vec::new();
         // Specific HID hardware providers first (richer telemetry: charging state, DualSense BT report, etc.)
-        devices.extend(razer::poll_razer(&hid_devices));
-        devices.extend(asus::poll_asus(&hid_devices));
-        devices.extend(compx::poll_compx(&hid_devices));
-        devices.extend(steelseries::poll_steelseries(&hid_devices));
-        devices.extend(corsair::poll_corsair(&hid_devices));
-        devices.extend(hyperx::poll_hyperx(&hid_devices));
-        devices.extend(sony::poll_sony(&hid_devices));
-        devices.extend(logitech::poll_logitech(&hid_devices));
-        devices.extend(community::poll_community(&hid_devices));
+        devices.extend(diagnostics::probe("Razer", || {
+            razer::poll_razer(&hid_devices)
+        }));
+        devices.extend(diagnostics::probe("ASUS", || asus::poll_asus(&hid_devices)));
+        devices.extend(diagnostics::probe("CompX", || {
+            compx::poll_compx(&hid_devices)
+        }));
+        devices.extend(diagnostics::probe("SteelSeries", || {
+            steelseries::poll_steelseries(&hid_devices)
+        }));
+        devices.extend(diagnostics::probe("Corsair", || {
+            corsair::poll_corsair(&hid_devices)
+        }));
+        devices.extend(diagnostics::probe("HyperX", || {
+            hyperx::poll_hyperx(&hid_devices)
+        }));
+        devices.extend(diagnostics::probe("Sony", || sony::poll_sony(&hid_devices)));
+        devices.extend(diagnostics::probe("Logitech", || {
+            logitech::poll_logitech(&hid_devices)
+        }));
+        devices.extend(diagnostics::probe("Community", || {
+            community::poll_community(&hid_devices)
+        }));
         if include_system_power {
-            devices.extend(power::poll_power(&hid_devices));
+            devices.extend(diagnostics::probe("USB power", || {
+                power::poll_power(&hid_devices)
+            }));
         }
 
         let hid_containers: HashSet<String> = devices
@@ -287,7 +305,9 @@ impl DevicePoller {
             devices.push(bt);
         }
 
-        devices.extend(controllers::poll_controllers(&hid_devices));
+        devices.extend(diagnostics::probe("Controllers", || {
+            controllers::poll_controllers(&hid_devices)
+        }));
         self.legacy_ids = assign_physical_ids(&mut devices);
         self.legacy_ids.extend(bluetooth_aliases);
         devices = deduplicate_physical_devices(devices, &mut self.transport_aliases);

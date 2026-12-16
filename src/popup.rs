@@ -14,9 +14,9 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     Arc, BeginPaint, BitBlt, CLEARTYPE_QUALITY, CreateCompatibleBitmap, CreateCompatibleDC,
-    CreateFontW, CreatePen, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint,
-    FW_BOLD, FW_NORMAL, FW_SEMIBOLD, FillRect, GetMonitorInfoW, GetStockObject, HDC, HOLLOW_BRUSH,
+    CreatePen, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
+    DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FW_BOLD,
+    FW_NORMAL, FW_SEMIBOLD, FillRect, GetMonitorInfoW, GetStockObject, HDC, HOLLOW_BRUSH,
     IntersectClipRect, InvalidateRect, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromPoint, MonitorFromWindow, MoveToEx, PAINTSTRUCT, PS_SOLID, RestoreDC, RoundRect,
     SRCCOPY, SaveDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
@@ -48,18 +48,18 @@ use crate::tray::{
     CMD_ACCENT_AUTO, CMD_ACCENT_CYAN, CMD_ACCENT_GREEN, CMD_ACCENT_ORANGE, CMD_ACCENT_PURPLE,
     CMD_ACCENT_ROSE, CMD_CHECK_UPDATES, CMD_CLEAR_SOUND, CMD_DEV_DOWN_BASE, CMD_DEV_HIDE_BASE,
     CMD_DEV_ICON_BASE, CMD_DEV_RENAME_BASE, CMD_DEV_THRESH_BASE, CMD_DEV_UP_BASE,
-    CMD_EXPORT_CONFIG, CMD_IMPORT_CONFIG, CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180,
-    CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA,
-    CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20,
-    CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_OFFSET_0, CMD_OFFSET_M20, CMD_OFFSET_M40,
-    CMD_OFFSET_P20, CMD_OFFSET_P40, CMD_OPEN_UPDATE, CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT,
-    CMD_REPORT_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT,
-    CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK,
-    CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
-    CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY,
-    CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
-    CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND,
-    CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES,
+    CMD_EXPORT_CONFIG, CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_IMPORT_CONFIG, CMD_INTERVAL_30,
+    CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN,
+    CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
+    CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_OFFSET_0, CMD_OFFSET_M20,
+    CMD_OFFSET_M40, CMD_OFFSET_P20, CMD_OFFSET_P40, CMD_OPEN_UPDATE, CMD_PICK_SOUND, CMD_POS_LEFT,
+    CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL,
+    CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TEST_NOTIFY, CMD_THEME_AUTO,
+    CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART,
+    CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON,
+    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY,
+    CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL,
+    CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES,
 };
 use crate::updater::UpdateInfo;
 
@@ -555,7 +555,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
         s(34)
     };
     match state.settings_tab {
-        SettingsTab::Appearance => s(520) + extra_mon,
+        SettingsTab::Appearance => s(620) + extra_mon,
         SettingsTab::Notifications => s(382),
         SettingsTab::System => s(412) + extra_hidden,
     }
@@ -952,26 +952,12 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
     }
 }
 
-unsafe fn create_ui_font(height_px: i32, weight: i32) -> *mut std::ffi::c_void {
-    let face = to_wide("Segoe UI");
-    unsafe {
-        CreateFontW(
-            -height_px,
-            0,
-            0,
-            0,
-            weight,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            CLEARTYPE_QUALITY as u32,
-            0,
-            face.as_ptr(),
-        )
-    }
+fn create_ui_font(
+    face: &str,
+    height_px: i32,
+    weight: i32,
+) -> windows_sys::Win32::Graphics::Gdi::HFONT {
+    crate::font::create(face, height_px, weight, CLEARTYPE_QUALITY as u32)
 }
 
 unsafe fn draw_text(hdc: HDC, text: &str, rect: &mut RECT, color: COLORREF, flags: u32) {
@@ -1091,7 +1077,7 @@ unsafe fn draw_pill_btn(
             label,
             &mut txt_rc,
             fg,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     }
 }
@@ -1369,12 +1355,12 @@ unsafe fn paint_devices_view(
     state: &mut PopupState,
 ) {
     unsafe {
-        let font_title = create_ui_font(s(15), FW_SEMIBOLD as i32);
-        let font_name = create_ui_font(s(14), FW_SEMIBOLD as i32);
-        let font_pct = create_ui_font(s(18), FW_BOLD as i32);
-        let font_sub = create_ui_font(s(12), FW_NORMAL as i32);
-        let font_small = create_ui_font(s(11), FW_NORMAL as i32);
-        let font_sym = create_ui_font(s(15), FW_SEMIBOLD as i32);
+        let font_title = create_ui_font(&state.config.ui_font, s(15), FW_SEMIBOLD as i32);
+        let font_name = create_ui_font(&state.config.ui_font, s(14), FW_SEMIBOLD as i32);
+        let font_pct = create_ui_font(&state.config.ui_font, s(18), FW_BOLD as i32);
+        let font_sub = create_ui_font(&state.config.ui_font, s(12), FW_NORMAL as i32);
+        let font_small = create_ui_font(&state.config.ui_font, s(11), FW_NORMAL as i32);
+        let font_sym = create_ui_font(crate::font::DEFAULT_FACE, s(15), FW_SEMIBOLD as i32);
 
         let pad_x = s(14);
         let header_h = s(48);
@@ -2179,10 +2165,10 @@ unsafe fn paint_settings_view(
     state: &mut PopupState,
 ) {
     unsafe {
-        let font_title = create_ui_font(s(15), FW_SEMIBOLD as i32);
-        let font_row = create_ui_font(s(13), FW_NORMAL as i32);
-        let font_pill = create_ui_font(s(11), FW_SEMIBOLD as i32);
-        let font_sym = create_ui_font(s(15), FW_SEMIBOLD as i32);
+        let font_title = create_ui_font(&state.config.ui_font, s(15), FW_SEMIBOLD as i32);
+        let font_row = create_ui_font(&state.config.ui_font, s(13), FW_NORMAL as i32);
+        let font_pill = create_ui_font(&state.config.ui_font, s(11), FW_SEMIBOLD as i32);
+        let font_sym = create_ui_font(crate::font::DEFAULT_FACE, s(15), FW_SEMIBOLD as i32);
 
         let s_tr = tr();
         let pad_x = s(14);
@@ -2346,6 +2332,66 @@ unsafe fn paint_settings_view(
         };
 
         if state.settings_tab == SettingsTab::Appearance {
+            // Keep the family names readable even if the selected font is decorative.
+            let preview_font = create_ui_font(crate::font::DEFAULT_FACE, s(12), FW_NORMAL as i32);
+            SelectObject(mem_dc, preview_font);
+            let mut label = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x - s(66),
+                bottom: y + s(26),
+            };
+            let choice = format!("{} · {}", s_tr.font_label, state.config.ui_font);
+            draw_text(
+                mem_dc,
+                &choice,
+                &mut label,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            let more = RECT {
+                left: label.right + s(4),
+                right: w - pad_x,
+                ..label
+            };
+            let more_idx = push_hit(&mut state.setting_hits, more, CMD_FONT_CHOOSE, true);
+            draw_pill_btn(
+                mem_dc,
+                &more,
+                s_tr.font_choose,
+                false,
+                state.hover == HoverTarget::SettingItem(more_idx),
+                theme,
+                s,
+            );
+            y += s(30);
+            for (index, face) in crate::font::PRESETS.iter().enumerate() {
+                let gap = s(5);
+                let col = (index % 3) as i32;
+                let available = w - 2 * pad_x - 2 * gap;
+                let left = pad_x + col * (available / 3 + gap);
+                let top = y + (index / 3) as i32 * s(30);
+                let rect = RECT {
+                    left,
+                    right: left + available / 3,
+                    top,
+                    bottom: top + s(26),
+                };
+                let cmd = CMD_FONT_PRESET_BASE + index as u32;
+                let idx = push_hit(&mut state.setting_hits, rect, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &rect,
+                    face,
+                    state.config.ui_font.eq_ignore_ascii_case(face),
+                    state.hover == HoverTarget::SettingItem(idx),
+                    theme,
+                    s,
+                );
+            }
+            y += s(70);
+            SelectObject(mem_dc, font_row);
+            DeleteObject(preview_font);
             draw_toggle_row(
                 mem_dc,
                 y,

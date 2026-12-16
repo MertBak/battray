@@ -3,9 +3,28 @@
 BatTray reads live battery percentage and charging status directly from Windows HID, SetupAPI, XInput, and Bluetooth LE GATT interfaces — **without installing vendor background suites**.
 
 > [!NOTE]
-> Many wireless brands share underlying **CompX / Telink / Yichip / HID++** chipsets, so unlisted models from supported brands often work automatically out of the box!
+> Support can vary by receiver revision and connection mode. The ecosystem tables describe the available readers. The verification table records evidence for particular devices and modes.
 
-## 2.4 GHz Dongle & Wired USB Support
+## Device Verification
+
+**BatTray hardware** means someone reported a successful read from BatTray on that model and connection. **External hardware** identifies a successful read using another implementation. **Protocol / fixture** means a reader exists and its protocol or report is covered without a successful BatTray test on that hardware. **Pending** marks a device awaiting a new result after a fix.
+
+| Model | Connection | VID:PID or transport | Evidence |
+| :--- | :--- | :--- | :--- |
+| HyperX Cloud III S Wireless | 2.4 GHz dongle | `03F0:06BE` | **External hardware.** Battery read on the same receiver in [HeadsetControl #666](https://github.com/Sapd/HeadsetControl/issues/666). BatTray tests cover the reported HID collections and battery-first query. **BatTray hardware pending** after the [v2.7.5 fix](https://github.com/MertBak/battray/issues/2#issuecomment-7775959426). |
+| HyperX Cloud III S Wireless | 2.4 GHz dongle | `03F0:02CC` | **External hardware.** The battery exchange was replayed on Windows in the [HeadsetControl protocol report](https://github.com/Sapd/HeadsetControl/issues/486). BatTray uses the same battery reader for both receiver revisions. |
+| HyperX Cloud III Wireless | 2.4 GHz dongle | `03F0:05B7` | **Protocol / pending.** BatTray has a reader for this revision. [BatTray #1](https://github.com/MertBak/battray/issues/1) identifies the receiver and reports the original missing reading. |
+| Nintendo Switch Pro Controller | USB HID | `057E:2009` | **Protocol / fixture.** BatTray tests the battery decoder used for USB input reports. |
+| Nintendo Switch Pro Controller | Bluetooth HID | `057E:2009` | **Protocol / fixture.** BatTray uses the same battery decoder for Bluetooth input reports. |
+| Sony DualSense | USB HID | `054C:0CE6` | **Protocol / fixture.** BatTray reads battery state from the DualSense USB input report. |
+| Sony DualSense | Bluetooth HID | `054C:0CE6` | **Protocol / fixture.** BatTray has a separate Bluetooth input report path and a shared battery state decoder. |
+| Xbox wireless controllers | Xbox Wireless / XInput | XInput battery levels | **Protocol / fixture.** BatTray exercises empty, low, medium, and full XInput level mapping. |
+| Devices with BLE Battery Service | Bluetooth LE | GATT `0x180F` / `0x2A19` | **Protocol.** Coverage depends on the device exposing battery data to Windows in this connection mode. |
+
+For a confirmation, include the BatTray version, connection mode, VID:PID if applicable, and whether the battery percentage appeared and updated. Report Bluetooth and receiver results individually when the device supports both.
+
+
+## USB and 2.4 GHz Reader Coverage
 
 | Brand / Ecosystem | Examples & Coverage | Telemetry Method |
 | :--- | :--- | :--- |
@@ -36,6 +55,6 @@ Any Bluetooth Classic / LE device exposing the standard **BLE Battery Service (`
 
 You can help add support for a new device in under 30 seconds:
 
-1. In BatTray, open **Settings (`⚙`) → Report Device** (or run `battray.exe --dump-hid` in PowerShell).
-2. BatTray automatically copies a **privacy-safe HID dump** (VID, PID, UsagePage, Usage, report lengths — **zero serial numbers**) to your clipboard and opens the issue form.
-3. Paste the dump into the **[New Device Support Request](https://github.com/MertBak/battray/issues/new?template=device_request.yml)** form and tell us whether the official vendor app shows the battery percentage in that connection mode.
+1. In BatTray, open **Settings (⚙) → Report Device** or run `battray.exe --diagnostics` in PowerShell.
+2. Report Device runs a fresh scan, copies the diagnostics, and opens the issue form. The report includes HID collection metadata, open/read/write results, and timeouts. It omits device paths, instance identifiers, and serial numbers.
+3. Paste the report into the **[New Device Support Request](https://github.com/MertBak/battray/issues/new?template=device_request.yml)** form and tell us whether the official vendor app shows the battery percentage in that connection mode.

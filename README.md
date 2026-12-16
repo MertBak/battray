@@ -42,6 +42,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 - **Optional Laptop & USB UPS Support**: Enable **Laptop / UPS Battery** in **Settings → System** (off by default) to monitor built-in laptop batteries (`GetSystemPowerStatus`) and USB HID Power (`0x84`) UPS units alongside your wireless gear.
 - **OBS / Stream Deck / Rainmeter JSON Export & Hybrid Polling**: Run `battray.exe --probe --json` or enable live `%APPDATA%\BatTray\status.json` export in Settings for overlays and automation. Defaults to a battery-friendly **180-second** interval paired with instant PnP/wake refreshes.
 - **Smart Notifications, Custom `.wav` Sound, Themes, Accent Colors & 7 Languages**: Customize thresholds per device, get **Device Connected / Charging Started** toasts, **repeating critical alerts (`<= 10%`, every 5m)**, pick a **custom `.wav` alert sound**, switch flyout theme (**Auto / Dark / Light / OLED**), pick an **Accent Color** (**Auto / Cyan / Purple / Green / Orange / Rose**), toggle **Acrylic Glass Effect**, toggle **Quiet Mode in Fullscreen Games**, switch language live (**Auto / English / Türkçe / Deutsch / Español / Русский / 日本語**), or toggle **Start with Windows**.
+- **Custom font families.** Under **Settings → Appearance**, choose a preset or pick an installed Windows font. The flyout, taskbar text, and widget hover tooltip use the selected family.
 - **Lightweight Update Checks**: Built on Windows' native `winhttp.dll` (zero extra crates) — checks GitHub Releases every 6 hours (or on demand via **Check for Updates**) without waking the CPU between polls.
 
 ---
@@ -94,7 +95,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 .\battray.exe --probe          # Scan connected devices and print live battery & timing
 .\battray.exe --probe --json   # Output live device telemetry as JSON (for scripts / OBS / Stream Deck)
 .\battray.exe --dump-hid       # List connected HID interfaces (VID:PID, UsagePage) for bug reports
-.\battray.exe --diagnostics    # Print version, active config summary, probe & HID dump
+.\battray.exe --diagnostics    # Print version, config summary, and HID collection probe results
 .\battray.exe --check-update   # Check GitHub Releases for a newer BatTray version
 .\battray.exe --version        # Print BatTray version
 .\battray.exe --reset-config   # Reset %APPDATA%\BatTray\config.ini to defaults

@@ -8,12 +8,13 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, Arc, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
-    BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush,
-    DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
-    DeleteObject, DrawTextW, Ellipse, EnumDisplayMonitors, FW_SEMIBOLD, GetDC, GetMonitorInfoW,
-    GetStockObject, GetWindowRgnBox, HDC, HMONITOR, HOLLOW_BRUSH, LineTo, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromRect, MonitorFromWindow, MoveToEx, PS_SOLID, ReleaseDC, RoundRect,
-    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, CreatePen, CreateSolidBrush,
+    DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    DeleteDC, DeleteObject, DrawTextW, Ellipse, EnumDisplayMonitors, FW_SEMIBOLD, GetDC,
+    GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, GetWindowRgnBox, HDC, HMONITOR,
+    HOLLOW_BRUSH, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+    MonitorFromWindow, MoveToEx, PS_SOLID, ReleaseDC, RoundRect, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
@@ -39,7 +40,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::config::{TaskbarPosition, TaskbarScale, TaskbarStyle, is_system_light_theme};
+use crate::config::{
+    AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, is_system_light_theme,
+};
 use crate::i18n::{format_charge_eta, format_duration_short, format_eta, format_percent, tr};
 use crate::icon::battery_bar_rgb;
 use crate::model::{ChargeStatus, DeviceBattery, DeviceKind};
@@ -555,28 +558,35 @@ fn render_icon_mask(icon_px: i32, kind: DeviceKind) -> Vec<u8> {
     downsample_2x(&raw2, w2, h2)
 }
 
-fn render_text_mask(w: i32, h: i32, font_px: i32, text: &str, centered: bool) -> Vec<u8> {
-    let face = to_wide("Segoe UI");
+fn render_text_mask(
+    w: i32,
+    h: i32,
+    font_px: i32,
+    text: &str,
+    centered: bool,
+    face: &str,
+    fit_number: bool,
+) -> Vec<u8> {
     let text_w = to_wide(text);
+    let len = (text_w.len() - 1) as i32;
     unsafe {
         render_gdi_mask(w, h, |hdc, cw, ch| {
-            let font = CreateFontW(
-                -font_px,
-                0,
-                0,
-                0,
-                FW_SEMIBOLD as i32,
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                ANTIALIASED_QUALITY as u32,
-                0,
-                face.as_ptr(),
-            );
+            let create =
+                |px| crate::font::create(face, px, FW_SEMIBOLD as i32, ANTIALIASED_QUALITY as u32);
+            let mut font = create(font_px);
             let old_f = SelectObject(hdc, font);
+            let mut width: SIZE = zeroed();
+            if fit_number
+                && GetTextExtentPoint32W(hdc, text_w.as_ptr(), len, &mut width) != 0
+                && width.cx > cw
+            {
+                let smaller = create((font_px * cw / width.cx).max(1));
+                if !smaller.is_null() {
+                    SelectObject(hdc, smaller);
+                    DeleteObject(font);
+                    font = smaller;
+                }
+            }
             SetTextColor(hdc, 0x00FFFFFF);
             let mut rc = RECT {
                 left: 0,
@@ -588,9 +598,9 @@ fn render_text_mask(w: i32, h: i32, font_px: i32, text: &str, centered: bool) ->
             DrawTextW(
                 hdc,
                 text_w.as_ptr(),
-                (text_w.len() - 1) as i32,
+                len,
                 &mut rc,
-                align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
             SelectObject(hdc, old_f);
             DeleteObject(font);
@@ -611,6 +621,7 @@ struct BarState {
     offset_px: i32,
     monitor_idx: u8,
     bar_scale: TaskbarScale,
+    ui_font: String,
     effective_scale: f32,
     has_backdrop: bool,
     dock_edge: DockEdge,
@@ -733,6 +744,7 @@ impl TaskbarWidget {
                 offset_px: 0,
                 monitor_idx: 0,
                 bar_scale: TaskbarScale::Normal,
+                ui_font: crate::font::DEFAULT_FACE.to_owned(),
                 effective_scale: 1.0,
                 has_backdrop: true,
                 dock_edge: DockEdge::Bottom,
@@ -774,36 +786,25 @@ impl TaskbarWidget {
         !self.hwnd.is_null() && unsafe { IsWindow(self.hwnd) != 0 }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn set_appearance(
-        &mut self,
-        enabled: bool,
-        style: TaskbarStyle,
-        bar_scale: TaskbarScale,
-        pill_bg: bool,
-        glass_effect: bool,
-        monochrome: bool,
-        low_battery_threshold: u8,
-        device_thresholds: &HashMap<String, u8>,
-        position: TaskbarPosition,
-        offset_px: i32,
-        monitor_idx: u8,
-    ) {
-        self.state.enabled = enabled;
-        self.state.style = style;
-        self.state.bar_scale = bar_scale;
-        self.state.pill_bg = pill_bg;
-        self.state.glass_effect = glass_effect;
-        self.state.monochrome = monochrome;
-        self.state.low_battery_threshold = low_battery_threshold;
-        self.state.device_thresholds = device_thresholds.clone();
-        self.state.position = position;
-        self.state.offset_px = offset_px.clamp(-200, 200);
-        self.state.monitor_idx = monitor_idx;
-        if !enabled {
-            self.hide();
-        } else {
+    pub fn set_appearance(&mut self, config: &AppConfig) {
+        self.state.enabled = config.show_taskbar_bar;
+        self.state.style = config.taskbar_style;
+        self.state.bar_scale = config.taskbar_scale;
+        self.state.ui_font.clone_from(&config.ui_font);
+        self.state.pill_bg = config.taskbar_pill_bg;
+        self.state.glass_effect = config.glass_effect;
+        self.state.monochrome = config.monochrome_bar;
+        self.state.low_battery_threshold = config.low_battery_threshold;
+        self.state
+            .device_thresholds
+            .clone_from(&config.device_thresholds);
+        self.state.position = config.taskbar_position;
+        self.state.offset_px = config.taskbar_offset_px.clamp(-200, 200);
+        self.state.monitor_idx = config.taskbar_monitor;
+        if config.show_taskbar_bar {
             self.redraw_and_anchor(true);
+        } else {
+            self.hide();
         }
     }
 
@@ -2101,7 +2102,15 @@ fn paint_layered_bar(
         } else {
             "BatTray"
         };
-        let mask = render_text_mask(r.right - r.left, r.bottom - r.top, s(12), empty_lbl, true);
+        let mask = render_text_mask(
+            r.right - r.left,
+            r.bottom - r.top,
+            s(12),
+            empty_lbl,
+            true,
+            &state.ui_font,
+            false,
+        );
         let (tr, tg, tb) = if light { (45, 45, 55) } else { (220, 222, 230) };
         canvas.blit_mask_rect(
             &mask,
@@ -2229,7 +2238,8 @@ fn paint_layered_bar(
             if style == TaskbarStyle::PercentOnly {
                 let txt_w = (r.right - r.left - s(4)).max(s(22));
                 let txt_h = (r.bottom - r.top - s(2)).max(s(14));
-                let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, true);
+                let txt_mask =
+                    render_text_mask(txt_w, txt_h, font_px, &label, true, &state.ui_font, true);
                 canvas.blit_mask_rect(
                     &txt_mask,
                     txt_w,
@@ -2272,7 +2282,8 @@ fn paint_layered_bar(
             };
             let txt_w = (r.right - r.left - s(4)).max(s(22));
             let txt_h = (r.bottom - bar_reserve - txt_y).max(s(12));
-            let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, true);
+            let txt_mask =
+                render_text_mask(txt_w, txt_h, font_px, &label, true, &state.ui_font, true);
             canvas.blit_mask_rect(
                 &txt_mask,
                 txt_w,
@@ -2429,7 +2440,8 @@ fn paint_layered_bar(
             if style == TaskbarStyle::PercentOnly {
                 let txt_w = (r.right - r.left - s(6)).max(s(22));
                 let txt_h = (r.bottom - r.top - s(2)).max(s(14));
-                let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, true);
+                let txt_mask =
+                    render_text_mask(txt_w, txt_h, font_px, &label, true, &state.ui_font, true);
                 canvas.blit_mask_rect(
                     &txt_mask,
                     txt_w,
@@ -2470,7 +2482,8 @@ fn paint_layered_bar(
             let txt_x = icon_x + icon_sz + s(if compact { 4 } else { 5 });
             let txt_w = (r.right - s(if compact { 4 } else { 6 }) - txt_x).max(s(22));
             let txt_h = (r.bottom - r.top - if compact { s(2) } else { s(5) }).max(s(14));
-            let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, false);
+            let txt_mask =
+                render_text_mask(txt_w, txt_h, font_px, &label, false, &state.ui_font, true);
             canvas.blit_mask_rect(&txt_mask, txt_w, txt_h, txt_x, r.top + s(1), tr, tg, tb, ta);
 
             // Crisp bottom battery level bar inside the chip (Full style only)
@@ -2864,14 +2877,22 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
     let pct_badge_w = if dev.percent.is_some() { s(44) } else { 0 };
     let name_w = (w - txt_x - s(12) - pct_badge_w).max(s(60));
     let sub_w = (w - txt_x - s(10)).max(s(60));
-    let m1 = render_text_mask(name_w, s(18), s(12), &line1, false);
-    let m2 = render_text_mask(sub_w, s(16), s(11), &line2, false);
+    let m1 = render_text_mask(name_w, s(18), s(12), &line1, false, &state.ui_font, false);
+    let m2 = render_text_mask(sub_w, s(16), s(11), &line2, false, &state.ui_font, false);
     let (t1r, t1g, t1b) = if light { (24, 24, 28) } else { (244, 245, 248) };
     let (t2r, t2g, t2b) = if light { (82, 86, 96) } else { (172, 176, 190) };
     canvas.blit_mask_rect(&m1, name_w, s(18), txt_x, s(7), t1r, t1g, t1b, 255);
     if let Some(pct) = dev.percent {
         let pct_txt = format_percent(pct);
-        let pm = render_text_mask(pct_badge_w, s(18), s(12), &pct_txt, true);
+        let pm = render_text_mask(
+            pct_badge_w,
+            s(18),
+            s(12),
+            &pct_txt,
+            true,
+            &state.ui_font,
+            true,
+        );
         canvas.blit_mask_rect(
             &pm,
             pct_badge_w,
@@ -3538,6 +3559,18 @@ mod tests {
                     anchor.tb_rc.bottom
                 ),
                 (glass.left, glass.top, glass.right, glass.bottom)
+            );
+        }
+    }
+
+    #[test]
+    fn taskbar_renders_battery_percent_with_all_font_presets() {
+        for face in crate::font::PRESETS {
+            let bitmap = render_text_mask(26, 22, 15, "100%", true, face, true);
+            assert_eq!(bitmap.len(), 26 * 22 * 4);
+            assert!(
+                bitmap.iter().any(|&channel| channel > 0),
+                "empty text mask for {face}"
             );
         }
     }

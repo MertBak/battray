@@ -1,44 +1,83 @@
 param(
     [Parameter(Mandatory = $true)]
+    [ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+$')]
     [string]$Tag
 )
 
-$ErrorActionPreference = "Stop"
-$ver = $Tag.TrimStart("v")
-$repo = "MertBak/battray"
-
-$tmpDir = Join-Path $env:TEMP "battray-sync-$ver"
-New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
-gh release download $Tag --repo $repo --pattern "SHA256SUMS.txt" --dir $tmpDir --clobber | Out-Null
-
-$sumsText = Get-Content (Join-Path $tmpDir "SHA256SUMS.txt")
-$exeHash = ($sumsText | Where-Object { $_ -match '\s+battray\.exe$' } | ForEach-Object { ($_ -split '\s+')[0] }) | Select-Object -First 1
+$ErrorActionPreference = 'Stop'
+$ver = $Tag.Substring(1)
+$repo = 'MertBak/battray'
 $zipName = "battray-$ver-x64.zip"
-$zipHash = ($sumsText | Where-Object { $_ -match "\s+$([regex]::Escape($zipName))$" } | ForEach-Object { ($_ -split '\s+')[0] }) | Select-Object -First 1
-
-if (-not $exeHash -or -not $zipHash) {
-    throw "Missing expected hashes in SHA256SUMS.txt for $Tag"
+$releaseUrl = "https://github.com/$repo/releases/download/$Tag"
+$headers = @{ 'User-Agent' = 'BatTray-Manifest-Sync'; 'Accept' = 'application/vnd.github+json' }
+if ($env:GITHUB_ACTIONS -eq 'true' -and $env:GITHUB_TOKEN) {
+    $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN"
+}
+$release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/$Tag" -Headers $headers
+if ($release.draft -or $release.prerelease -or $release.tag_name -cne $Tag) {
+    throw "Expected a published stable release for $Tag"
 }
 
-$assets = (gh release view $Tag --repo $repo --json assets | ConvertFrom-Json).assets
-$zipSize = ($assets | Where-Object { $_.name -eq $zipName } | Select-Object -First 1).size
-if (-not $zipSize) {
-    throw "Missing $zipName asset on release $Tag"
+$tmpDir = Join-Path ([IO.Path]::GetTempPath()) "battray-sync-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $tmpDir | Out-Null
+try {
+    $assets = @{}
+    foreach ($name in @('SHA256SUMS.txt', 'battray.exe', 'BatTray-Setup.exe', $zipName)) {
+        $matchesForName = @($release.assets | Where-Object { $_.name -ceq $name -and $_.state -eq 'uploaded' })
+        if ($matchesForName.Count -ne 1) {
+            throw "Missing or duplicate release asset $name in $Tag"
+        }
+
+        $asset = $matchesForName[0]
+        $path = Join-Path $tmpDir $name
+        Invoke-WebRequest -Uri "$releaseUrl/$name" -UseBasicParsing -OutFile $path
+        if ((Get-Item -LiteralPath $path).Length -ne $asset.size) {
+            throw "Downloaded file size differs from the release metadata for $name"
+        }
+        $assets[$name] = $asset
+    }
+
+    $sums = Get-Content -LiteralPath (Join-Path $tmpDir 'SHA256SUMS.txt')
+    $hashes = @{}
+    foreach ($name in @('battray.exe', 'BatTray-Setup.exe', $zipName)) {
+        $pattern = '^([0-9a-fA-F]{64})\s+' + [regex]::Escape($name) + '$'
+        $lines = @($sums | Where-Object { $_ -cmatch $pattern })
+        if ($lines.Count -ne 1) {
+            throw "Missing or duplicate checksum for $name in $Tag"
+        }
+        $expected = [regex]::Match($lines[0], $pattern).Groups[1].Value.ToLowerInvariant()
+        $actual = (Get-FileHash -LiteralPath (Join-Path $tmpDir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -cne $expected) {
+            throw "SHA-256 mismatch for $name in $Tag"
+        }
+        $hashes[$name] = $actual
+    }
+
+    $scoopPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../bucket/battray.json'))
+    $addonPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../packaging/rustyfiles-addon.json'))
+    $scoop = Get-Content -LiteralPath $scoopPath -Raw | ConvertFrom-Json
+    $addon = Get-Content -LiteralPath $addonPath -Raw | ConvertFrom-Json
+    $scoopBefore = $scoop | ConvertTo-Json -Depth 6 -Compress
+    $addonBefore = $addon | ConvertTo-Json -Depth 6 -Compress
+    $scoop.version = $ver
+    $scoop.architecture.'64bit'.url = "$releaseUrl/battray.exe"
+    $scoop.architecture.'64bit'.hash = $hashes['battray.exe']
+    $addon.version = $ver
+    $addon.files.x64.url = "$releaseUrl/$zipName"
+    $addon.files.x64.sha256 = $hashes[$zipName]
+    $addon.files.x64.size = [int64]$assets[$zipName].size
+
+    $encoding = New-Object Text.UTF8Encoding($false)
+    $scoopText = ($scoop | ConvertTo-Json -Depth 6) + [char]10
+    $addonText = ($addon | ConvertTo-Json -Depth 6) + [char]10
+    if (($scoop | ConvertTo-Json -Depth 6 -Compress) -cne $scoopBefore) {
+        [IO.File]::WriteAllText($scoopPath, $scoopText, $encoding)
+    }
+    if (($addon | ConvertTo-Json -Depth 6 -Compress) -cne $addonBefore) {
+        [IO.File]::WriteAllText($addonPath, $addonText, $encoding)
+    }
+    Write-Output "Verified release assets and synced both manifests for $Tag."
+} finally {
+    Get-ChildItem -LiteralPath $tmpDir -File | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
+    Remove-Item -LiteralPath $tmpDir
 }
-
-$scoopPath = Join-Path $PSScriptRoot "..\bucket\battray.json"
-$scoop = Get-Content $scoopPath -Raw | ConvertFrom-Json
-$scoop.version = $ver
-$scoop.architecture.'64bit'.url = "https://github.com/$repo/releases/download/$Tag/battray.exe"
-$scoop.architecture.'64bit'.hash = $exeHash.ToLowerInvariant()
-$scoop | ConvertTo-Json -Depth 6 | Set-Content -Path $scoopPath -Encoding utf8
-
-$addonPath = Join-Path $PSScriptRoot "..\packaging\rustyfiles-addon.json"
-$addon = Get-Content $addonPath -Raw | ConvertFrom-Json
-$addon.version = $ver
-$addon.files.x64.url = "https://github.com/$repo/releases/download/$Tag/$zipName"
-$addon.files.x64.sha256 = $zipHash.ToLowerInvariant()
-$addon.files.x64.size = [int64]$zipSize
-$addon | ConvertTo-Json -Depth 6 | Set-Content -Path $addonPath -Encoding utf8
-
-Write-Output "Synced bucket/battray.json and packaging/rustyfiles-addon.json for $Tag (zip=$zipSize bytes)"

@@ -172,6 +172,7 @@ pub struct AppConfig {
     pub compact_bar: bool,
     pub taskbar_style: TaskbarStyle,
     pub taskbar_scale: TaskbarScale,
+    pub ui_font: String,
     pub taskbar_pill_bg: bool,
     pub monochrome_bar: bool,
     pub hide_sleeping_bar: bool,
@@ -215,6 +216,7 @@ impl Default for AppConfig {
             compact_bar: false,
             taskbar_style: TaskbarStyle::Full,
             taskbar_scale: TaskbarScale::Normal,
+            ui_font: crate::font::DEFAULT_FACE.to_owned(),
             taskbar_pill_bg: true,
             monochrome_bar: false,
             hide_sleeping_bar: false,
@@ -403,6 +405,11 @@ impl AppConfig {
                     }
                 }
                 "taskbar_scale" => cfg.taskbar_scale = TaskbarScale::from_str(v),
+                "ui_font" => {
+                    if let Some(name) = crate::font::family_name(v) {
+                        cfg.ui_font = name.to_owned();
+                    }
+                }
                 "taskbar_pill_bg" => {
                     cfg.taskbar_pill_bg = v == "1" || v.eq_ignore_ascii_case("true")
                 }
@@ -552,6 +559,7 @@ impl AppConfig {
         ));
         out.push_str(&format!("taskbar_style={}\n", self.taskbar_style.as_str()));
         out.push_str(&format!("taskbar_scale={}\n", self.taskbar_scale.as_str()));
+        out.push_str(&format!("ui_font={}\n", self.ui_font));
         out.push_str(&format!(
             "taskbar_pill_bg={}\n",
             if self.taskbar_pill_bg { 1 } else { 0 }
@@ -1247,5 +1255,27 @@ mod tests {
         assert!(cfg.hidden_devices.contains("mouse:same"));
         assert!(!cfg.hidden_devices.contains("hid:2"));
         assert!(!cfg.migrate_device_ids(&identities));
+    }
+
+    #[test]
+    fn custom_font_survives_backup_and_legacy_configs_use_default() {
+        let legacy = AppConfig::parse_ini("taskbar_scale=small\n");
+        assert_eq!(legacy.ui_font, crate::font::DEFAULT_FACE);
+        let custom = AppConfig::parse_ini("ui_font= Yu Gothic UI \n");
+        assert_eq!(custom.ui_font, "Yu Gothic UI");
+        assert_eq!(
+            AppConfig::parse_ini(&custom.to_ini()).ui_font,
+            "Yu Gothic UI"
+        );
+
+        for invalid in [
+            "",
+            "@Vertical Face",
+            "A\0B",
+            "a very long font name longer than LOGFONT",
+        ] {
+            let restored = AppConfig::parse_ini(&format!("ui_font={invalid}\n"));
+            assert_eq!(restored.ui_font, crate::font::DEFAULT_FACE);
+        }
     }
 }

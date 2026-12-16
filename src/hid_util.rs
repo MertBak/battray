@@ -1,3 +1,4 @@
+use crate::diagnostics::{self, IoOutcome, ProbeKey};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -16,7 +17,7 @@ use windows_sys::Win32::Devices::HumanInterfaceDevice::{
 use windows_sys::Win32::Devices::Properties::DEVPKEY_Device_ContainerId;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE,
-    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile,
@@ -237,9 +238,22 @@ pub fn enumerate_hid_devices() -> Vec<HidDeviceEntry> {
     results
 }
 
-pub struct HidHandle(pub HANDLE);
+pub struct HidHandle {
+    raw: HANDLE,
+    probe: Option<ProbeKey>,
+}
 
 impl HidHandle {
+    fn opened(path: &[u16], raw: HANDLE) -> Option<Self> {
+        let success = raw != INVALID_HANDLE_VALUE;
+        let probe = diagnostics::opened(path, success);
+        success.then(|| Self { raw, probe })
+    }
+
+    fn record_io(&self, outcome: IoOutcome) {
+        diagnostics::io(self.probe, outcome);
+    }
+
     pub fn open_feature(path: &[u16]) -> Option<Self> {
         let h = unsafe {
             CreateFileW(
@@ -252,11 +266,7 @@ impl HidHandle {
                 null_mut(),
             )
         };
-        if h == INVALID_HANDLE_VALUE {
-            None
-        } else {
-            Some(Self(h))
-        }
+        Self::opened(path, h)
     }
 
     pub fn open_read(path: &[u16], overlapped: bool) -> Option<Self> {
@@ -272,11 +282,7 @@ impl HidHandle {
                 null_mut(),
             )
         };
-        if h == INVALID_HANDLE_VALUE {
-            None
-        } else {
-            Some(Self(h))
-        }
+        Self::opened(path, h)
     }
 
     pub fn open_rw_overlapped(path: &[u16]) -> Option<Self> {
@@ -291,57 +297,86 @@ impl HidHandle {
                 null_mut(),
             )
         };
-        if h == INVALID_HANDLE_VALUE {
-            None
-        } else {
-            Some(Self(h))
-        }
+        Self::opened(path, h)
     }
 
     pub fn set_feature(&self, buf: &[u8]) -> bool {
-        unsafe { HidD_SetFeature(self.0, buf.as_ptr() as *const c_void, buf.len() as u32) != 0 }
+        let ok = unsafe {
+            HidD_SetFeature(self.raw, buf.as_ptr() as *const c_void, buf.len() as u32) != 0
+        };
+        self.record_io(if ok {
+            IoOutcome::Write
+        } else {
+            IoOutcome::Error
+        });
+        ok
     }
 
     pub fn get_feature(&self, buf: &mut [u8]) -> bool {
-        unsafe { HidD_GetFeature(self.0, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) != 0 }
+        let ok = unsafe {
+            HidD_GetFeature(self.raw, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) != 0
+        };
+        self.record_io(if ok {
+            IoOutcome::Read
+        } else {
+            IoOutcome::Error
+        });
+        ok
     }
 
     pub fn get_input_report(&self, buf: &mut [u8]) -> bool {
-        unsafe {
-            HidD_GetInputReport(self.0, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) != 0
-        }
+        let ok = unsafe {
+            HidD_GetInputReport(self.raw, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) != 0
+        };
+        self.record_io(if ok {
+            IoOutcome::Read
+        } else {
+            IoOutcome::Error
+        });
+        ok
     }
 
     pub fn flush_queue(&self) -> bool {
-        unsafe { HidD_FlushQueue(self.0) != 0 }
+        unsafe { HidD_FlushQueue(self.raw) != 0 }
     }
 
     pub fn write_overlapped(&self, data: &[u8], timeout_ms: u32) -> bool {
         unsafe {
             let ev = CreateEventW(null(), 1, 0, null());
             if ev.is_null() {
+                self.record_io(IoOutcome::Error);
                 return false;
             }
             let mut ov: OVERLAPPED = zeroed();
             ov.hEvent = ev;
             let mut written = 0u32;
             let mut ok = WriteFile(
-                self.0,
+                self.raw,
                 data.as_ptr(),
                 data.len() as u32,
                 &mut written,
                 &mut ov,
             ) != 0;
+            let mut timed_out = false;
             if !ok && GetLastError() == ERROR_IO_PENDING {
-                if WaitForSingleObject(ev, timeout_ms) == WAIT_OBJECT_0 {
-                    ok = GetOverlappedResult(self.0, &ov, &mut written, 0) != 0;
+                let wait = WaitForSingleObject(ev, timeout_ms);
+                if wait == WAIT_OBJECT_0 {
+                    ok = GetOverlappedResult(self.raw, &ov, &mut written, 0) != 0;
                 } else {
-                    CancelIoEx(self.0, &ov);
+                    timed_out = wait == WAIT_TIMEOUT;
+                    CancelIoEx(self.raw, &ov);
                     let mut canceled = 0u32;
-                    let _ = GetOverlappedResult(self.0, &ov, &mut canceled, 1);
+                    let _ = GetOverlappedResult(self.raw, &ov, &mut canceled, 1);
                 }
             }
             CloseHandle(ev);
+            self.record_io(if ok {
+                IoOutcome::Write
+            } else if timed_out {
+                IoOutcome::Timeout
+            } else {
+                IoOutcome::Error
+            });
             ok
         }
     }
@@ -350,28 +385,39 @@ impl HidHandle {
         unsafe {
             let ev = CreateEventW(null(), 1, 0, null());
             if ev.is_null() {
+                self.record_io(IoOutcome::Error);
                 return None;
             }
             let mut ov: OVERLAPPED = zeroed();
             ov.hEvent = ev;
             let mut read = 0u32;
             let mut ok = ReadFile(
-                self.0,
+                self.raw,
                 buf.as_mut_ptr(),
                 buf.len() as u32,
                 &mut read,
                 &mut ov,
             ) != 0;
+            let mut timed_out = false;
             if !ok && GetLastError() == ERROR_IO_PENDING {
-                if WaitForSingleObject(ev, timeout_ms) == WAIT_OBJECT_0 {
-                    ok = GetOverlappedResult(self.0, &ov, &mut read, 0) != 0;
+                let wait = WaitForSingleObject(ev, timeout_ms);
+                if wait == WAIT_OBJECT_0 {
+                    ok = GetOverlappedResult(self.raw, &ov, &mut read, 0) != 0;
                 } else {
-                    CancelIoEx(self.0, &ov);
+                    timed_out = wait == WAIT_TIMEOUT;
+                    CancelIoEx(self.raw, &ov);
                     let mut canceled = 0u32;
-                    let _ = GetOverlappedResult(self.0, &ov, &mut canceled, 1);
+                    let _ = GetOverlappedResult(self.raw, &ov, &mut canceled, 1);
                 }
             }
             CloseHandle(ev);
+            self.record_io(if ok && read > 0 {
+                IoOutcome::Read
+            } else if timed_out {
+                IoOutcome::Timeout
+            } else {
+                IoOutcome::Error
+            });
             if ok && read > 0 {
                 Some(read as usize)
             } else {
@@ -383,9 +429,9 @@ impl HidHandle {
 
 impl Drop for HidHandle {
     fn drop(&mut self) {
-        if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+        if !self.raw.is_null() && self.raw != INVALID_HANDLE_VALUE {
             unsafe {
-                CloseHandle(self.0);
+                CloseHandle(self.raw);
             }
         }
     }
