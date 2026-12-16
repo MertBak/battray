@@ -309,54 +309,53 @@ fn parse_cloud3s_reply(resp: &[u8], expected_op: u8) -> Option<u8> {
     }
 }
 
-fn cloud3s_query(handle: &HidHandle, out_len: usize, in_len: usize, opcode: u8) -> Option<Vec<u8>> {
+fn cloud3s_control_collection(dev: &HidDeviceEntry) -> bool {
+    dev.usage_page == 0x01C0 && dev.usage == 0x0001 && dev.output_len >= 64 && dev.input_len >= 7
+}
+
+const CLOUD3S_BATTERY: u8 = 0x06;
+const CLOUD3S_CHARGE_STATE: u8 = 0x48;
+
+fn cloud3s_value(resp: &[u8], opcode: u8) -> Option<u8> {
+    let event = match opcode {
+        CLOUD3S_BATTERY => 0x01,
+        CLOUD3S_CHARGE_STATE => 0x0A,
+        _ => return parse_cloud3s_reply(resp, opcode),
+    };
+    if resp.len() >= 6 && resp[0] == 0x0D && resp[4] == event {
+        Some(resp[5])
+    } else {
+        parse_cloud3s_reply(resp, opcode)
+    }
+}
+
+fn cloud3s_query(handle: &HidHandle, out_len: usize, in_len: usize, opcode: u8) -> Option<u8> {
     let mut req = vec![0u8; out_len];
-    req[0] = 0x0C;
-    req[1] = 0x02;
-    req[2] = 0x03;
-    req[3] = 0x01; // read
-    req[5] = opcode;
+    req[..6].copy_from_slice(&[0x0C, 0x02, 0x03, 0x01, 0x00, opcode]);
     if !handle.write_overlapped(&req, 250) {
         return None;
     }
+    let deadline = Instant::now() + Duration::from_millis(1500);
     let mut resp = vec![0u8; in_len];
-    for _ in 0..4 {
-        let Some(n) = handle.read_overlapped(&mut resp, 300) else {
-            break;
-        };
-        if parse_cloud3s_reply(&resp[..n], opcode).is_some() {
-            resp.truncate(n);
-            return Some(resp);
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let n = handle.read_overlapped(&mut resp, remaining.as_millis().max(1) as u32)?;
+        if let Some(value) = cloud3s_value(&resp[..n], opcode) {
+            return Some(value);
         }
     }
-    None
 }
 
-fn poll_cloud3s(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
-    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
-    handle.flush_queue();
-
-    let out_len = dev.output_len as usize;
-    let in_len = dev.input_len as usize;
-    if out_len < 64 || in_len < 7 {
-        return None;
-    }
-
-    let link = cloud3s_query(&handle, out_len, in_len, 0x02)?;
-    if parse_cloud3s_reply(&link, 0x02)? != 0x02 {
-        return Some((None, ChargeStatus::Sleeping));
-    }
-
-    let batt = cloud3s_query(&handle, out_len, in_len, 0x06)?;
-    let pct = parse_cloud3s_reply(&batt, 0x06)?;
+fn read_cloud3s_battery(
+    mut query: impl FnMut(u8) -> Option<u8>,
+) -> Option<(Option<u8>, ChargeStatus)> {
+    // A battery reply is sufficient. The optional dongle link query can fail independently.
+    let pct = query(CLOUD3S_BATTERY)?;
     if pct > 100 {
         return Some((None, ChargeStatus::Sleeping));
     }
 
-    let charging = cloud3s_query(&handle, out_len, in_len, 0x48)
-        .and_then(|r| parse_cloud3s_reply(&r, 0x48))
-        .is_some_and(|v| v == 0x01);
-
+    let charging = query(CLOUD3S_CHARGE_STATE) == Some(1);
     let status = if charging {
         if pct >= 100 {
             ChargeStatus::Full
@@ -367,6 +366,20 @@ fn poll_cloud3s(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
         ChargeStatus::Discharging
     };
     Some((Some(pct), status))
+}
+
+fn poll_cloud3s(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+
+    read_cloud3s_battery(|opcode| {
+        cloud3s_query(
+            &handle,
+            dev.output_len as usize,
+            dev.input_len as usize,
+            opcode,
+        )
+    })
 }
 
 fn parse_alpha2_reply(resp: &[u8], expected_cmd: u8, expected_sub: u8) -> Option<&[u8]> {
@@ -545,7 +558,7 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 }
             }
             HyperXProto::Cloud3SWireless => {
-                if dev.usage_page != 0x01C0 || dev.usage != 0x0001 || dev.output_len < 64 {
+                if !cloud3s_control_collection(dev) {
                     continue;
                 }
             }
@@ -650,5 +663,68 @@ mod tests {
             parse_cloud_flight_packet(&pkt),
             Some((Some(99), ChargeStatus::Charging))
         );
+    }
+    #[test]
+    fn cloud3s_06be_uses_the_64_byte_control_collection() {
+        let mut dev = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: "mi_03&col05".into(),
+            vid: 0x03F0,
+            pid: 0x06BE,
+            usage_page: 0x01C0,
+            usage: 1,
+            input_len: 64,
+            output_len: 64,
+            feature_len: 0,
+            product: "HyperX Cloud III S Wireless".into(),
+            container_id: None,
+        };
+        assert!(KNOWN_HYPERX.iter().any(|spec| spec.vid == dev.vid
+            && spec.pid == dev.pid
+            && matches!(spec.proto, HyperXProto::Cloud3SWireless)));
+        assert!(cloud3s_control_collection(&dev));
+        for (page, usage, size) in [(0xFF13, 0x01, 62), (0xFFC0, 0x0202, 32)] {
+            dev.usage_page = page;
+            dev.usage = usage;
+            dev.input_len = size;
+            dev.output_len = size;
+            assert!(!cloud3s_control_collection(&dev));
+        }
+    }
+
+    #[test]
+    fn cloud3s_battery_does_not_depend_on_link_or_charge_status() {
+        let mut calls = Vec::new();
+        let battery = read_cloud3s_battery(|op| {
+            calls.push(op);
+            (op == CLOUD3S_BATTERY).then_some(68)
+        });
+        assert_eq!(calls, [CLOUD3S_BATTERY, CLOUD3S_CHARGE_STATE]);
+        assert_eq!(battery, Some((Some(68), ChargeStatus::Discharging)));
+
+        assert_eq!(
+            read_cloud3s_battery(|op| {
+                assert_eq!(op, CLOUD3S_BATTERY);
+                Some(0xFF)
+            }),
+            Some((None, ChargeStatus::Sleeping))
+        );
+    }
+
+    #[test]
+    fn cloud3s_reads_matching_battery_notifications_among_other_reports() {
+        assert_eq!(
+            cloud3s_value(&[0x0C, 2, 3, 1, 0, 6, 68], CLOUD3S_BATTERY),
+            Some(68)
+        );
+        assert_eq!(
+            cloud3s_value(&[0x0D, 2, 3, 0, 1, 68], CLOUD3S_BATTERY),
+            Some(68)
+        );
+        assert_eq!(
+            cloud3s_value(&[0x0D, 2, 3, 0, 0x0A, 1], CLOUD3S_BATTERY),
+            None
+        );
+        assert_eq!(cloud3s_value(&[0x0D, 2, 3, 0, 1], CLOUD3S_BATTERY), None);
     }
 }
