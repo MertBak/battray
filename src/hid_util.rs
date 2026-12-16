@@ -404,11 +404,21 @@ struct PendingIo {
 
 impl PendingIo {
     fn new(mut buffer: Vec<u8>) -> Result<Box<Self>, IoOutcome> {
-        HID_REQUESTS
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
-                (count < MAX_HID_REQUESTS).then_some(count + 1)
-            })
-            .map_err(|_| IoOutcome::Error)?;
+        let mut active = HID_REQUESTS.load(Ordering::Relaxed);
+        loop {
+            if active >= MAX_HID_REQUESTS {
+                return Err(IoOutcome::Error);
+            }
+            match HID_REQUESTS.compare_exchange_weak(
+                active,
+                active + 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(observed) => active = observed,
+            }
+        }
         let event = unsafe { CreateEventW(null(), 1, 0, null()) };
         let mut overlapped: OVERLAPPED = unsafe { zeroed() };
         overlapped.hEvent = event;
