@@ -517,6 +517,37 @@ fn compute_popup_size(state: &PopupState, dpi: u32) -> (i32, i32) {
     }
 }
 
+fn compute_popup_rect_pos(
+    wa: RECT,
+    pt: POINT,
+    cur_rect: Option<RECT>,
+    w: i32,
+    h: i32,
+    margin: i32,
+    use_cursor: bool,
+) -> (i32, i32) {
+    let min_x = wa.left + margin;
+    let max_x = (wa.right - w - margin).max(min_x);
+    let min_y = wa.top + margin;
+    let max_y = (wa.bottom - h - margin).max(min_y);
+
+    let x = if use_cursor {
+        (pt.x - w / 2).clamp(min_x, max_x)
+    } else {
+        cur_rect
+            .map(|r| r.left)
+            .unwrap_or(max_x)
+            .clamp(min_x, max_x)
+    };
+    let anchor_top = if use_cursor {
+        pt.y < (wa.top + wa.bottom) / 2
+    } else {
+        cur_rect.is_some_and(|r| r.top < (wa.top + wa.bottom) / 2)
+    };
+    let y = if anchor_top { min_y } else { max_y };
+    (x, y)
+}
+
 fn reposition_popup_hwnd(hwnd: HWND, state: &PopupState, use_cursor: bool) {
     unsafe {
         let dpi = GetDpiForWindow(hwnd).max(96);
@@ -532,17 +563,11 @@ fn reposition_popup_hwnd(hwnd: HWND, state: &PopupState, use_cursor: bool) {
         GetMonitorInfoW(hmon, &mut mi);
         let wa = mi.rcWork;
 
-        let x = if use_cursor {
-            (pt.x - w / 2).clamp(wa.left + margin, wa.right - w - margin)
-        } else {
-            let mut cur_rc: RECT = zeroed();
-            if windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut cur_rc) != 0 {
-                cur_rc.left.clamp(wa.left + margin, wa.right - w - margin)
-            } else {
-                wa.right - w - margin
-            }
-        };
-        let y = (wa.bottom - h - margin).max(wa.top + margin);
+        let mut cur_rc: RECT = zeroed();
+        let cur_opt =
+            (windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut cur_rc) != 0)
+                .then_some(cur_rc);
+        let (x, y) = compute_popup_rect_pos(wa, pt, cur_opt, w, h, margin, use_cursor);
 
         MoveWindow(hwnd, x, y, w, h, 1);
     }
@@ -3284,5 +3309,39 @@ unsafe fn paint_settings_view(
         DeleteObject(font_row);
         DeleteObject(font_pill);
         DeleteObject(font_sym);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popup_rect_pos_handles_top_dock_bottom_dock_and_narrow_monitors() {
+        let wa = RECT {
+            left: 0,
+            top: 48,
+            right: 1920,
+            bottom: 1032,
+        };
+        let (_, y_bot) =
+            compute_popup_rect_pos(wa, POINT { x: 1700, y: 1020 }, None, 376, 400, 12, true);
+        assert_eq!(y_bot, 1032 - 400 - 12);
+
+        let (_, y_top) =
+            compute_popup_rect_pos(wa, POINT { x: 1700, y: 20 }, None, 376, 400, 12, true);
+        assert_eq!(y_top, 48 + 12);
+
+        // Narrow monitor must not panic when w > wa width
+        let narrow = RECT {
+            left: 0,
+            top: 0,
+            right: 300,
+            bottom: 600,
+        };
+        let (nx, ny) =
+            compute_popup_rect_pos(narrow, POINT { x: 150, y: 580 }, None, 376, 400, 12, true);
+        assert_eq!(nx, 12);
+        assert_eq!(ny, 600 - 400 - 12);
     }
 }

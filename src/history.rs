@@ -338,7 +338,7 @@ impl BatteryHistory {
         pct: Option<u8>,
         status: ChargeStatus,
     ) -> (Option<BatteryEta>, Option<u32>, Vec<u8>) {
-        let entry = self.entries.entry(key.to_string()).or_default();
+        let entry = self.entries.entry(sanitize_key(key)).or_default();
 
         match status {
             ChargeStatus::Full => {
@@ -512,7 +512,11 @@ impl BatteryHistory {
     }
 
     pub fn stats_for(&self, key: &str, kind: DeviceKind, name: &str, now_unix: u64) -> DeviceStats {
-        let Some(entry) = self.entries.get(key) else {
+        let Some(entry) = self
+            .entries
+            .get(key)
+            .or_else(|| self.entries.get(&sanitize_key(key)))
+        else {
             return DeviceStats {
                 daily_drain_pct: Some(Self::baseline_drain_rate(kind, name) * 24.0),
                 health_trend: Some(BatteryHealthTrend::Calibrating),
@@ -1045,5 +1049,24 @@ mod tests {
         let roundtrip = BatteryHistory::parse_ini(&h_new.to_ini());
         let st_rt = roundtrip.stats_for("Mouse:wear", DeviceKind::Mouse, "Wear", 1100);
         assert_eq!(st_rt.health_trend, Some(BatteryHealthTrend::HighWear(40)));
+
+        // Keys containing '=' or '|' must survive record -> to_ini -> parse_ini -> stats_for
+        let mut h_dirty = BatteryHistory::ephemeral();
+        let dirty_key = "Bluetooth:My=Headset|Pro";
+        h_dirty.record_and_compute(
+            dirty_key,
+            DeviceKind::Headset,
+            "My=Headset|Pro",
+            10_000,
+            Some(72),
+            ChargeStatus::Discharging,
+        );
+        let reparsed = BatteryHistory::parse_ini(&h_dirty.to_ini());
+        assert_eq!(
+            reparsed.last_known_percent(dirty_key, 10_100, 3600),
+            Some(72)
+        );
+        let st_d = reparsed.stats_for(dirty_key, DeviceKind::Headset, "My=Headset|Pro", 10_100);
+        assert_eq!(st_d.samples_24h, vec![72]);
     }
 }

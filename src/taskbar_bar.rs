@@ -1808,7 +1808,9 @@ pub fn taskbar_monitor_count() -> usize {
 }
 
 pub fn is_fullscreen_game_active() -> bool {
-    let tb = unsafe { FindWindowW(to_wide("Shell_TrayWnd").as_ptr(), null()) };
+    let tb = find_taskbar_for_monitor(0)
+        .map(|a| a.hwnd)
+        .unwrap_or_else(|| unsafe { FindWindowW(to_wide("Shell_TrayWnd").as_ptr(), null()) });
     is_fullscreen_active(tb)
 }
 

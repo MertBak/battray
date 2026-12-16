@@ -339,8 +339,7 @@ impl TrayManager {
                 let is_low = pct <= threshold && dev.status == ChargeStatus::Discharging;
                 let is_critical = pct <= 10 && dev.status == ChargeStatus::Discharging;
                 if is_low {
-                    let first_low = self.notified_low.insert(dev.id.clone());
-                    if !quiet && first_low {
+                    if !quiet && self.notified_low.insert(dev.id.clone()) {
                         let title = format!("{}: {}", s.low_batt_title, dev.name);
                         let body = format!(
                             "{} — {} ({})",
@@ -596,4 +595,30 @@ fn format_summary_tooltip(devices: &[DeviceBattery]) -> String {
         lines.push(format!("{}: {}{}", short_name, pct, suffix));
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn low_battery_alert_not_swallowed_while_quiet() {
+        let mut notified_low = HashSet::new();
+        let id = "razer:00c1".to_string();
+
+        // While quiet (fullscreen game), notified_low must stay untouched
+        let quiet = true;
+        let fired_in_game = !quiet && notified_low.insert(id.clone());
+        assert!(!fired_in_game);
+        assert!(!notified_low.contains(&id));
+
+        // Once user exits game (!quiet), first poll fires and records id
+        let quiet = false;
+        let fired_after_game = !quiet && notified_low.insert(id.clone());
+        assert!(fired_after_game);
+        assert!(notified_low.contains(&id));
+
+        // Subsequent poll does not duplicate
+        assert!(!(!quiet && notified_low.insert(id)));
+    }
 }

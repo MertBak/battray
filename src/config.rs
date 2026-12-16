@@ -685,13 +685,54 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const STARTUP_APPROVED_SUBKEY: &str =
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 const APP_VALUE_NAME: &str = "BatTray";
+
+pub(crate) fn is_startup_approved_bytes(bytes: &[u8]) -> bool {
+    bytes.first().is_none_or(|&b| matches!(b, 0x02 | 0x06))
+}
+
+fn is_startup_approved_enabled() -> bool {
+    let subkey = to_wide(STARTUP_APPROVED_SUBKEY);
+    let value_name = to_wide(APP_VALUE_NAME);
+    let mut hkey = std::ptr::null_mut();
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        ) != ERROR_SUCCESS
+        {
+            return true;
+        }
+        let mut typ = 0u32;
+        let mut buf = [0u8; 32];
+        let mut len = buf.len() as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            value_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut typ,
+            buf.as_mut_ptr(),
+            &mut len,
+        ) == ERROR_SUCCESS;
+        RegCloseKey(hkey);
+        if !ok {
+            true
+        } else {
+            is_startup_approved_bytes(&buf[..(len as usize).min(buf.len())])
+        }
+    }
+}
 
 pub fn is_autostart_enabled() -> bool {
     let subkey = to_wide(RUN_SUBKEY);
     let value_name = to_wide(APP_VALUE_NAME);
     let mut hkey = std::ptr::null_mut();
-    unsafe {
+    let run_exists = unsafe {
         if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             subkey.as_ptr(),
@@ -714,7 +755,8 @@ pub fn is_autostart_enabled() -> bool {
         ) == ERROR_SUCCESS;
         RegCloseKey(hkey);
         exists
-    }
+    };
+    run_exists && is_startup_approved_enabled()
 }
 
 pub fn set_autostart_enabled(enable: bool) -> bool {
@@ -751,6 +793,21 @@ pub fn set_autostart_enabled(enable: bool) -> bool {
             RegDeleteValueW(hkey, value_name.as_ptr()) == ERROR_SUCCESS
         };
         RegCloseKey(hkey);
+        if enable && ok {
+            let sa_subkey = to_wide(STARTUP_APPROVED_SUBKEY);
+            let mut sa_hkey = std::ptr::null_mut();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                sa_subkey.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut sa_hkey,
+            ) == ERROR_SUCCESS
+            {
+                let _ = RegDeleteValueW(sa_hkey, value_name.as_ptr());
+                RegCloseKey(sa_hkey);
+            }
+        }
         ok
     }
 }
@@ -1102,5 +1159,15 @@ mod tests {
         assert_eq!(devs[0].name, "Custom Headset");
         assert_eq!(devs[1].id, "a");
         assert_eq!(devs[1].kind, DeviceKind::Gamepad);
+    }
+
+    #[test]
+    fn startup_approved_bytes_detection() {
+        assert!(is_startup_approved_bytes(&[]));
+        assert!(is_startup_approved_bytes(&[0x02, 0x00, 0x00]));
+        assert!(is_startup_approved_bytes(&[0x06, 0x00, 0x00]));
+        assert!(!is_startup_approved_bytes(&[0x03, 0x00, 0x00]));
+        assert!(!is_startup_approved_bytes(&[0x01, 0x00, 0x00]));
+        assert!(!is_startup_approved_bytes(&[0x07, 0x00, 0x00]));
     }
 }
