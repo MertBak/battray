@@ -1132,11 +1132,14 @@ fn run_cli_help() {
 fn run_cli_reset_config() {
     attach_cli_console();
     match reset_config_file() {
-        Some(path) => println!(
+        Ok(path) => println!(
             "BatTray configuration reset to defaults: {}",
             path.display()
         ),
-        None => println!("Unable to locate %APPDATA% to reset configuration."),
+        Err(err) => {
+            eprintln!("Unable to reset BatTray configuration: {err}");
+            std::process::exit(1);
+        }
     }
 }
 

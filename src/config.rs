@@ -292,8 +292,13 @@ pub fn config_path() -> Option<PathBuf> {
     Some(path)
 }
 
-pub fn reset_config_file() -> Option<PathBuf> {
-    reset_config_at(config_path()?).ok()
+pub fn reset_config_file() -> std::io::Result<PathBuf> {
+    reset_config_at(required_config_path()?)
+}
+
+fn required_config_path() -> std::io::Result<PathBuf> {
+    config_path()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "APPDATA is unavailable"))
 }
 
 fn reset_config_at(path: PathBuf) -> std::io::Result<PathBuf> {
@@ -731,17 +736,14 @@ impl AppConfig {
     }
 
     fn try_save(&self) -> std::io::Result<()> {
-        let path = config_path().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "APPDATA is unavailable")
-        })?;
-        self.try_save_at(&path)
+        self.try_save_at(&required_config_path()?)
     }
 
     fn try_save_at(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension("ini.tmp");
+        let tmp = path.with_extension(format!("ini.{}.tmp", std::process::id()));
         fs::write(&tmp, self.to_ini())?;
         // Keep an existing configuration if replacement fails.
         let result = fs::rename(&tmp, path);
