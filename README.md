@@ -7,6 +7,7 @@
 **Ultra-lightweight native Rust + Win32 Windows taskbar battery widget for wireless mice, headsets, controllers, and Bluetooth devices.**
 
 [![CI & Release](https://github.com/MertBak/battray/actions/workflows/ci.yml/badge.svg)](https://github.com/MertBak/battray/actions/workflows/ci.yml)
+[![Website](https://img.shields.io/badge/Website-mertbak.github.io%2Fbattray-38BDF8?logo=githubpages)](https://mertbak.github.io/battray/)
 [![Rust](https://img.shields.io/badge/Rust-Pure%20Win32-orange?logo=rust)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?logo=windows)](https://github.com/MertBak/battray/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](LICENSE)
@@ -72,6 +73,9 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 ---
 
 ## Quick Start
+
+> [!TIP]
+> Check **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)** for the full brand & protocol matrix — or click **Settings (`⚙`) → Report Device** in BatTray to submit a new wireless device in 30 seconds.
 
 ### Download & Run
 1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.7.0-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):

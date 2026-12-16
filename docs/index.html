@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BatTray — Ultra-Lightweight Windows Taskbar Battery Widget</title>
+  <meta name="description" content="Pure Rust + Win32 Windows taskbar battery widget (~698 KB, ~2 MB RAM, 0% Idle CPU) for wireless mice, headsets, keyboards, controllers & Bluetooth devices." />
+  <link rel="icon" type="image/png" href="./icon.png" />
+  <style>
+    :root {
+      --bg: #0c101b;
+      --bg-card: rgba(24, 28, 40, 0.78);
+      --border: rgba(148, 163, 184, 0.16);
+      --border-hover: rgba(56, 189, 248, 0.45);
+      --text: #f4f6fb;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #4ade80;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      background: radial-gradient(circle at 20% 10%, rgba(30, 58, 95, 0.45), transparent 45%),
+                  radial-gradient(circle at 80% 20%, rgba(14, 116, 144, 0.35), transparent 45%),
+                  var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1100px; margin: 0 auto; padding: 0 24px; }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 22px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 1.15rem; color: var(--text); }
+    .brand img { width: 34px; height: 34px; border-radius: 8px; }
+    nav { display: flex; gap: 20px; align-items: center; font-size: 0.95rem; }
+    nav a { color: var(--muted); }
+    nav a:hover { color: var(--text); text-decoration: none; }
+    .hero { text-align: center; padding: 64px 0 36px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: var(--accent);
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin-bottom: 20px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+    h1 { font-size: clamp(2.1rem, 4.5vw, 3.3rem); line-height: 1.15; letter-spacing: -0.02em; margin-bottom: 18px; }
+    .subtitle { max-width: 700px; margin: 0 auto 30px; color: var(--muted); font-size: 1.1rem; }
+    .cta-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-bottom: 16px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.96rem;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      transition: transform 0.15s, border-color 0.15s;
+    }
+    .btn:hover { transform: translateY(-1px); border-color: var(--border-hover); text-decoration: none; }
+    .btn-primary { background: var(--accent); color: #082f49; border-color: var(--accent); }
+    .sub-links { font-size: 0.88rem; color: var(--muted); margin-bottom: 42px; }
+    .preview-wrap {
+      border-radius: 16px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      background: #0f1420;
+    }
+    .preview-wrap img { display: block; width: 100%; height: auto; }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 14px;
+      margin: 40px 0;
+    }
+    .metric {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      text-align: center;
+    }
+    .metric strong { display: block; font-size: 1.35rem; color: var(--accent); }
+    .metric span { font-size: 0.85rem; color: var(--muted); }
+    section { padding: 36px 0; }
+    h2 { font-size: 1.7rem; margin-bottom: 18px; letter-spacing: -0.01em; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 22px;
+      transition: border-color 0.15s;
+    }
+    .card:hover { border-color: var(--border-hover); }
+    .card h3 { font-size: 1.06rem; margin-bottom: 8px; }
+    .card p { font-size: 0.92rem; color: var(--muted); }
+    pre {
+      background: #090d16;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-size: 0.88rem;
+      color: #e2e8f0;
+      margin-top: 12px;
+    }
+    .cta-box {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.12), rgba(74, 222, 128, 0.08));
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 16px;
+      padding: 28px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+    }
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0 42px;
+      margin-top: 32px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <a class="brand" href="./">
+        <img src="./icon.png" alt="BatTray Icon" />
+        <span>BatTray</span>
+      </a>
+      <nav>
+        <a href="#features">Features</a>
+        <a href="#install">Install</a>
+        <a href="https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md">Supported Devices</a>
+        <a href="https://github.com/MertBak/battray">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="pill">
+          <span class="dot"></span>
+          <span id="version-badge">Latest Release: v2.7.0 · Pure Rust + Win32</span>
+        </div>
+        <h1>Wireless Battery Telemetry.<br />Zero Vendor Bloat.</h1>
+        <p class="subtitle">
+          Monitor your wireless mice, headsets, keyboards, controllers, and Bluetooth devices right in the Windows 10/11 taskbar or <strong>rustyfiles</strong> dock — in a single ~698 KB native executable using ~2 MB RAM and 0.0% idle CPU.
+        </p>
+        <div class="cta-row">
+          <a id="dl-setup" class="btn btn-primary" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download Installer (.exe)</a>
+          <a id="dl-portable" class="btn" href="https://github.com/MertBak/battray/releases/latest/download/battray.exe">Portable battray.exe</a>
+          <a id="dl-zip" class="btn" href="https://github.com/MertBak/battray/releases/download/v2.7.0/battray-2.7.0-x64.zip">rustyfiles Add-on (.zip)</a>
+        </div>
+        <div class="sub-links">
+          <a id="dl-release" href="https://github.com/MertBak/battray/releases/latest">Release Notes &amp; SHA-256 Checksums</a>
+          &nbsp;·&nbsp;
+          <a href="https://github.com/MertBak/battray/issues/new?template=device_request.yml">Request Device Support</a>
+        </div>
+        <div class="preview-wrap">
+          <img src="./preview.png" alt="BatTray Taskbar Widget and Flyout Preview" />
+        </div>
+      </section>
+
+      <div class="metrics">
+        <div class="metric"><strong>~697.5 KB</strong><span>Standalone Binary</span></div>
+        <div class="metric"><strong>~1.8–2.2 MB</strong><span>Private RAM</span></div>
+        <div class="metric"><strong>0.0%</strong><span>Idle CPU Usage</span></div>
+        <div class="metric"><strong>0%</strong><span>GPU / VRAM Usage</span></div>
+        <div class="metric"><strong>6 Languages</strong><span>EN · TR · DE · ES · RU · JA</span></div>
+      </div>
+
+      <section id="features">
+        <h2>Built for Speed &amp; Clean Desktops</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>Windows &amp; rustyfiles 4-Edge Dock</h3>
+            <p>Embeds natively inside the Windows 10/11 taskbar and adapts seamlessly to rustyfiles One Bar, 3-Island, Top, Bottom, Left &amp; Right docks with fine position offset.</p>
+          </div>
+          <div class="card">
+            <h3>24h/7d Charts &amp; Battery Wear Trend</h3>
+            <p>Expand any device card for 24h/7d history charts, daily drain average, average days between charges, and long-term battery wear trend vs. your initial baseline.</p>
+          </div>
+          <div class="card">
+            <h3>Smart Sleep Cache &amp; Hover Preview</h3>
+            <p>Remembers your sleeping mouse or headset's last known percentage (up to 24h across restarts) and shows a mini battery bar + ETA on hover.</p>
+          </div>
+          <div class="card">
+            <h3>Silent SHA-256 Auto-Updates</h3>
+            <p>Checks GitHub Releases in the background, verifies SHA-256 checksums, and updates cleanly in-app with zero browser redirects.</p>
+          </div>
+          <div class="card">
+            <h3>Per-Device Icons, Thresholds &amp; Quick Hide</h3>
+            <p>Cycle custom device icons directly from the card, set per-device low-battery alerts, reorder/rename devices, and test your custom <code>.wav</code> alert sound anytime.</p>
+          </div>
+          <div class="card">
+            <h3>15+ Wireless Brands + BLE GATT</h3>
+            <p>Direct HID &amp; BLE telemetry for Razer, ASUS ROG, Logitech HID++, SteelSeries, Corsair, HyperX, Sony PlayStation, Xbox, MCHOSE, WLMouse, Keychron, Aula &amp; more.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="install">
+        <h2>Quick Install</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>Scoop</h3>
+            <pre>scoop bucket add battray https://github.com/MertBak/battray
+scoop install battray</pre>
+          </div>
+          <div class="card">
+            <h3>CLI Diagnostics</h3>
+            <pre>battray.exe --probe --json
+battray.exe --dump-hid</pre>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="cta-box">
+          <div>
+            <h3>Missing a wireless mouse, headset, or keyboard?</h3>
+            <p style="color: var(--muted); margin-top: 4px;">
+              Open <strong>Settings (⚙) → Report Device</strong> in BatTray to copy a privacy-safe HID dump and submit it in seconds.
+            </p>
+          </div>
+          <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+            <a class="btn" href="https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md">Supported Devices</a>
+            <a class="btn btn-primary" href="https://github.com/MertBak/battray/issues/new?template=device_request.yml">Report Device</a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>BatTray · MIT License · Built by <a href="https://github.com/MertBak">MertBak</a></span>
+      <span><a href="https://github.com/MertBak/battray/releases">All Releases</a> · <a href="https://github.com/MertBak/battray/issues">Issues</a></span>
+    </footer>
+  </div>
+
+  <script>
+    fetch("https://api.github.com/repos/MertBak/battray/releases/latest")
+      .then(r => r.ok ? r.json() : null)
+      .then(rel => {
+        if (!rel || !rel.tag_name) return;
+        const tag = rel.tag_name;
+        const ver = tag.replace(/^v/, "");
+        document.getElementById("version-badge").textContent = `Latest Release: ${tag} · Pure Rust + Win32`;
+        document.getElementById("dl-release").href = rel.html_url;
+        const zipAsset = (rel.assets || []).find(a => a.name.endsWith(".zip"));
+        if (zipAsset) document.getElementById("dl-zip").href = zipAsset.browser_download_url;
+        else document.getElementById("dl-zip").href = `https://github.com/MertBak/battray/releases/download/${tag}/battray-${ver}-x64.zip`;
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>

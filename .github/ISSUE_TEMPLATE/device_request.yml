@@ -7,7 +7,8 @@ body:
     attributes:
       value: |
         Thanks for helping expand **BatTray** hardware support!
-        In BatTray Settings (`⚙`), click **Report Device** — it automatically copies your privacy-safe HID dump (zero serial numbers) to your clipboard.
+        First check [SUPPORTED_DEVICES.md](https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md) to see supported brands and protocols.
+        In BatTray Settings (`⚙`), click **Report Device** — it automatically copies your privacy-safe HID dump (zero serial numbers) to your clipboard (or run `battray.exe --diagnostics`).
   - type: input
     id: device_name
     attributes:

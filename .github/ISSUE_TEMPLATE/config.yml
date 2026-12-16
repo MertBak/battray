@@ -1,5 +1,11 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Website & Downloads
+    url: https://mertbak.github.io/battray/
+    about: BatTray landing page, feature overview & direct installer/portable downloads
+  - name: Supported Devices & Protocols
+    url: https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md
+    about: Check supported brands and how to report a new wireless device
   - name: Releases & SHA-256 Checksums
     url: https://github.com/MertBak/battray/releases
     about: Download the latest standalone battray.exe binary
