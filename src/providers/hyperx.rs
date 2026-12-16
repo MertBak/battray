@@ -14,7 +14,9 @@ enum HyperXProto {
     Cloud2Wireless,
     /// HyperX Cloud Alpha Wireless (HP 03F0:098D)
     CloudAlphaWireless,
-    /// HyperX Cloud III S Wireless (HP 03F0:02CC, usage_page 0x01C0)
+    /// HyperX Cloud III Wireless (HP 03F0:05B7, usage_page 0xFF13/0xFF90, cmd [0x66, 0x89])
+    Cloud3Wireless,
+    /// HyperX Cloud III S Wireless (HP 03F0:02CC / 03F0:06BE, usage_page 0x01C0)
     Cloud3SWireless,
     /// HyperX Cloud Alpha 2 Wireless (HP 03F0:08BE, usage_page 0xFF13)
     CloudAlpha2Wireless,
@@ -56,7 +58,19 @@ const KNOWN_HYPERX: &[HyperXSpec] = &[
     },
     HyperXSpec {
         vid: HP_HYPERX_VID,
+        pid: 0x05B7,
+        name: "HyperX Cloud III Wireless",
+        proto: HyperXProto::Cloud3Wireless,
+    },
+    HyperXSpec {
+        vid: HP_HYPERX_VID,
         pid: 0x02CC,
+        name: "HyperX Cloud III S Wireless",
+        proto: HyperXProto::Cloud3SWireless,
+    },
+    HyperXSpec {
+        vid: HP_HYPERX_VID,
+        pid: 0x06BE,
         name: "HyperX Cloud III S Wireless",
         proto: HyperXProto::Cloud3SWireless,
     },
@@ -210,6 +224,66 @@ fn poll_cloud_alpha(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> 
         return None;
     }
     let pct = batt[3].min(100);
+    let status = if charging {
+        if pct >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(pct), status))
+}
+
+fn parse_cloud3_reply(resp: &[u8], expected_sub: u8) -> Option<&[u8]> {
+    let body = if resp.len() >= 6 && resp[0] == 0x00 && resp[1] == 0x66 {
+        &resp[1..]
+    } else if resp.len() >= 5 && resp[0] == 0x66 {
+        resp
+    } else {
+        return None;
+    };
+    if body.len() >= 5 && body[1] == expected_sub {
+        Some(body)
+    } else {
+        None
+    }
+}
+
+fn cloud3_query(handle: &HidHandle, out_len: usize, in_len: usize, sub: u8) -> Option<Vec<u8>> {
+    let mut req = vec![0u8; out_len.max(52)];
+    req[0] = 0x66;
+    req[1] = sub;
+    if !handle.write_overlapped(&req, 250) {
+        return None;
+    }
+    let mut resp = vec![0u8; in_len.max(20)];
+    for _ in 0..4 {
+        let Some(n) = handle.read_overlapped(&mut resp, 300) else {
+            break;
+        };
+        if let Some(body) = parse_cloud3_reply(&resp[..n], sub) {
+            return Some(body.to_vec());
+        }
+    }
+    None
+}
+
+fn poll_cloud3(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+
+    let out_len = dev.output_len as usize;
+    let in_len = dev.input_len as usize;
+    let batt = cloud3_query(&handle, out_len, in_len, 0x89)?;
+    let pct = batt[4];
+    if pct == 0 || pct > 100 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    let charging = cloud3_query(&handle, out_len, in_len, 0x8A)
+        .and_then(|b| b.get(4).copied())
+        .is_some_and(|v| v == 0x01);
     let status = if charging {
         if pct >= 100 {
             ChargeStatus::Full
@@ -465,6 +539,11 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     continue;
                 }
             }
+            HyperXProto::Cloud3Wireless => {
+                if dev.usage_page < 0xFF00 || dev.output_len < 52 || dev.input_len < 10 {
+                    continue;
+                }
+            }
             HyperXProto::Cloud3SWireless => {
                 if dev.usage_page != 0x01C0 || dev.usage != 0x0001 || dev.output_len < 64 {
                     continue;
@@ -489,6 +568,7 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         let res = match spec.proto {
             HyperXProto::Cloud2Wireless => poll_cloud2(dev),
             HyperXProto::CloudAlphaWireless => poll_cloud_alpha(dev),
+            HyperXProto::Cloud3Wireless => poll_cloud3(dev),
             HyperXProto::Cloud3SWireless => poll_cloud3s(dev),
             HyperXProto::CloudAlpha2Wireless => poll_cloud_alpha2(dev),
             HyperXProto::CloudFlight => poll_cloud_flight(dev),
@@ -537,8 +617,12 @@ mod tests {
 
     #[test]
     fn parse_cloud3s_and_alpha2_reports() {
-        let c3_batt = [0x0C, 0x02, 0x03, 0x01, 0x00, 0x06, 84, 0x0F, 0xA0];
-        assert_eq!(parse_cloud3s_reply(&c3_batt, 0x06), Some(84));
+        let c3_batt = [0x66, 0x89, 0x00, 0x00, 72];
+        let c3_body = parse_cloud3_reply(&c3_batt, 0x89).unwrap();
+        assert_eq!(c3_body[4], 72);
+
+        let c3s_batt = [0x0C, 0x02, 0x03, 0x01, 0x00, 0x06, 84, 0x0F, 0xA0];
+        assert_eq!(parse_cloud3s_reply(&c3s_batt, 0x06), Some(84));
 
         let a2_batt = [0x51, 0x02, 67, 0x01, 0x00, 0x00, 0x80, 0x0E];
         let body = parse_alpha2_reply(&a2_batt, 0x51, 0x02).unwrap();
