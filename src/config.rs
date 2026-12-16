@@ -298,6 +298,53 @@ pub fn reset_config_file() -> Option<PathBuf> {
 }
 
 impl AppConfig {
+    pub fn migrate_device_ids(&mut self, legacy_ids: &[(String, String)]) -> bool {
+        let mut mappings = HashMap::new();
+        for (old, new) in legacy_ids {
+            mappings
+                .entry(old.as_str())
+                .and_modify(|candidate| {
+                    if *candidate != Some(new) {
+                        *candidate = None;
+                    }
+                })
+                .or_insert(Some(new));
+        }
+        let mut mappings: Vec<_> = mappings.into_iter().collect();
+        mappings.sort_unstable_by_key(|(old, _)| *old);
+        let mut changed = false;
+        for (old, new) in mappings {
+            let Some(new) = new else { continue };
+            if self.pinned_device_id.as_deref() == Some(old) {
+                self.pinned_device_id = Some(new.clone());
+                changed = true;
+            }
+            if self.hidden_devices.remove(old) {
+                self.hidden_devices.insert(new.clone());
+                changed = true;
+            }
+            for id in &mut self.device_order {
+                if id == old {
+                    id.clone_from(new);
+                    changed = true;
+                }
+            }
+            if let Some(value) = self.device_aliases.remove(old) {
+                self.device_aliases.entry(new.clone()).or_insert(value);
+                changed = true;
+            }
+            if let Some(value) = self.device_icons.remove(old) {
+                self.device_icons.entry(new.clone()).or_insert(value);
+                changed = true;
+            }
+            if let Some(value) = self.device_thresholds.remove(old) {
+                self.device_thresholds.entry(new.clone()).or_insert(value);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub fn load() -> Self {
         let Some(path) = config_path() else {
             return Self::default();
@@ -834,7 +881,9 @@ pub fn ensure_default_autostart(cfg: &mut AppConfig) {
     }
 
     if !cfg.autostart_initialized {
-        if set_autostart_enabled(true) {
+        if read_hkcu_dword(r"Software\BatTray", "InstallerAutostartConfigured") == Some(1)
+            || set_autostart_enabled(true)
+        {
             cfg.autostart_initialized = true;
             cfg.save();
         }
@@ -1175,5 +1224,28 @@ mod tests {
         assert!(!is_startup_approved_bytes(&[0x03, 0x00, 0x00]));
         assert!(!is_startup_approved_bytes(&[0x01, 0x00, 0x00]));
         assert!(!is_startup_approved_bytes(&[0x07, 0x00, 0x00]));
+    }
+
+    #[test]
+    fn migrates_legacy_device_preferences_without_guessing_between_devices() {
+        let mut cfg = AppConfig::default();
+        cfg.device_aliases
+            .insert("mouse:radio".into(), "Desk mouse".into());
+        cfg.hidden_devices.insert("mouse:same".into());
+        cfg.pinned_device_id = Some("mouse:radio".into());
+        let identities = [
+            ("mouse:radio".into(), "hid:1".into()),
+            ("mouse:same".into(), "hid:2".into()),
+            ("mouse:same".into(), "hid:3".into()),
+        ];
+        assert!(cfg.migrate_device_ids(&identities));
+        assert_eq!(
+            cfg.device_aliases.get("hid:1").map(String::as_str),
+            Some("Desk mouse")
+        );
+        assert_eq!(cfg.pinned_device_id.as_deref(), Some("hid:1"));
+        assert!(cfg.hidden_devices.contains("mouse:same"));
+        assert!(!cfg.hidden_devices.contains("hid:2"));
+        assert!(!cfg.migrate_device_ids(&identities));
     }
 }

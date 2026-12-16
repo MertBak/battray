@@ -14,9 +14,11 @@ mod taskbar_bar;
 mod tray;
 mod updater;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -61,8 +63,8 @@ use history::DeviceStats;
 use i18n::{LangPref, set_lang_pref, tr};
 use model::{BatteryEta, DeviceBattery};
 use popup::{
-    PopupWindow, WM_APP_POPUP_COMMAND, WM_APP_POPUP_PIN_DEVICE, WM_APP_POPUP_REFRESH,
-    WM_APP_POPUP_TOGGLE_BAR,
+    PopupWindow, WM_APP_POPUP_COMMAND, WM_APP_POPUP_DEVICE_ACTION, WM_APP_POPUP_PIN_DEVICE,
+    WM_APP_POPUP_REFRESH, WM_APP_POPUP_TOGGLE_BAR,
 };
 use providers::DevicePoller;
 use taskbar_bar::{
@@ -89,9 +91,9 @@ use tray::{
     CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
-    SelfUpdateResult, UpdateCheckResult, UpdateInfo, check_for_update, cleanup_old_binary,
-    download_and_install_update, is_current_exe_dev_build, is_update_check_due,
-    open_url_in_browser,
+    SelfUpdateResult, UpdateCheckResult, UpdateInfo, apply_staged_update, check_for_update,
+    cleanup_old_binary, download_and_install_update, is_current_exe_dev_build, is_update_check_due,
+    open_url_in_browser, signal_update_ready,
 };
 
 const WM_APP_POLL_DONE: u32 = 0x8000 + 2;
@@ -156,6 +158,7 @@ struct PollControl {
     latest_devices: Vec<DeviceBattery>,
     latest_stats: HashMap<String, DeviceStats>,
     latest_time: String,
+    legacy_ids: Vec<(String, String)>,
 }
 
 struct AppState {
@@ -167,13 +170,19 @@ struct AppState {
     update_slot: Arc<Mutex<Option<(bool, UpdateCheckResult)>>>,
     self_update_slot: Arc<Mutex<Option<(bool, SelfUpdateResult)>>>,
     available_update: Option<UpdateInfo>,
-    auto_update_attempted_tag: Option<String>,
+    update_retry_at: Option<Instant>,
+    auto_install_retry_at: Option<Instant>,
     update_checking: bool,
     update_installing: bool,
     last_balloon_was_update: bool,
     last_balloon_release_url: Option<String>,
-    wm_taskbar_created: u32,
     last_poll_completed: Instant,
+}
+
+struct HostState {
+    app: RefCell<AppState>,
+    pending: RefCell<Vec<(u32, WPARAM, LPARAM)>>,
+    taskbar_created: u32,
 }
 
 fn bar_devices_for(visible: &[DeviceBattery], hide_sleeping: bool) -> Vec<DeviceBattery> {
@@ -193,13 +202,15 @@ impl AppState {
         {
             return false;
         }
-        let Some(info) = self.available_update.clone() else {
-            return false;
-        };
-        if self.auto_update_attempted_tag.as_deref() == Some(info.tag.as_str()) {
+        if self.available_update.is_none() {
             return false;
         }
-        self.auto_update_attempted_tag = Some(info.tag);
+        if self
+            .auto_install_retry_at
+            .is_some_and(|retry| retry > Instant::now())
+        {
+            return false;
+        }
         self.start_self_update(hwnd, true);
         true
     }
@@ -246,6 +257,7 @@ impl AppState {
                 PostQuitMessage(0);
             },
             Some((silent, SelfUpdateResult::Failed)) => {
+                self.auto_install_retry_at = Some(Instant::now() + Duration::from_secs(1800));
                 let s = tr();
                 if silent {
                     if let Some(ref info) = self.available_update
@@ -308,6 +320,14 @@ impl AppState {
                 self.config.last_update_check_unix = unix_now_secs();
                 self.config.save();
                 let title = format!("{} ({})", s.update_avail_title, info.tag);
+                if self
+                    .available_update
+                    .as_ref()
+                    .is_none_or(|old| old.tag != info.tag)
+                {
+                    self.auto_install_retry_at = None;
+                }
+                self.update_retry_at = None;
                 self.available_update = Some(info);
                 if manual {
                     // User clicked "Check for Updates": install & restart immediately without opening GitHub.
@@ -328,6 +348,7 @@ impl AppState {
             UpdateCheckResult::UpToDate { current, .. } => {
                 self.config.last_update_check_unix = unix_now_secs();
                 self.config.save();
+                self.update_retry_at = None;
                 self.available_update = None;
                 if manual {
                     self.last_balloon_was_update = false;
@@ -337,6 +358,7 @@ impl AppState {
                 }
             }
             UpdateCheckResult::Failed => {
+                self.update_retry_at = Some(Instant::now() + Duration::from_secs(900));
                 if manual {
                     self.last_balloon_was_update = false;
                     self.last_balloon_release_url = None;
@@ -384,17 +406,21 @@ impl AppState {
         }
     }
 
-    fn latest_stats(&self) -> HashMap<String, DeviceStats> {
-        let (lock, _) = &*self.shared;
-        match lock.lock() {
-            Ok(ctrl) => ctrl.latest_stats.clone(),
-            Err(_) => HashMap::new(),
-        }
-    }
-
     fn apply_latest_to_ui(&mut self) {
-        let (all_devices, updated) = self.latest_all_devices();
-        let stats = self.latest_stats();
+        let (mut all_devices, updated, stats, legacy_ids) = {
+            let (lock, _) = &*self.shared;
+            let ctrl = lock.lock().unwrap_or_else(|error| error.into_inner());
+            (
+                ctrl.latest_devices.clone(),
+                ctrl.latest_time.clone(),
+                ctrl.latest_stats.clone(),
+                ctrl.legacy_ids.clone(),
+            )
+        };
+        if self.config.migrate_device_ids(&legacy_ids) {
+            self.config.save();
+        }
+        apply_user_device_prefs(&mut all_devices, &self.config);
         let visible: Vec<DeviceBattery> = all_devices
             .into_iter()
             .filter(|d| !self.config.hidden_devices.contains(&d.id))
@@ -439,7 +465,26 @@ impl AppState {
         }
     }
 
-    fn handle_command(&mut self, hwnd: HWND, cmd: u32) {
+    fn show_tray_menu(&mut self, hwnd: HWND) {
+        if let Some(popup) = &mut self.popup {
+            popup.hide();
+        }
+        let (devices, _) = self.latest_all_devices();
+        let cmd = self.tray.show_context_menu(
+            &self.config,
+            &devices,
+            self.available_update.as_ref(),
+            self.update_checking,
+        );
+        let device_id = (CMD_TOGGLE_DEVICE_BASE..=CMD_TOGGLE_DEVICE_MAX)
+            .contains(&cmd)
+            .then(|| devices.get((cmd - CMD_TOGGLE_DEVICE_BASE) as usize))
+            .flatten()
+            .map(|d| d.id.as_str());
+        self.handle_command(hwnd, cmd, device_id);
+    }
+
+    fn handle_command(&mut self, hwnd: HWND, cmd: u32, device_id: Option<&str>) {
         match cmd {
             CMD_REFRESH => self.trigger_refresh(),
             CMD_OPEN_SETTINGS => {
@@ -811,7 +856,11 @@ impl AppState {
             CMD_TOGGLE_DEVICE_BASE..=CMD_TOGGLE_DEVICE_MAX => {
                 let idx = (cmd - CMD_TOGGLE_DEVICE_BASE) as usize;
                 let (all_devs, _) = self.latest_all_devices();
-                if let Some(dev) = all_devs.get(idx) {
+                let dev = match device_id {
+                    Some(id) => all_devs.iter().find(|dev| dev.id == id),
+                    None => all_devs.get(idx),
+                };
+                if let Some(dev) = dev {
                     if !self.config.hidden_devices.remove(&dev.id) {
                         self.config.hidden_devices.insert(dev.id.clone());
                     }
@@ -819,54 +868,48 @@ impl AppState {
                     self.apply_latest_to_ui();
                 }
             }
-            CMD_DEV_UP_BASE..=CMD_DEV_UP_MAX => {
-                let idx = (cmd - CMD_DEV_UP_BASE) as usize;
+            CMD_DEV_UP_BASE..=CMD_DEV_UP_MAX | CMD_DEV_DOWN_BASE..=CMD_DEV_DOWN_MAX => {
+                let down = cmd >= CMD_DEV_DOWN_BASE;
+                let base = if down {
+                    CMD_DEV_DOWN_BASE
+                } else {
+                    CMD_DEV_UP_BASE
+                };
                 let (all_devs, _) = self.latest_all_devices();
                 let visible: Vec<&DeviceBattery> = all_devs
                     .iter()
                     .filter(|d| !self.config.hidden_devices.contains(&d.id))
                     .collect();
-                if idx > 0 && idx < visible.len() {
-                    let mut order: Vec<String> = all_devs.iter().map(|d| d.id.clone()).collect();
-                    for id in &self.config.device_order {
-                        if !order.contains(id) {
-                            order.push(id.clone());
-                        }
-                    }
-                    if let (Some(pos_a), Some(pos_b)) = (
-                        order.iter().position(|id| id == &visible[idx - 1].id),
-                        order.iter().position(|id| id == &visible[idx].id),
-                    ) {
-                        order.swap(pos_a, pos_b);
-                        self.config.device_order = order;
-                        self.config.save();
-                        self.apply_latest_to_ui();
+                let index = if let Some(id) = device_id {
+                    visible.iter().position(|d| d.id == id)
+                } else {
+                    Some((cmd - base) as usize)
+                };
+                let Some(idx) = index.filter(|idx| *idx < visible.len()) else {
+                    return;
+                };
+                let target = if down {
+                    idx.checked_add(1)
+                } else {
+                    idx.checked_sub(1)
+                };
+                let Some(other) = target.and_then(|i| visible.get(i)) else {
+                    return;
+                };
+                let mut order: Vec<String> = all_devs.iter().map(|d| d.id.clone()).collect();
+                for id in &self.config.device_order {
+                    if !order.contains(id) {
+                        order.push(id.clone());
                     }
                 }
-            }
-            CMD_DEV_DOWN_BASE..=CMD_DEV_DOWN_MAX => {
-                let idx = (cmd - CMD_DEV_DOWN_BASE) as usize;
-                let (all_devs, _) = self.latest_all_devices();
-                let visible: Vec<&DeviceBattery> = all_devs
-                    .iter()
-                    .filter(|d| !self.config.hidden_devices.contains(&d.id))
-                    .collect();
-                if idx + 1 < visible.len() {
-                    let mut order: Vec<String> = all_devs.iter().map(|d| d.id.clone()).collect();
-                    for id in &self.config.device_order {
-                        if !order.contains(id) {
-                            order.push(id.clone());
-                        }
-                    }
-                    if let (Some(pos_a), Some(pos_b)) = (
-                        order.iter().position(|id| id == &visible[idx].id),
-                        order.iter().position(|id| id == &visible[idx + 1].id),
-                    ) {
-                        order.swap(pos_a, pos_b);
-                        self.config.device_order = order;
-                        self.config.save();
-                        self.apply_latest_to_ui();
-                    }
+                if let (Some(a), Some(b)) = (
+                    order.iter().position(|id| id == &visible[idx].id),
+                    order.iter().position(|id| id == &other.id),
+                ) {
+                    order.swap(a, b);
+                    self.config.device_order = order;
+                    self.config.save();
+                    self.apply_latest_to_ui();
                 }
             }
             CMD_DEV_RENAME_BASE..=CMD_DEV_RENAME_MAX => {
@@ -876,7 +919,11 @@ impl AppState {
                     .iter()
                     .filter(|d| !self.config.hidden_devices.contains(&d.id))
                     .collect();
-                if let Some(dev) = visible.get(idx) {
+                let device = match device_id {
+                    Some(id) => visible.iter().find(|dev| dev.id == id),
+                    None => visible.get(idx),
+                };
+                if let Some(dev) = device {
                     let s = tr();
                     if let Some(new_name) = rename_dialog::prompt_device_rename(
                         hwnd,
@@ -908,7 +955,11 @@ impl AppState {
                     .iter()
                     .filter(|d| !self.config.hidden_devices.contains(&d.id))
                     .collect();
-                if let Some(dev) = visible.get(idx) {
+                let device = match device_id {
+                    Some(id) => visible.iter().find(|dev| dev.id == id),
+                    None => visible.get(idx),
+                };
+                if let Some(dev) = device {
                     let next = match self.config.device_thresholds.get(&dev.id).copied() {
                         None => Some(10),
                         Some(10) => Some(15),
@@ -935,7 +986,11 @@ impl AppState {
                     .iter()
                     .filter(|d| !self.config.hidden_devices.contains(&d.id))
                     .collect();
-                if let Some(dev) = visible.get(idx) {
+                let device = match device_id {
+                    Some(id) => visible.iter().find(|dev| dev.id == id),
+                    None => visible.get(idx),
+                };
+                if let Some(dev) = device {
                     let next_kind = dev.kind.cycle_user_kind();
                     self.config.device_icons.insert(dev.id.clone(), next_kind);
                     self.config.save();
@@ -949,7 +1004,11 @@ impl AppState {
                     .iter()
                     .filter(|d| !self.config.hidden_devices.contains(&d.id))
                     .collect();
-                if let Some(dev) = visible.get(idx) {
+                let device = match device_id {
+                    Some(id) => visible.iter().find(|dev| dev.id == id),
+                    None => visible.get(idx),
+                };
+                if let Some(dev) = device {
                     self.config.hidden_devices.insert(dev.id.clone());
                     self.config.save();
                     self.apply_latest_to_ui();
@@ -1283,6 +1342,17 @@ fn run_cli_probe(as_json: bool) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, token] = args.as_slice()
+        && flag == "--apply-update"
+    {
+        std::process::exit(if apply_staged_update(token) { 0 } else { 1 });
+    }
+    let ready_token = match args.as_slice() {
+        [wait, ready, token] if wait == "--wait-update" && ready == "--update-ready" => {
+            Some(token.as_str())
+        }
+        _ => None,
+    };
     let wait_update = args.iter().any(|a| a == "--wait-update");
     if !args.is_empty() && !wait_update {
         let mut handled_cli = false;
@@ -1336,7 +1406,10 @@ fn main() {
     let max_attempts = if wait_update { 60 } else { 1 };
     for attempt in 0..max_attempts {
         let candidate = unsafe { CreateMutexW(null(), 1, mutex_name.as_ptr()) };
-        if !candidate.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        if candidate.is_null() {
+            return;
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
             unsafe {
                 CloseHandle(candidate);
             }
@@ -1365,6 +1438,7 @@ fn main() {
             latest_devices: Vec::new(),
             latest_stats: HashMap::new(),
             latest_time: String::from("--:--:--"),
+            legacy_ids: Vec::new(),
         }),
         Condvar::new(),
     ));
@@ -1448,7 +1522,7 @@ fn main() {
             config.save();
         }
 
-        let mut app = Box::new(AppState {
+        let mut app = AppState {
             config,
             tray,
             popup,
@@ -1457,16 +1531,14 @@ fn main() {
             update_slot: Arc::new(Mutex::new(None)),
             self_update_slot: Arc::new(Mutex::new(None)),
             available_update: None,
-            auto_update_attempted_tag: None,
+            update_retry_at: None,
+            auto_install_retry_at: None,
             update_checking: false,
             update_installing: false,
             last_balloon_was_update: false,
             last_balloon_release_url: startup_release_url,
-            wm_taskbar_created,
             last_poll_completed: Instant::now() - Duration::from_secs(60),
-        });
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *app as *mut AppState) as isize);
-        HOST_HWND_GLOBAL.store(hwnd as usize, Ordering::Relaxed);
+        };
 
         // Silent background update check on startup (at most once every 6 hours)
         if app.config.auto_check_updates
@@ -1478,6 +1550,14 @@ fn main() {
         {
             app.start_update_check(hwnd, false, 6);
         }
+
+        let host = Rc::new(HostState {
+            app: RefCell::new(app),
+            pending: RefCell::new(Vec::new()),
+            taskbar_created: wm_taskbar_created,
+        });
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&host) as isize);
+        HOST_HWND_GLOBAL.store(hwnd as usize, Ordering::Relaxed);
 
         // Keep a lightweight WinEvent hook active so Z-order reasserts even if rustyfiles starts after BatTray
         let win_hook = SetWinEventHook(
@@ -1501,10 +1581,16 @@ fn main() {
             loop {
                 let include_sys = {
                     let (lock, _) = &*worker_shared;
-                    lock.lock().map(|c| c.show_system_battery).unwrap_or(false)
+                    let Ok(mut ctrl) = lock.lock() else { break };
+                    if ctrl.stop {
+                        break;
+                    }
+                    ctrl.refresh_now = false;
+                    ctrl.show_system_battery
                 };
                 let devices = poller.poll_all_with_options(include_sys);
                 let stats = poller.latest_stats();
+                let legacy_ids = poller.latest_legacy_ids();
                 let ts = local_time_hms();
                 {
                     let (lock, _) = &*worker_shared;
@@ -1515,21 +1601,22 @@ fn main() {
                         ctrl.latest_devices = devices;
                         ctrl.latest_stats = stats;
                         ctrl.latest_time = ts;
-                        ctrl.refresh_now = false;
+                        ctrl.legacy_ids = legacy_ids;
                     }
                 }
                 PostMessageW(hwnd_raw as HWND, WM_APP_POLL_DONE, 0, 0);
 
                 let (lock, cv) = &*worker_shared;
                 let Ok(mut ctrl) = lock.lock() else { break };
-                let wait_dur = Duration::from_secs(ctrl.interval_secs.max(10));
-                let deadline = Instant::now() + wait_dur;
+                let started_waiting = Instant::now();
                 while !ctrl.stop && !ctrl.refresh_now {
+                    let deadline =
+                        started_waiting + Duration::from_secs(ctrl.interval_secs.max(10));
                     let now = Instant::now();
                     if now >= deadline {
                         break;
                     }
-                    let (next, res) = match cv.wait_timeout(ctrl, deadline - now) {
+                    let (next, _) = match cv.wait_timeout(ctrl, deadline - now) {
                         Ok(pair) => pair,
                         Err(poisoned) => {
                             ctrl = poisoned.into_inner().0;
@@ -1537,9 +1624,6 @@ fn main() {
                         }
                     };
                     ctrl = next;
-                    if res.timed_out() {
-                        break;
-                    }
                 }
                 if ctrl.stop {
                     break;
@@ -1547,6 +1631,10 @@ fn main() {
             }
             poller.flush_history();
         });
+
+        if let Some(token) = ready_token {
+            signal_update_ready(token);
+        }
 
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -1571,11 +1659,12 @@ fn main() {
         }
         let _ = worker.join();
 
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        let mut app = host.app.borrow_mut();
         if let Some(ref mut bar) = app.bar {
             bar.hide();
         }
         app.tray.remove_all();
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         if IsWindow(hwnd) != 0 {
             DestroyWindow(hwnd);
         }
@@ -1591,13 +1680,59 @@ unsafe extern "system" fn host_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState };
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const HostState };
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
-    let app = unsafe { &mut *ptr };
+    let host = unsafe { &*ptr };
+    let taskbar_created = host.taskbar_created != 0 && msg == host.taskbar_created;
+    let Ok(mut app) = host.app.try_borrow_mut() else {
+        // File dialogs and shell menus dispatch their own messages while a command is active.
+        if msg == WM_QUERYENDSESSION {
+            return 1;
+        }
+        if taskbar_created
+            || matches!(
+                msg,
+                WM_APP_POLL_DONE
+                    | WM_APP_UPDATE_RESULT
+                    | WM_APP_SELF_UPDATE_DONE
+                    | WM_APP_POPUP_DEVICE_ACTION
+                    | WM_APP_BAR_ZORDER
+                    | WM_DEVICECHANGE
+                    | WM_POWERBROADCAST
+                    | WM_SETTINGCHANGE
+                    | WM_DISPLAYCHANGE
+                    | WM_ENDSESSION
+                    | WM_DESTROY
+            )
+        {
+            let mut pending = host.pending.borrow_mut();
+            let message = (msg, wparam, 0);
+            if !pending.contains(&message) {
+                pending.push(message);
+            }
+            return 0;
+        }
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    };
+    let result = dispatch_host_message(&mut app, hwnd, msg, wparam, lparam, taskbar_created);
+    drop(app);
+    for (msg, wparam, lparam) in host.pending.take() {
+        unsafe { PostMessageW(hwnd, msg, wparam, lparam) };
+    }
+    result
+}
 
-    if msg == app.wm_taskbar_created && app.wm_taskbar_created != 0 {
+fn dispatch_host_message(
+    app: &mut AppState,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    taskbar_created: bool,
+) -> LRESULT {
+    if taskbar_created {
         let (all_devices, _) = app.latest_all_devices();
         let visible: Vec<DeviceBattery> = all_devices
             .into_iter()
@@ -1640,9 +1775,11 @@ unsafe extern "system" fn host_wnd_proc(
         WM_APP_POLL_DONE => {
             app.last_poll_completed = Instant::now();
             app.apply_latest_to_ui();
-            if app.available_update.is_some() && !app.update_installing {
-                app.maybe_start_silent_auto_update(hwnd);
-            } else if app.config.auto_check_updates
+            app.maybe_start_silent_auto_update(hwnd);
+            if app.config.auto_check_updates
+                && app
+                    .update_retry_at
+                    .is_none_or(|retry| Instant::now() >= retry)
                 && !app.update_checking
                 && !app.update_installing
                 && is_update_check_due(
@@ -1683,18 +1820,7 @@ unsafe extern "system" fn host_wnd_proc(
                         app.trigger_refresh();
                     }
                 }
-                WM_RBUTTONUP | WM_CONTEXTMENU => {
-                    if let Some(ref mut popup) = app.popup {
-                        popup.hide();
-                    }
-                    let (all_devs, _) = app.latest_all_devices();
-                    app.tray.show_context_menu(
-                        &app.config,
-                        &all_devs,
-                        app.available_update.as_ref(),
-                        app.update_checking,
-                    );
-                }
+                WM_RBUTTONUP | WM_CONTEXTMENU => app.show_tray_menu(hwnd),
                 WM_MBUTTONUP => app.trigger_refresh(),
                 NIN_BALLOONUSERCLICK
                     if app.last_balloon_was_update && app.available_update.is_some() =>
@@ -1720,16 +1846,7 @@ unsafe extern "system" fn host_wnd_proc(
             0
         }
         WM_APP_BAR_RIGHT_CLICK => {
-            if let Some(ref mut popup) = app.popup {
-                popup.hide();
-            }
-            let (all_devs, _) = app.latest_all_devices();
-            app.tray.show_context_menu(
-                &app.config,
-                &all_devs,
-                app.available_update.as_ref(),
-                app.update_checking,
-            );
+            app.show_tray_menu(hwnd);
             0
         }
         WM_APP_BAR_MIDDLE_CLICK | WM_APP_POPUP_REFRESH => {
@@ -1756,12 +1873,20 @@ unsafe extern "system" fn host_wnd_proc(
             }
             0
         }
+        WM_APP_POPUP_DEVICE_ACTION => {
+            while let Some((command, device_id)) =
+                app.popup.as_mut().and_then(PopupWindow::take_device_action)
+            {
+                app.handle_command(hwnd, command, Some(&device_id));
+            }
+            0
+        }
         WM_APP_POPUP_COMMAND => {
-            app.handle_command(hwnd, (wparam & 0xFFFF) as u32);
+            app.handle_command(hwnd, (wparam & 0xFFFF) as u32, None);
             0
         }
         WM_COMMAND => {
-            app.handle_command(hwnd, (wparam & 0xFFFF) as u32);
+            app.handle_command(hwnd, (wparam & 0xFFFF) as u32, None);
             0
         }
         WM_DEVICECHANGE => {

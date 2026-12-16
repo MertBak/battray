@@ -103,12 +103,12 @@ pub fn poll_power(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         }
     }
 
-    let mut seen_ups: HashSet<(u16, u16)> = HashSet::new();
+    let mut seen_ups: HashSet<&str> = HashSet::new();
     for entry in hid_devices {
         if entry.usage_page != 0x0084 || entry.feature_len < 2 {
             continue;
         }
-        if seen_ups.contains(&(entry.vid, entry.pid)) {
+        if seen_ups.contains(entry.physical_key()) {
             continue;
         }
         let Some(handle) = HidHandle::open_feature(&entry.path) else {
@@ -126,9 +126,9 @@ pub fn poll_power(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 } else {
                     entry.product.trim().to_string()
                 };
-                seen_ups.insert((entry.vid, entry.pid));
+                seen_ups.insert(entry.physical_key());
                 out.push(DeviceBattery {
-                    id: format!("ups:{:04x}:{:04x}", entry.vid, entry.pid),
+                    id: entry.stable_id(format!("ups:{:04x}:{:04x}", entry.vid, entry.pid)),
                     name,
                     kind: DeviceKind::Ups,
                     connection: ConnectionType::Usb,

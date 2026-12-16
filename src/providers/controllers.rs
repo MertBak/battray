@@ -105,7 +105,7 @@ fn poll_switch_pro(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         } else {
             "nintendo:2009:usb"
         };
-        if !seen_paths.insert(id_key) {
+        if seen_paths.contains(dev.physical_key()) {
             continue;
         }
 
@@ -129,13 +129,14 @@ fn poll_switch_pro(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             continue;
         };
 
+        seen_paths.insert(dev.physical_key());
         let name = if !dev.product.is_empty() {
             dev.product.clone()
         } else {
             "Nintendo Switch Pro Controller".to_string()
         };
         out.push(DeviceBattery {
-            id: id_key.to_string(),
+            id: dev.stable_id(id_key.to_string()),
             name,
             kind: DeviceKind::Gamepad,
             connection: if is_bt {
@@ -156,11 +157,9 @@ fn poll_switch_pro(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     out
 }
 
-pub fn poll_controllers(hid_devices: &[HidDeviceEntry], has_bt_xbox: bool) -> Vec<DeviceBattery> {
+pub fn poll_controllers(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = poll_switch_pro(hid_devices);
-    if !has_bt_xbox {
-        out.extend(poll_xinput_controllers());
-    }
+    out.extend(poll_xinput_controllers());
     out
 }
 

@@ -43,8 +43,8 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, HICON, MF_CHECKED,
     MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SM_CXSMICON,
-    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-    WM_NULL,
+    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_NULL,
 };
 
 use crate::config::{AppConfig, is_system_light_theme, promote_unconfigured_tray_icons};
@@ -265,15 +265,26 @@ impl TrayManager {
             nid.hIcon = new_hicon;
             copy_wide_into(&mut nid.szTip, tip);
 
-            if let Some(existing) = self.icons.get_mut(&uid) {
-                Shell_NotifyIconW(NIM_MODIFY, &nid);
-                if !existing.hicon.is_null() {
-                    DestroyIcon(existing.hicon);
-                }
-                existing.hicon = new_hicon;
+            let first = if self.icons.contains_key(&uid) {
+                NIM_MODIFY
             } else {
-                Shell_NotifyIconW(NIM_ADD, &nid);
-                self.icons.insert(uid, ActiveIcon { hicon: new_hicon });
+                NIM_ADD
+            };
+            let second = if first == NIM_MODIFY {
+                NIM_ADD
+            } else {
+                NIM_MODIFY
+            };
+            if Shell_NotifyIconW(first, &nid) == 0 && Shell_NotifyIconW(second, &nid) == 0 {
+                if !new_hicon.is_null() {
+                    DestroyIcon(new_hicon);
+                }
+                return;
+            }
+            if let Some(old) = self.icons.insert(uid, ActiveIcon { hicon: new_hicon })
+                && !old.hicon.is_null()
+            {
+                DestroyIcon(old.hicon);
             }
         }
     }
@@ -443,12 +454,12 @@ impl TrayManager {
         all_devices: &[DeviceBattery],
         available_update: Option<&UpdateInfo>,
         checking_updates: bool,
-    ) {
+    ) -> u32 {
         let s = tr();
         unsafe {
             let hmenu = CreatePopupMenu();
             if hmenu.is_null() {
-                return;
+                return 0;
             }
 
             let add_item = |menu, id: u32, label: &str, checked: bool| {
@@ -504,9 +515,9 @@ impl TrayManager {
             GetCursorPos(&mut pt);
 
             SetForegroundWindow(self.hwnd);
-            TrackPopupMenuEx(
+            let command = TrackPopupMenuEx(
                 hmenu,
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
+                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
                 pt.x,
                 pt.y,
                 self.hwnd,
@@ -514,6 +525,7 @@ impl TrayManager {
             );
             PostMessageW(self.hwnd, WM_NULL, 0, 0);
             DestroyMenu(hmenu);
+            command as u32
         }
     }
 

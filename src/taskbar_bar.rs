@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 
@@ -12,8 +12,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteDC,
     DeleteObject, DrawTextW, Ellipse, EnumDisplayMonitors, FW_SEMIBOLD, GetDC, GetMonitorInfoW,
     GetStockObject, GetWindowRgnBox, HDC, HMONITOR, HOLLOW_BRUSH, LineTo, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromWindow, MoveToEx, PS_SOLID, ReleaseDC, RoundRect, SelectObject,
-    SetBkMode, SetTextColor, TRANSPARENT,
+    MONITORINFO, MonitorFromRect, MonitorFromWindow, MoveToEx, PS_SOLID, ReleaseDC, RoundRect,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
@@ -27,16 +27,16 @@ use windows_sys::Win32::UI::Shell::{
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, FindWindowExW, FindWindowW,
-    GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetClassNameW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, FindWindowExW, GA_PARENT,
+    GW_CHILD, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetAncestor, GetClassNameW,
     GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowLongW, GetWindowRect,
     GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IDC_HAND, IsWindow, IsWindowVisible,
-    KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetParent, SetTimer, SetWindowLongPtrW,
-    SetWindowLongW, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINDOWPOS,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING,
-    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetParent, SetTimer,
+    SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow,
+    WINDOWPOS, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER,
+    WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::config::{TaskbarPosition, TaskbarScale, TaskbarStyle, is_system_light_theme};
@@ -618,7 +618,6 @@ struct BarState {
     glass_effect: bool,
     pulse_phase: bool,
     visible: bool,
-    intentionally_hiding: bool,
     hovered_chip: Option<usize>,
     tracking_mouse: bool,
     chip_rects: Vec<RECT>,
@@ -685,11 +684,8 @@ impl TaskbarWidget {
                 return None;
             }
 
-            let docked_parent = if enumerate_rustyfiles_taskbars().0.is_empty() {
-                try_dock_into_taskbar(hwnd, null_mut())
-            } else {
-                null_mut()
-            };
+            // The first redraw selects a specific monitor before choosing the shell.
+            let docked_parent = null_mut();
 
             let tip_class_w = to_wide(TIP_CLASS_NAME);
             let tip_wc = WNDCLASSW {
@@ -744,7 +740,6 @@ impl TaskbarWidget {
                 glass_effect: false,
                 pulse_phase: false,
                 visible: false,
-                intentionally_hiding: false,
                 hovered_chip: None,
                 tracking_mouse: false,
                 chip_rects: Vec::new(),
@@ -901,12 +896,10 @@ impl TaskbarWidget {
     pub fn hide(&mut self) {
         hide_hover_tooltip(self.hwnd, &mut self.state);
         if self.state.visible && self.is_alive() {
-            self.state.intentionally_hiding = true;
             self.state.visible = false;
             unsafe {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
-            self.state.intentionally_hiding = false;
         }
     }
 
@@ -928,13 +921,19 @@ impl TaskbarWidget {
             anchor.dpi,
         );
 
-        if anchor.is_explorer {
-            if self.state.docked_parent != tb_hwnd {
-                self.state.docked_parent = try_dock_into_taskbar(self.hwnd, tb_hwnd);
+        let parent = if anchor.is_explorer {
+            tb_hwnd
+        } else {
+            null_mut()
+        };
+        if self.state.docked_parent != parent {
+            if !self.state.docked_parent.is_null() {
+                undock_from_taskbar(self.hwnd);
+                self.state.docked_parent = null_mut();
             }
-        } else if !self.state.docked_parent.is_null() {
-            undock_from_taskbar(self.hwnd);
-            self.state.docked_parent = null_mut();
+            if !parent.is_null() {
+                self.state.docked_parent = try_dock_into_taskbar(self.hwnd, parent);
+            }
         }
 
         let is_docked = !self.state.docked_parent.is_null();
@@ -1199,27 +1198,18 @@ impl Drop for TaskbarWidget {
 /// Embed our layered widget directly as a `WS_CHILD` of `Shell_TrayWnd` (same proven technique
 /// used by TrafficMonitor on Windows 11). Living inside `Shell_TrayWnd`'s own DWM Z-order band
 /// ensures the widget never disappears when Volume, Network, Notifications, or Start Menu open.
-fn try_dock_into_taskbar(hwnd: HWND, target_tb: HWND) -> HWND {
+fn try_dock_into_taskbar(hwnd: HWND, tb: HWND) -> HWND {
     unsafe {
-        let tb = if !target_tb.is_null() {
-            target_tb
-        } else {
-            find_taskbar_anchor().map(|(h, ..)| h).unwrap_or(null_mut())
-        };
-        if tb.is_null() {
-            return null_mut();
-        }
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
         let child_style = (style & !WS_POPUP) | WS_CHILD | WS_CLIPSIBLINGS;
         SetWindowLongW(hwnd, GWL_STYLE, child_style as i32);
 
         let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_TOPMOST) as i32);
-
-        let prev = SetParent(hwnd, tb);
-        if prev.is_null() {
-            SetWindowLongW(hwnd, GWL_STYLE, ((style & !WS_CHILD) | WS_POPUP) as i32);
-            SetWindowLongW(hwnd, GWL_EXSTYLE, (ex | WS_EX_TOPMOST) as i32);
+        SetParent(hwnd, tb);
+        if GetAncestor(hwnd, GA_PARENT) != tb {
+            SetWindowLongW(hwnd, GWL_STYLE, style as i32);
+            SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
             return null_mut();
         }
         tb
@@ -1489,7 +1479,7 @@ fn visible_window_rect(hwnd: HWND, win_rc: &RECT) -> RECT {
     }
 }
 
-fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, bool) {
+fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, HashSet<isize>) {
     struct MonBucket {
         is_primary: bool,
         mon: RECT,
@@ -1500,7 +1490,7 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, bool) {
     struct Collect {
         buckets: HashMap<isize, MonBucket>,
         pid_cache: HashMap<u32, bool>,
-        saw_hidden: bool,
+        hidden_monitors: HashSet<isize>,
     }
 
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
@@ -1564,8 +1554,15 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, bool) {
         let glass = visible_window_rect(hwnd, &win_rc);
         let glass_h = glass.bottom - glass.top;
         let glass_w = glass.right - glass.left;
-        let win_h = win_rc.bottom - win_rc.top;
-        let win_w = win_rc.right - win_rc.left;
+        let hidden = unsafe { IsWindowVisible(hwnd) } == 0
+            || glass.top >= mi.rcMonitor.bottom - 4
+            || glass.bottom <= mi.rcMonitor.top + 4
+            || glass.left >= mi.rcMonitor.right - 4
+            || glass.right <= mi.rcMonitor.left + 4;
+        if hidden && cls.starts_with("rustyfiles.Dock") {
+            state.hidden_monitors.insert(hmon as isize);
+            return 1;
+        }
         let is_bottom = glass_w >= scale(24)
             && glass_h >= scale(18)
             && glass_h <= scale(180)
@@ -1609,15 +1606,8 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, bool) {
             return 1;
         };
 
-        if unsafe { IsWindowVisible(hwnd) } == 0
-            || glass.top >= mi.rcMonitor.bottom - 4
-            || glass.bottom <= mi.rcMonitor.top + 4
-            || glass.left >= mi.rcMonitor.right - 4
-            || glass.right <= mi.rcMonitor.left + 4
-        {
-            if win_h <= scale(220) || win_w <= scale(220) {
-                state.saw_hidden = true;
-            }
+        if hidden {
+            state.hidden_monitors.insert(hmon as isize);
             return 1;
         }
 
@@ -1647,19 +1637,19 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, bool) {
     let mut collect = Collect {
         buckets: HashMap::new(),
         pid_cache: HashMap::new(),
-        saw_hidden: false,
+        hidden_monitors: HashSet::new(),
     };
     unsafe {
         EnumWindows(Some(enum_cb), &mut collect as *mut _ as LPARAM);
     }
 
     let mut buckets: Vec<MonBucket> = collect.buckets.into_values().collect();
-    buckets.sort_by_key(|b| (!b.is_primary, b.mon.left));
+    buckets.sort_by_key(|b| (!b.is_primary, b.mon.left, b.mon.top));
     let anchors = buckets
         .into_iter()
         .filter_map(|b| build_rustyfiles_anchor(b.mon, b.work, b.dpi, &b.items))
         .collect();
-    (anchors, collect.saw_hidden)
+    (anchors, collect.hidden_monitors)
 }
 
 fn find_taskbar_anchor() -> Option<(HWND, RECT, RECT, u32)> {
@@ -1704,7 +1694,7 @@ fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
             dpi,
             is_explorer: true,
             has_backdrop: true,
-            dock_edge: DockEdge::Bottom,
+            dock_edge: explorer_edge(hwnd, &tb_rc),
         });
     }
     unsafe {
@@ -1734,7 +1724,7 @@ fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
                     dpi,
                     is_explorer: true,
                     has_backdrop: true,
-                    dock_edge: DockEdge::Bottom,
+                    dock_edge: explorer_edge(h, &rc),
                 });
             }
         }
@@ -1805,42 +1795,58 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
         .collect()
 }
 
-fn find_taskbar_for_monitor(monitor_idx: u8) -> Option<TaskbarAnchor> {
-    let (rf_list, rf_hidden) = enumerate_rustyfiles_taskbars();
-    let mut list = if !rf_list.is_empty() {
-        rf_list
-    } else {
-        enumerate_taskbars()
-    };
-    if list.is_empty() {
-        if rf_hidden {
-            return None;
-        }
-        list = enumerate_monitor_fallback_anchors();
+fn explorer_edge(hwnd: HWND, taskbar: &RECT) -> DockEdge {
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut info: MONITORINFO = unsafe { zeroed() };
+    info.cbSize = size_of::<MONITORINFO>() as u32;
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return DockEdge::Bottom;
     }
-    list.get(monitor_idx as usize)
-        .copied()
-        .or_else(|| list.into_iter().next())
+    dock_edge_for_rect(&info.rcMonitor, taskbar)
+}
+
+fn dock_edge_for_rect(monitor: &RECT, taskbar: &RECT) -> DockEdge {
+    if taskbar.right - taskbar.left < taskbar.bottom - taskbar.top {
+        if (taskbar.left - monitor.left).abs() <= (monitor.right - taskbar.right).abs() {
+            DockEdge::Left
+        } else {
+            DockEdge::Right
+        }
+    } else if (taskbar.top - monitor.top).abs() < (monitor.bottom - taskbar.bottom).abs() {
+        DockEdge::Top
+    } else {
+        DockEdge::Bottom
+    }
+}
+
+fn find_taskbar_for_monitor(monitor_idx: u8) -> Option<TaskbarAnchor> {
+    let monitors = enumerate_monitor_fallback_anchors();
+    let fallback = *monitors
+        .get(monitor_idx as usize)
+        .or_else(|| monitors.first())?;
+    let monitor = unsafe { MonitorFromRect(&fallback.tb_rc, MONITOR_DEFAULTTONEAREST) };
+    let on_monitor = |anchor: &TaskbarAnchor| unsafe {
+        MonitorFromWindow(anchor.hwnd, MONITOR_DEFAULTTONEAREST) == monitor
+    };
+    let (rustyfiles, hidden_monitors) = enumerate_rustyfiles_taskbars();
+    if let Some(anchor) = rustyfiles.into_iter().find(on_monitor) {
+        return Some(anchor);
+    }
+    if hidden_monitors.contains(&(monitor as isize)) {
+        return None;
+    }
+    enumerate_taskbars()
+        .into_iter()
+        .find(on_monitor)
+        .or(Some(fallback))
 }
 
 pub fn taskbar_monitor_count() -> usize {
-    let (rf_list, _) = enumerate_rustyfiles_taskbars();
-    if !rf_list.is_empty() {
-        return rf_list.len();
-    }
-    let n = enumerate_taskbars().len();
-    if n > 0 {
-        n
-    } else {
-        enumerate_monitor_fallback_anchors().len().max(1)
-    }
+    enumerate_monitor_fallback_anchors().len().max(1)
 }
 
 pub fn is_fullscreen_game_active() -> bool {
-    let tb = find_taskbar_for_monitor(0)
-        .map(|a| a.hwnd)
-        .unwrap_or_else(|| unsafe { FindWindowW(to_wide("Shell_TrayWnd").as_ptr(), null()) });
-    is_fullscreen_active(tb)
+    is_fullscreen_active(null_mut())
 }
 
 fn is_taskbar_hidden(tb_hwnd: HWND, tb_rc: &RECT) -> bool {
@@ -2980,6 +2986,25 @@ unsafe extern "system" fn bar_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_WINDOWPOSCHANGING && lparam != 0 {
+        unsafe {
+            let wp = &mut *(lparam as *mut WINDOWPOS);
+            if wp.flags & (SWP_NOZORDER | SWP_HIDEWINDOW) == 0 && IsWindowVisible(hwnd) != 0 {
+                wp.hwndInsertAfter = if GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CHILD != 0 {
+                    HWND_TOP
+                } else {
+                    HWND_TOPMOST
+                };
+            }
+        }
+        return 0;
+    }
+    if !matches!(
+        msg,
+        WM_MOUSEMOVE | WM_MOUSELEAVE | WM_TIMER | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP
+    ) {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut BarState };
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
@@ -2987,21 +3012,6 @@ unsafe extern "system" fn bar_wnd_proc(
     let state = unsafe { &mut *ptr };
 
     match msg {
-        WM_WINDOWPOSCHANGING => {
-            if !state.intentionally_hiding && state.visible && lparam != 0 {
-                unsafe {
-                    let wp = &mut *(lparam as *mut WINDOWPOS);
-                    if (wp.flags & SWP_NOZORDER) == 0 {
-                        wp.hwndInsertAfter = if state.docked_parent.is_null() {
-                            HWND_TOPMOST
-                        } else {
-                            HWND_TOP
-                        };
-                    }
-                }
-            }
-            0
-        }
         WM_MOUSEMOVE => {
             if !state.tracking_mouse {
                 state.tracking_mouse = true;
@@ -3439,5 +3449,96 @@ mod tests {
         assert!(downsample_2x(&[], 8, 8).is_empty());
         assert!(downsample_2x(&[0u8; 16], 8, 8).is_empty());
         assert!(downsample_2x(&[0u8; 16], 1, 1).is_empty());
+    }
+
+    #[test]
+    fn explorer_detects_all_dock_edges_on_offset_monitor() {
+        let monitor = RECT {
+            left: -1920,
+            top: -100,
+            right: 0,
+            bottom: 980,
+        };
+        let cases = [
+            (
+                RECT {
+                    bottom: -52,
+                    ..monitor
+                },
+                DockEdge::Top,
+            ),
+            (
+                RECT {
+                    top: 932,
+                    ..monitor
+                },
+                DockEdge::Bottom,
+            ),
+            (
+                RECT {
+                    right: -1872,
+                    ..monitor
+                },
+                DockEdge::Left,
+            ),
+            (
+                RECT {
+                    left: -48,
+                    ..monitor
+                },
+                DockEdge::Right,
+            ),
+        ];
+        for (bar, expected) in cases {
+            assert_eq!(dock_edge_for_rect(&monitor, &bar), expected);
+        }
+    }
+    #[test]
+    fn rustyfiles_glass_band_anchors_on_all_four_edges_at_high_dpi() {
+        let mon = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let cases = [
+            (RECT { bottom: 72, ..mon }, DockEdge::Top),
+            (RECT { top: 1008, ..mon }, DockEdge::Bottom),
+            (
+                RECT {
+                    right: -1836,
+                    ..mon
+                },
+                DockEdge::Left,
+            ),
+            (RECT { left: -84, ..mon }, DockEdge::Right),
+        ];
+        for (glass, edge) in cases {
+            let anchor = build_rustyfiles_anchor(
+                mon,
+                mon,
+                144,
+                &[RustyDockWin {
+                    hwnd: null_mut(),
+                    glass,
+                    is_backdrop: true,
+                    edge,
+                }],
+            )
+            .expect("glass dock should produce an anchor");
+            assert_eq!(anchor.dock_edge, edge);
+            assert_eq!(anchor.dpi, 144);
+            assert!(anchor.has_backdrop);
+            assert!(!anchor.is_explorer);
+            assert_eq!(
+                (
+                    anchor.tb_rc.left,
+                    anchor.tb_rc.top,
+                    anchor.tb_rc.right,
+                    anchor.tb_rc.bottom
+                ),
+                (glass.left, glass.top, glass.right, glass.bottom)
+            );
+        }
     }
 }

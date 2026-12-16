@@ -1,7 +1,10 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::mem::{size_of, zeroed};
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -15,8 +18,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint,
     FW_BOLD, FW_NORMAL, FW_SEMIBOLD, FillRect, GetMonitorInfoW, GetStockObject, HDC, HOLLOW_BRUSH,
     IntersectClipRect, InvalidateRect, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, MoveToEx, PAINTSTRUCT, PS_SOLID, RestoreDC, RoundRect, SRCCOPY, SaveDC,
-    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    MonitorFromPoint, MonitorFromWindow, MoveToEx, PAINTSTRUCT, PS_SOLID, RestoreDC, RoundRect,
+    SRCCOPY, SaveDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -25,8 +28,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowLongW, IDC_ARROW,
     IDC_HAND, IsWindow, LWA_ALPHA, LoadCursorW, MoveWindow, PostMessageW, RegisterClassW, SW_HIDE,
     SW_SHOW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
-    SetWindowLongW, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED,
+    SetWindowLongW, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -66,6 +69,8 @@ pub const WM_APP_POPUP_REFRESH: u32 = 0x8000 + 20;
 pub const WM_APP_POPUP_TOGGLE_BAR: u32 = 0x8000 + 21;
 pub const WM_APP_POPUP_PIN_DEVICE: u32 = 0x8000 + 22;
 pub const WM_APP_POPUP_COMMAND: u32 = 0x8000 + 23;
+pub const WM_APP_POPUP_DEVICE_ACTION: u32 = 0x8000 + 24;
+const WM_APP_POPUP_LAYOUT: u32 = 0x8000 + 25;
 
 const POPUP_CLASS_NAME: &str = "BatTrayPopupWndClass";
 
@@ -298,7 +303,8 @@ struct PopupState {
     card_expand_rects: Vec<Option<RECT>>,
     card_hide_rects: Vec<Option<RECT>>,
     setting_hits: Vec<HitBox>,
-    clicked_pin_index: Option<usize>,
+    clicked_pin_id: Option<String>,
+    device_actions: VecDeque<(u32, String)>,
     scroll_y: i32,
     max_scroll_y: i32,
     cards_clip_top: i32,
@@ -307,7 +313,7 @@ struct PopupState {
 
 pub struct PopupWindow {
     pub hwnd: HWND,
-    state: Box<PopupState>,
+    state: Rc<RefCell<PopupState>>,
 }
 
 impl PopupWindow {
@@ -347,7 +353,7 @@ impl PopupWindow {
                 return None;
             }
 
-            let mut state = Box::new(PopupState {
+            let state = Rc::new(RefCell::new(PopupState {
                 owner_hwnd,
                 view: PopupView::Devices,
                 settings_tab: SettingsTab::Appearance,
@@ -378,14 +384,15 @@ impl PopupWindow {
                 card_expand_rects: Vec::new(),
                 card_hide_rects: Vec::new(),
                 setting_hits: Vec::new(),
-                clicked_pin_index: None,
+                clicked_pin_id: None,
+                device_actions: VecDeque::new(),
                 scroll_y: 0,
                 max_scroll_y: 0,
                 cards_clip_top: 0,
                 cards_clip_bottom: 0,
-            });
+            }));
 
-            let ptr = &mut *state as *mut PopupState as isize;
+            let ptr = Rc::as_ptr(&state) as isize;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
             apply_dwm_style(hwnd, !is_apps_light_theme(), false);
 
@@ -406,61 +413,72 @@ impl PopupWindow {
         installing_update: bool,
         monitor_count: usize,
     ) {
-        self.state.devices = devices.to_vec();
-        self.state.device_stats = device_stats.clone();
-        self.state.config = cfg.clone();
-        self.state.last_updated = last_updated.to_string();
-        self.state.autostart_on = autostart_on;
-        self.state.available_update = available_update.cloned();
-        self.state.checking_updates = checking_updates;
-        self.state.installing_update = installing_update;
-        self.state.monitor_count = monitor_count.max(1);
-
-        if self.state.visible {
-            apply_dwm_style(
-                self.hwnd,
-                !ThemeColors::for_pref(self.state.config.theme, self.state.config.accent).light,
-                self.state.config.glass_effect,
-            );
-            self.reposition_near_tray(false);
-            unsafe {
-                InvalidateRect(self.hwnd, null(), 0);
-            }
+        let style = {
+            let mut state = self.state.borrow_mut();
+            state.devices = devices.to_vec();
+            state.device_stats = device_stats.clone();
+            state.config = cfg.clone();
+            state.last_updated = last_updated.to_string();
+            state.autostart_on = autostart_on;
+            state.available_update = available_update.cloned();
+            state.checking_updates = checking_updates;
+            state.installing_update = installing_update;
+            state.monitor_count = monitor_count.max(1);
+            state.visible.then(|| {
+                (
+                    !ThemeColors::for_pref(cfg.theme, cfg.accent).light,
+                    cfg.glass_effect,
+                )
+            })
+        };
+        if let Some((dark, glass)) = style {
+            apply_dwm_style(self.hwnd, dark, glass);
+            reposition_popup_hwnd(self.hwnd, &self.state, false);
         }
     }
 
     pub fn take_clicked_pin_device_id(&mut self) -> Option<String> {
-        let idx = self.state.clicked_pin_index.take()?;
-        self.state.devices.get(idx).map(|d| d.id.clone())
+        self.state.borrow_mut().clicked_pin_id.take()
+    }
+
+    pub fn take_device_action(&mut self) -> Option<(u32, String)> {
+        self.state.borrow_mut().device_actions.pop_front()
     }
 
     pub fn toggle(&mut self) {
-        if self.state.visible {
+        let (visible, recently_hidden) = {
+            let state = self.state.borrow();
+            (
+                state.visible,
+                state.last_hidden_at.elapsed() < Duration::from_millis(240),
+            )
+        };
+        if visible {
             self.hide();
-            return;
+        } else if !recently_hidden {
+            self.state.borrow_mut().view = PopupView::Devices;
+            self.show();
         }
-        if self.state.last_hidden_at.elapsed() < Duration::from_millis(240) {
-            return;
-        }
-        self.state.view = PopupView::Devices;
-        self.show();
     }
 
     pub fn show_settings(&mut self) {
-        self.state.view = PopupView::Settings;
+        self.state.borrow_mut().view = PopupView::Settings;
         self.show();
     }
 
-    pub fn show(&mut self) {
-        self.state.hover = HoverTarget::None;
-        self.state.scroll_y = 0;
-        apply_dwm_style(
-            self.hwnd,
-            !ThemeColors::for_pref(self.state.config.theme, self.state.config.accent).light,
-            self.state.config.glass_effect,
-        );
-        self.reposition_near_tray(true);
-        self.state.visible = true;
+    fn show(&mut self) {
+        let (dark, glass) = {
+            let mut state = self.state.borrow_mut();
+            state.hover = HoverTarget::None;
+            state.scroll_y = 0;
+            state.visible = true;
+            (
+                !ThemeColors::for_pref(state.config.theme, state.config.accent).light,
+                state.config.glass_effect,
+            )
+        };
+        apply_dwm_style(self.hwnd, dark, glass);
+        reposition_popup_hwnd(self.hwnd, &self.state, true);
         unsafe {
             ShowWindow(self.hwnd, SW_SHOW);
             SetForegroundWindow(self.hwnd);
@@ -469,15 +487,14 @@ impl PopupWindow {
     }
 
     pub fn hide(&mut self) {
-        self.state.visible = false;
-        self.state.last_hidden_at = Instant::now();
+        {
+            let mut state = self.state.borrow_mut();
+            state.visible = false;
+            state.last_hidden_at = Instant::now();
+        }
         unsafe {
             ShowWindow(self.hwnd, SW_HIDE);
         }
-    }
-
-    fn reposition_near_tray(&self, use_cursor: bool) {
-        reposition_popup_hwnd(self.hwnd, &self.state, use_cursor);
     }
 }
 
@@ -519,24 +536,28 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
                     .sum();
                 sum_cards + ((count as i32 - 1).max(0)) * gap
             };
-            let cap = s(740).min(max_h_limit.max(s(260)));
+            let cap = s(740).min(max_h_limit.max(1));
             let total_h = (header_h + pad_v + body_h + pad_v + footer_h).min(cap);
             (width, total_h)
         }
-        PopupView::Settings => {
-            let extra_mon = if state.monitor_count > 1 { s(34) } else { 0 };
-            let extra_hidden = if !state.config.hidden_devices.is_empty() {
-                s(34)
-            } else {
-                0
-            };
-            let total_h = match state.settings_tab {
-                SettingsTab::Appearance => s(520) + extra_mon,
-                SettingsTab::Notifications => s(382),
-                SettingsTab::System => s(412) + extra_hidden,
-            };
-            (width, total_h)
-        }
+        PopupView::Settings => (
+            width,
+            settings_content_height(state, &s).min(max_h_limit.max(1)),
+        ),
+    }
+}
+
+fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
+    let extra_mon = if state.monitor_count > 1 { s(34) } else { 0 };
+    let extra_hidden = if state.config.hidden_devices.is_empty() {
+        0
+    } else {
+        s(34)
+    };
+    match state.settings_tab {
+        SettingsTab::Appearance => s(520) + extra_mon,
+        SettingsTab::Notifications => s(382),
+        SettingsTab::System => s(412) + extra_hidden,
     }
 }
 
@@ -571,7 +592,7 @@ fn compute_popup_rect_pos(
     (x, y)
 }
 
-fn reposition_popup_hwnd(hwnd: HWND, state: &PopupState, use_cursor: bool) {
+fn reposition_popup_hwnd(hwnd: HWND, state: &RefCell<PopupState>, use_cursor: bool) {
     unsafe {
         let dpi = GetDpiForWindow(hwnd).max(96);
         let margin = ((12.0 * dpi as f32) / 96.0).round() as i32;
@@ -579,13 +600,24 @@ fn reposition_popup_hwnd(hwnd: HWND, state: &PopupState, use_cursor: bool) {
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
 
-        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        let hmon = if use_cursor {
+            MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        };
         let mut mi: MONITORINFO = zeroed();
         mi.cbSize = size_of::<MONITORINFO>() as u32;
-        GetMonitorInfoW(hmon, &mut mi);
+        if GetMonitorInfoW(hmon, &mut mi) == 0 {
+            return;
+        }
         let wa = mi.rcWork;
         let max_h_limit = wa.bottom - wa.top - margin * 2;
-        let (w, h) = compute_popup_size(state, dpi, max_h_limit);
+        let Ok(state_ref) = state.try_borrow() else {
+            return;
+        };
+        let (w, h) = compute_popup_size(&state_ref, dpi, max_h_limit);
+        drop(state_ref);
+        let w = w.min((wa.right - wa.left - margin * 2).max(1));
 
         let mut cur_rc: RECT = zeroed();
         let cur_opt =
@@ -593,7 +625,12 @@ fn reposition_popup_hwnd(hwnd: HWND, state: &PopupState, use_cursor: bool) {
                 .then_some(cur_rc);
         let (x, y) = compute_popup_rect_pos(wa, pt, cur_opt, w, h, margin, use_cursor);
 
-        MoveWindow(hwnd, x, y, w, h, 1);
+        if cur_opt.is_none_or(|r| {
+            r.left != x || r.top != y || r.right - r.left != w || r.bottom - r.top != h
+        }) {
+            MoveWindow(hwnd, x, y, w, h, 0);
+        }
+        InvalidateRect(hwnd, null(), 0);
     }
 }
 
@@ -652,11 +689,23 @@ unsafe extern "system" fn popup_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PopupState };
+    let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<PopupState> };
     if state_ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
-    let state = unsafe { &mut *state_ptr };
+    let state_cell = unsafe { &*state_ptr };
+    if msg == WM_APP_POPUP_LAYOUT {
+        reposition_popup_hwnd(hwnd, state_cell, false);
+        return 0;
+    }
+    if msg == WM_DPICHANGED {
+        unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
+        return 0;
+    }
+    let Ok(mut state) = state_cell.try_borrow_mut() else {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    };
+    let state = &mut *state;
 
     match msg {
         WM_ERASEBKGND => 1,
@@ -674,11 +723,9 @@ unsafe extern "system" fn popup_wnd_proc(
             if wparam == VK_ESCAPE {
                 if state.view == PopupView::Settings {
                     state.view = PopupView::Devices;
+                    state.scroll_y = 0;
                     state.hover = HoverTarget::None;
-                    reposition_popup_hwnd(hwnd, state, false);
-                    unsafe {
-                        InvalidateRect(hwnd, null(), 0);
-                    }
+                    unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                 } else {
                     state.visible = false;
                     state.last_hidden_at = Instant::now();
@@ -718,76 +765,32 @@ unsafe extern "system" fn popup_wnd_proc(
                 },
                 HoverTarget::SettingsBtn => {
                     state.view = PopupView::Settings;
+                    state.scroll_y = 0;
                     state.hover = HoverTarget::None;
-                    reposition_popup_hwnd(hwnd, state, false);
-                    unsafe {
-                        InvalidateRect(hwnd, null(), 0);
-                    }
+                    unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                 }
                 HoverTarget::BackBtn => {
                     state.view = PopupView::Devices;
+                    state.scroll_y = 0;
                     state.hover = HoverTarget::None;
-                    reposition_popup_hwnd(hwnd, state, false);
-                    unsafe {
-                        InvalidateRect(hwnd, null(), 0);
-                    }
+                    unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                 }
                 HoverTarget::MultiToggle => unsafe {
                     PostMessageW(state.owner_hwnd, WM_APP_POPUP_TOGGLE_BAR, 0, 0);
                 },
-                HoverTarget::CardUp(idx) => unsafe {
-                    PostMessageW(
-                        state.owner_hwnd,
-                        WM_APP_POPUP_COMMAND,
-                        (CMD_DEV_UP_BASE + idx as u32) as usize,
-                        0,
-                    );
-                },
-                HoverTarget::CardDown(idx) => unsafe {
-                    PostMessageW(
-                        state.owner_hwnd,
-                        WM_APP_POPUP_COMMAND,
-                        (CMD_DEV_DOWN_BASE + idx as u32) as usize,
-                        0,
-                    );
-                },
+                HoverTarget::CardUp(idx) => post_device_action(state, idx, CMD_DEV_UP_BASE),
+                HoverTarget::CardDown(idx) => post_device_action(state, idx, CMD_DEV_DOWN_BASE),
                 HoverTarget::CardRename(idx) => {
+                    post_device_action(state, idx, CMD_DEV_RENAME_BASE);
                     state.visible = false;
                     state.last_hidden_at = Instant::now();
                     unsafe {
                         ShowWindow(hwnd, SW_HIDE);
-                        PostMessageW(
-                            state.owner_hwnd,
-                            WM_APP_POPUP_COMMAND,
-                            (CMD_DEV_RENAME_BASE + idx as u32) as usize,
-                            0,
-                        );
                     }
                 }
-                HoverTarget::CardIcon(idx) => unsafe {
-                    PostMessageW(
-                        state.owner_hwnd,
-                        WM_APP_POPUP_COMMAND,
-                        (CMD_DEV_ICON_BASE + idx as u32) as usize,
-                        0,
-                    );
-                },
-                HoverTarget::CardHide(idx) => unsafe {
-                    PostMessageW(
-                        state.owner_hwnd,
-                        WM_APP_POPUP_COMMAND,
-                        (CMD_DEV_HIDE_BASE + idx as u32) as usize,
-                        0,
-                    );
-                },
-                HoverTarget::CardThresh(idx) => unsafe {
-                    PostMessageW(
-                        state.owner_hwnd,
-                        WM_APP_POPUP_COMMAND,
-                        (CMD_DEV_THRESH_BASE + idx as u32) as usize,
-                        0,
-                    );
-                },
+                HoverTarget::CardIcon(idx) => post_device_action(state, idx, CMD_DEV_ICON_BASE),
+                HoverTarget::CardHide(idx) => post_device_action(state, idx, CMD_DEV_HIDE_BASE),
+                HoverTarget::CardThresh(idx) => post_device_action(state, idx, CMD_DEV_THRESH_BASE),
                 HoverTarget::CardExpand(idx) => {
                     if let Some(dev) = state.devices.get(idx) {
                         if state.expanded_device_id.as_deref() == Some(dev.id.as_str()) {
@@ -796,24 +799,19 @@ unsafe extern "system" fn popup_wnd_proc(
                             state.expanded_device_id = Some(dev.id.clone());
                         }
                         state.hover = HoverTarget::None;
-                        reposition_popup_hwnd(hwnd, state, false);
-                        unsafe {
-                            InvalidateRect(hwnd, null(), 0);
-                        }
+                        unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                     }
                 }
                 HoverTarget::SettingsTab(tab) => {
                     if state.settings_tab != tab {
                         state.settings_tab = tab;
+                        state.scroll_y = 0;
                         state.hover = HoverTarget::None;
-                        reposition_popup_hwnd(hwnd, state, false);
-                        unsafe {
-                            InvalidateRect(hwnd, null(), 0);
-                        }
+                        unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                     }
                 }
                 HoverTarget::Card(idx) => {
-                    state.clicked_pin_index = Some(idx);
+                    state.clicked_pin_id = state.devices.get(idx).map(|dev| dev.id.clone());
                     unsafe {
                         PostMessageW(state.owner_hwnd, WM_APP_POPUP_PIN_DEVICE, idx, 0);
                     }
@@ -838,7 +836,7 @@ unsafe extern "system" fn popup_wnd_proc(
             0
         }
         WM_MOUSEWHEEL => {
-            if state.view == PopupView::Devices && state.max_scroll_y > 0 {
+            if state.max_scroll_y > 0 {
                 let delta = ((wparam >> 16) as u16 as i16) as i32;
                 let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
                 let step = ((36.0 * dpi as f32) / 96.0).round() as i32;
@@ -860,6 +858,14 @@ unsafe extern "system" fn popup_wnd_proc(
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn post_device_action(state: &mut PopupState, index: usize, command: u32) {
+    if let Some(device) = state.devices.get(index)
+        && unsafe { PostMessageW(state.owner_hwnd, WM_APP_POPUP_DEVICE_ACTION, 0, 0) } != 0
+    {
+        state.device_actions.push_back((command, device.id.clone()));
     }
 }
 
@@ -2282,6 +2288,14 @@ unsafe fn paint_settings_view(
             y += s(34);
         }
 
+        let body_top = y;
+        let body_bottom = (h - s(44)).max(body_top);
+        state.max_scroll_y = (settings_content_height(state, s) - h).max(0);
+        state.scroll_y = state.scroll_y.clamp(0, state.max_scroll_y);
+        y -= state.scroll_y;
+        let saved_dc = SaveDC(mem_dc);
+        IntersectClipRect(mem_dc, 0, body_top, w, body_bottom);
+
         fn push_hit(hits: &mut Vec<HitBox>, rect: RECT, cmd_id: u32, hides_popup: bool) -> usize {
             let idx = hits.len();
             hits.push(HitBox {
@@ -3325,6 +3339,13 @@ unsafe fn paint_settings_view(
             }
         }
 
+        RestoreDC(mem_dc, saved_dc);
+        // Keep hit boxes in the visible portion of the scrollable settings.
+        for hit in &mut state.setting_hits {
+            hit.rect.top = hit.rect.top.max(body_top);
+            hit.rect.bottom = hit.rect.bottom.min(body_bottom);
+        }
+
         // Footer: Left = Report Device, Right = Update / Check for Updates
         let footer_gap = s(8);
         let rep_w = s(112);
@@ -3467,7 +3488,8 @@ mod tests {
             card_expand_rects: Vec::new(),
             card_hide_rects: Vec::new(),
             setting_hits: Vec::new(),
-            clicked_pin_index: None,
+            clicked_pin_id: None,
+            device_actions: VecDeque::new(),
             scroll_y: 0,
             max_scroll_y: 0,
             cards_clip_top: 0,
@@ -3492,5 +3514,8 @@ mod tests {
         assert_eq!(h_large, 740);
         let (_, h_short) = compute_popup_size(&st, 96, 540);
         assert_eq!(h_short, 540);
+        st.view = PopupView::Settings;
+        let (_, settings_height) = compute_popup_size(&st, 144, 650);
+        assert_eq!(settings_height, 650);
     }
 }

@@ -1,13 +1,27 @@
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
+use std::fs;
 use std::mem::size_of;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS,
     WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER,
     WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
     WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
     WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, OpenProcess, PROCESS_SYNCHRONIZE,
+    SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -601,6 +615,7 @@ pub fn cleanup_old_binary() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    cleanup_update_stages(&exe);
     let mut old_os = exe.into_os_string();
     old_os.push(".old");
     let old_path = std::path::PathBuf::from(old_os);
@@ -629,8 +644,175 @@ pub fn is_update_check_due(now: u64, last: u64, interval_secs: u64) -> bool {
         || last > now.saturating_add(interval_secs)
 }
 
-/// Download `battray.exe` and `SHA256SUMS.txt` from GitHub Releases, verify SHA-256,
-/// atomically swap the running executable, and relaunch with `--wait-update`.
+const STAGE_SUFFIX: &str = "stage.exe";
+
+fn update_event_name(token: &str, phase: &str) -> Vec<u16> {
+    to_wide(&format!("Local\\BatTray.Update.{token}.{phase}"))
+}
+
+struct UpdateHandle(HANDLE);
+
+impl UpdateHandle {
+    fn new(handle: HANDLE) -> Option<Self> {
+        (!handle.is_null()).then_some(Self(handle))
+    }
+
+    fn event(token: &str, phase: &str) -> Option<Self> {
+        let name = update_event_name(token, phase);
+        Self::new(unsafe { CreateEventW(null(), 1, 0, name.as_ptr()) })
+    }
+
+    fn wait_for_child(&self, child: &Child, timeout: u32) -> bool {
+        let handles = [self.0, child.as_raw_handle().cast()];
+        unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for UpdateHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+fn update_path(exe: &Path, token: &str, role: &str) -> PathBuf {
+    let mut path = exe.as_os_str().to_os_string();
+    path.push(format!(".update-{token}.{role}"));
+    PathBuf::from(path)
+}
+
+fn update_target(stage: &Path, token: &str) -> Option<PathBuf> {
+    let (pid, nonce) = token.split_once('-')?;
+    pid.parse::<u32>().ok()?;
+    nonce.parse::<u128>().ok()?;
+    let path: Vec<u16> = stage.as_os_str().encode_wide().collect();
+    let suffix: Vec<u16> = format!(".update-{token}.{STAGE_SUFFIX}")
+        .encode_utf16()
+        .collect();
+    let name = path.strip_suffix(suffix.as_slice())?;
+    if name.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(OsString::from_wide(name)))
+}
+
+fn move_over(from: &Path, to: &Path) -> bool {
+    let from: Vec<u16> = from.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<u16> = to.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        ) != 0
+    }
+}
+
+fn signal_update_event(token: &str, phase: &str) -> bool {
+    let name = update_event_name(token, phase);
+    UpdateHandle::new(unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) })
+        .is_some_and(|event| unsafe { SetEvent(event.0) != 0 })
+}
+
+pub fn signal_update_ready(token: &str) {
+    let _ = signal_update_event(token, "installed");
+}
+
+fn restart_installed(exe: &Path) {
+    let _ = Command::new(exe).arg("--wait-update").spawn();
+}
+
+/// The staged copy waits for the old image to close, replaces it, and verifies
+/// that the new process has initialized the UI before discarding the backup.
+pub fn apply_staged_update(token: &str) -> bool {
+    let Ok(stage) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(exe) = update_target(&stage, token) else {
+        return false;
+    };
+    let Some(parent_pid) = token
+        .split_once('-')
+        .and_then(|(pid, _)| pid.parse::<u32>().ok())
+    else {
+        return false;
+    };
+    let Some(parent) =
+        UpdateHandle::new(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, parent_pid) })
+    else {
+        return false;
+    };
+    let Some(ready) = UpdateHandle::event(token, "installed") else {
+        return false;
+    };
+    let backup = update_path(&exe, token, "backup");
+    let replacement = update_path(&exe, token, "replacement");
+    // Prepare both complete files before letting the running instance exit.
+    if fs::copy(&exe, &backup).is_err()
+        || fs::copy(&stage, &replacement).is_err()
+        || !signal_update_event(token, "staged")
+    {
+        let _ = fs::remove_file(&backup);
+        let _ = fs::remove_file(&replacement);
+        return false;
+    }
+    if unsafe { WaitForSingleObject(parent.0, INFINITE) } != WAIT_OBJECT_0 {
+        return false;
+    }
+
+    if !move_over(&replacement, &exe) {
+        let _ = fs::remove_file(&replacement);
+        let _ = fs::remove_file(&backup);
+        restart_installed(&exe);
+        return false;
+    }
+
+    if let Ok(mut child) = Command::new(&exe)
+        .args(["--wait-update", "--update-ready", token])
+        .spawn()
+    {
+        if ready.wait_for_child(&child, 45_000) {
+            let _ = fs::remove_file(&backup);
+            return true;
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    for _ in 0..10 {
+        if move_over(&backup, &exe) {
+            restart_installed(&exe);
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    // Preserve the complete backup when an external file lock prevents rollback.
+    false
+}
+
+fn cleanup_update_stages(exe: &Path) {
+    let (Some(dir), Some(name)) = (exe.parent(), exe.file_name().and_then(|name| name.to_str()))
+    else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let prefix = format!("{name}.update-");
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let token = file_name
+            .to_str()
+            .and_then(|file| file.strip_prefix(&prefix))
+            .and_then(|rest| rest.strip_suffix(".stage.exe"));
+        if token.is_some_and(|token| update_target(&entry.path(), token).is_some()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Download and verify a release before transferring control to the staged executable.
 pub fn download_and_install_update(info: &UpdateInfo) -> SelfUpdateResult {
     let Ok(current_exe) = std::env::current_exe() else {
         return SelfUpdateResult::Failed;
@@ -682,41 +864,35 @@ pub fn download_and_install_update(info: &UpdateInfo) -> SelfUpdateResult {
         return SelfUpdateResult::Failed;
     }
 
-    let mut new_os = current_exe.clone().into_os_string();
-    new_os.push(".new");
-    let new_path = std::path::PathBuf::from(new_os);
-
-    let mut old_os = current_exe.clone().into_os_string();
-    old_os.push(".old");
-    let old_path = std::path::PathBuf::from(old_os);
-
-    if std::fs::write(&new_path, &exe_bytes).is_err() {
-        let _ = std::fs::remove_file(&new_path);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let token = format!("{}-{nonce}", std::process::id());
+    let stage = update_path(&current_exe, &token, STAGE_SUFFIX);
+    let Some(staged) = UpdateHandle::event(&token, "staged") else {
+        return SelfUpdateResult::Failed;
+    };
+    if fs::write(&stage, &exe_bytes).is_err() {
+        let _ = fs::remove_file(&stage);
         return SelfUpdateResult::Failed;
     }
-    let _ = std::fs::remove_file(&old_path);
-
-    if std::fs::rename(&current_exe, &old_path).is_err() {
-        let _ = std::fs::remove_file(&new_path);
-        return SelfUpdateResult::Failed;
-    }
-    if std::fs::rename(&new_path, &current_exe).is_err() {
-        let _ = std::fs::rename(&old_path, &current_exe);
-        let _ = std::fs::remove_file(&new_path);
-        return SelfUpdateResult::Failed;
-    }
-
-    if std::process::Command::new(&current_exe)
-        .arg("--wait-update")
+    if let Ok(mut child) = Command::new(&stage)
+        .args(["--apply-update", &token])
         .spawn()
-        .is_ok()
     {
-        SelfUpdateResult::Restarting
-    } else {
-        let _ = std::fs::remove_file(&current_exe);
-        let _ = std::fs::rename(&old_path, &current_exe);
-        SelfUpdateResult::Failed
+        if staged.wait_for_child(&child, 15_000) {
+            return SelfUpdateResult::Restarting;
+        }
+        if unsafe { WaitForSingleObject(child.as_raw_handle().cast(), 0) } == WAIT_TIMEOUT {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
     }
+    let _ = fs::remove_file(&stage);
+    let _ = fs::remove_file(update_path(&current_exe, &token, "backup"));
+    let _ = fs::remove_file(update_path(&current_exe, &token, "replacement"));
+    SelfUpdateResult::Failed
 }
 
 #[cfg(test)]
@@ -797,5 +973,35 @@ mod tests {
         assert!(is_update_check_due(22_600, 1_000, interval));
         assert!(is_update_check_due(30_000, 1_000, interval));
         assert!(is_update_check_due(1_000, 30_000, interval));
+    }
+
+    #[test]
+    fn staged_update_resolves_only_its_original_executable() {
+        let exe = Path::new(r"C:\Program Files\BatTray\Píl İzleyici.exe");
+        let stage = update_path(exe, "12-34", STAGE_SUFFIX);
+        assert_eq!(update_target(&stage, "12-34").as_deref(), Some(exe));
+        assert!(update_target(&stage, "21-34").is_none());
+        assert!(update_target(&stage, "12-?").is_none());
+        assert!(update_target(exe, "12-34").is_none());
+    }
+
+    #[test]
+    fn replacement_and_rollback_keep_the_executable_path() {
+        let root = std::env::temp_dir().join(format!("battray-update-test-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let exe = root.join("app.exe");
+        let backup = root.join("backup");
+        let replacement = root.join("replacement");
+        fs::write(&exe, b"old").unwrap();
+        fs::copy(&exe, &backup).unwrap();
+        assert!(!move_over(&replacement, &exe));
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
+        fs::write(&replacement, b"new").unwrap();
+        assert!(move_over(&replacement, &exe));
+        assert_eq!(fs::read(&exe).unwrap(), b"new");
+        assert!(move_over(&backup, &exe));
+        assert_eq!(fs::read(&exe).unwrap(), b"old");
+        fs::remove_file(&exe).unwrap();
+        fs::remove_dir(&root).unwrap();
     }
 }

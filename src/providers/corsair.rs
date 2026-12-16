@@ -293,7 +293,7 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut seen_pids = HashSet::new();
     let mut resolved_mouse_pids = HashSet::new();
-    let mut sleeping_mice: Vec<(u16, DeviceBattery)> = Vec::new();
+    let mut sleeping_mice: Vec<(&str, DeviceBattery)> = Vec::new();
 
     for dev in hid_devices {
         if dev.vid != CORSAIR_VID {
@@ -305,7 +305,7 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             if dev.usage_page != 0xFFC5 || dev.usage != 0x0001 {
                 continue;
             }
-            if !seen_pids.insert(dev.pid) {
+            if !seen_pids.insert(dev.physical_key()) {
                 continue;
             }
             if let Some((percent, status)) = poll_corsair_void(dev) {
@@ -315,7 +315,7 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     format!("Corsair Wireless Headset ({:04X})", dev.pid)
                 };
                 out.push(DeviceBattery {
-                    id: format!("corsair:{:04x}", dev.pid),
+                    id: dev.stable_id(format!("corsair:{:04x}", dev.pid)),
                     name,
                     kind: DeviceKind::Headset,
                     connection: ConnectionType::Wireless24G,
@@ -333,7 +333,7 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 
         // Corsair Bragi & Slipstream wireless mice (UsagePage 0xFF42)
         if let Some(mspec) = CORSAIR_BRAGI_MICE.iter().find(|m| m.pid == dev.pid) {
-            if resolved_mouse_pids.contains(&dev.pid) {
+            if resolved_mouse_pids.contains(dev.physical_key()) {
                 continue;
             }
             if dev.usage_page != CORSAIR_BRAGI_USAGE_PAGE
@@ -356,9 +356,9 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 
             if let Some((percent, status)) = poll_corsair_bragi_mouse(dev, mspec.is_dongle) {
                 if percent.is_some() {
-                    resolved_mouse_pids.insert(dev.pid);
+                    resolved_mouse_pids.insert(dev.physical_key());
                     out.push(DeviceBattery {
-                        id: format!("corsair:{:04x}", dev.pid),
+                        id: dev.stable_id(format!("corsair:{:04x}", dev.pid)),
                         name,
                         kind: DeviceKind::Mouse,
                         connection,
@@ -370,11 +370,15 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                         history_points: Vec::new(),
                         last_seen: Instant::now(),
                     });
-                } else if mspec.is_dongle && !sleeping_mice.iter().any(|(pid, _)| *pid == dev.pid) {
+                } else if mspec.is_dongle
+                    && !sleeping_mice
+                        .iter()
+                        .any(|(pid, _)| *pid == dev.physical_key())
+                {
                     sleeping_mice.push((
-                        dev.pid,
+                        dev.physical_key(),
                         DeviceBattery {
-                            id: format!("corsair:{:04x}", dev.pid),
+                            id: dev.stable_id(format!("corsair:{:04x}", dev.pid)),
                             name,
                             kind: DeviceKind::Mouse,
                             connection,
@@ -396,14 +400,6 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         if !resolved_mouse_pids.contains(&pid) {
             out.push(dev);
         }
-    }
-
-    // Suppress sleeping shared Slipstream receiver if a Corsair USB mouse is actively charging
-    let has_active_usb = out.iter().any(|d| {
-        d.kind == DeviceKind::Mouse && d.connection == ConnectionType::Usb && !d.is_sleeping()
-    });
-    if has_active_usb {
-        out.retain(|d| !(d.id == "corsair:1ba6" && d.is_sleeping()));
     }
 
     out

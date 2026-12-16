@@ -24,7 +24,7 @@
 
 Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-| Metric | BatTray v2.7.1 (Release) |
+| Metric | BatTray release build |
 | :--- | :--- |
 | **Executable Size** | **~698.5 KB** (single standalone `.exe` with embedded multi-res icon) |
 | **Private RAM** | **~1.8 – 2.2 MB** (~7 GDI / ~8 USER handles) |
@@ -78,7 +78,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 > Check **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)** for the full brand & protocol matrix — or click **Settings (`⚙`) → Report Device** in BatTray to submit a new wireless device in 30 seconds.
 
 ### Download & Run
-1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.7.1-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
+1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.7.4-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
    - **Scoop:** `scoop bucket add battray https://github.com/MertBak/battray` then `scoop install battray`
    - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.
@@ -105,7 +105,7 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 
 ## Building from Source
 
-Requires **Rust 1.85+** (`x86_64-pc-windows-msvc` target) and Windows 10/11 SDK (`rc.exe` is auto-detected by `build.rs`):
+Requires **Rust 1.88+** (`x86_64-pc-windows-msvc` target) and Windows 10/11 SDK (`rc.exe` is auto-detected by `build.rs`):
 
 ```powershell
 git clone https://github.com/MertBak/battray.git

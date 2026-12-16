@@ -203,7 +203,7 @@ fn poll_endgame_gear(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
                     entry.product.trim().to_string()
                 };
                 return Some(DeviceBattery {
-                    id: format!("endgame:{:04x}", entry.pid),
+                    id: entry.stable_id(format!("endgame:{:04x}", entry.pid)),
                     name,
                     kind: DeviceKind::Mouse,
                     connection: ConnectionType::Wireless24G,
@@ -249,7 +249,7 @@ fn poll_finalmouse(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
         entry.product.trim().to_string()
     };
     Some(DeviceBattery {
-        id: format!("finalmouse:{:04x}", entry.pid),
+        id: entry.stable_id(format!("finalmouse:{:04x}", entry.pid)),
         name,
         kind: DeviceKind::Mouse,
         connection: if is_wired {
@@ -289,7 +289,7 @@ fn poll_yichip_3151(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
                 entry.product.trim().to_string()
             };
             return Some(DeviceBattery {
-                id: format!("yichip:{:04x}", entry.pid),
+                id: entry.stable_id(format!("yichip:{:04x}", entry.pid)),
                 name,
                 kind: DeviceKind::Keyboard,
                 connection: ConnectionType::Wireless24G,
@@ -325,7 +325,7 @@ fn poll_keychron_mouse(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
         entry.product.trim().to_string()
     };
     Some(DeviceBattery {
-        id: format!("keychron:{:04x}", entry.pid),
+        id: entry.stable_id(format!("keychron:{:04x}", entry.pid)),
         name,
         kind: DeviceKind::Mouse,
         connection: ConnectionType::Wireless24G,
@@ -363,7 +363,7 @@ fn poll_apple_magic(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
                 entry.product.trim().to_string()
             };
             return Some(DeviceBattery {
-                id: format!("apple:{:04x}", entry.pid),
+                id: entry.stable_id(format!("apple:{:04x}", entry.pid)),
                 name,
                 kind,
                 connection: ConnectionType::Bluetooth,
@@ -398,7 +398,7 @@ fn poll_nuphy(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
                 entry.product.trim().to_string()
             };
             return Some(DeviceBattery {
-                id: format!("nuphy:{:04x}", entry.pid),
+                id: entry.stable_id(format!("nuphy:{:04x}", entry.pid)),
                 name,
                 kind: DeviceKind::Keyboard,
                 connection: ConnectionType::Wireless24G,
@@ -433,7 +433,7 @@ fn poll_keychron_kb(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
                 entry.product.trim().to_string()
             };
             return Some(DeviceBattery {
-                id: format!("keychron-kb:{:04x}", entry.pid),
+                id: entry.stable_id(format!("keychron-kb:{:04x}", entry.pid)),
                 name,
                 kind: DeviceKind::Keyboard,
                 connection: ConnectionType::Wireless24G,
@@ -452,10 +452,10 @@ fn poll_keychron_kb(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
 
 pub fn poll_community(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
-    let mut seen: HashSet<(u16, u16)> = HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
 
     for entry in hid_devices {
-        if seen.contains(&(entry.vid, entry.pid)) {
+        if seen.contains(entry.physical_key()) {
             continue;
         }
         let dev = match entry.vid {
@@ -482,7 +482,7 @@ pub fn poll_community(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             _ => None,
         };
         if let Some(d) = dev {
-            seen.insert((entry.vid, entry.pid));
+            seen.insert(entry.physical_key());
             out.push(d);
         }
     }

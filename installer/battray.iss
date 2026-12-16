@@ -1,5 +1,5 @@
 #define MyAppName "BatTray"
-#define MyAppVersion "2.7.3"
+#define MyAppVersion "2.7.4"
 #define MyAppPublisher "MertBak"
 #define MyAppURL "https://github.com/MertBak/battray"
 #define MyAppExeName "BatTray.exe"
@@ -47,7 +47,25 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
+Root: HKCU; Subkey: "Software\BatTray"; ValueType: dword; ValueName: "InstallerAutostartConfigured"; ValueData: "1"; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "BatTray"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  RunValue: String;
+  ExePath: String;
+  RunKey: String;
+begin
+  if (CurStep = ssPostInstall) and not WizardIsTaskSelected('autostart') then
+  begin
+    RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
+    ExePath := ExpandConstant('{app}\{#MyAppExeName}');
+    if RegQueryStringValue(HKCU, RunKey, 'BatTray', RunValue) and
+      ((CompareText(RunValue, ExePath) = 0) or (CompareText(RunValue, '"' + ExePath + '"') = 0)) then
+      RegDeleteValue(HKCU, RunKey, 'BatTray');
+  end;
+end;

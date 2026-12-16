@@ -517,7 +517,7 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 
     for dev in hid_devices {
         let prod_lower = dev.product.to_ascii_lowercase();
-        let key = (dev.vid, dev.pid);
+        let key = dev.physical_key();
         if resolved.contains(&key) {
             continue;
         }
@@ -547,7 +547,7 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 ConnectionType::Wireless24G
             };
             out.push(DeviceBattery {
-                id: format!("aula:{:04x}:{:04x}", dev.vid, dev.pid),
+                id: dev.stable_id(format!("aula:{:04x}:{:04x}", dev.vid, dev.pid)),
                 name,
                 kind: DeviceKind::Keyboard,
                 connection,
@@ -584,7 +584,7 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     gspec.name.to_string()
                 };
                 out.push(DeviceBattery {
-                    id: format!("glorious:{:04x}", dev.pid),
+                    id: dev.stable_id(format!("glorious:{:04x}", dev.pid)),
                     name,
                     kind: DeviceKind::Mouse,
                     connection: if is_wired {
@@ -640,7 +640,7 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         let connection = infer_connection(&name, status);
 
         out.push(DeviceBattery {
-            id: format!("compx:{:04x}:{:04x}", dev.vid, dev.pid),
+            id: dev.stable_id(format!("compx:{:04x}:{:04x}", dev.vid, dev.pid)),
             name,
             kind,
             connection,

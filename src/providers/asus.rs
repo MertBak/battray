@@ -625,7 +625,7 @@ fn poll_asus_keyboards(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut resolved_pids = HashSet::new();
 
     for dev in hid_devices {
-        if dev.vid != ASUS_VID || resolved_pids.contains(&dev.pid) {
+        if dev.vid != ASUS_VID || resolved_pids.contains(dev.physical_key()) {
             continue;
         }
         if dev.output_len < 64 || dev.input_len < 64 {
@@ -648,14 +648,14 @@ fn poll_asus_keyboards(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             continue;
         }
 
-        resolved_pids.insert(dev.pid);
+        resolved_pids.insert(dev.physical_key());
         let name = if !dev.product.is_empty() && dev.pid != 0x1ACE {
             dev.product.clone()
         } else {
             spec.name.to_string()
         };
         out.push(DeviceBattery {
-            id: format!("asus:kb:{:04x}", dev.pid),
+            id: dev.stable_id(format!("asus:kb:{:04x}", dev.pid)),
             name,
             kind: DeviceKind::Keyboard,
             connection: spec.connection,
@@ -713,7 +713,7 @@ fn query_asus_mouse(
 pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut resolved_pids = HashSet::new();
-    let mut sleeping_candidates: Vec<(u16, DeviceBattery)> = Vec::new();
+    let mut sleeping_candidates: Vec<(&str, DeviceBattery)> = Vec::new();
 
     for dev in hid_devices {
         if dev.vid != ASUS_VID || WIRED_ONLY_PIDS.contains(&dev.pid) {
@@ -725,7 +725,7 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         {
             continue;
         }
-        if resolved_pids.contains(&dev.pid) {
+        if resolved_pids.contains(dev.physical_key()) {
             continue;
         }
         // ASUS vendor control endpoints use 64/65-byte input & output reports
@@ -776,7 +776,9 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             // Remember known wireless receiver as sleeping candidate in case no other collection responds
             if let Some(s) = spec
                 && s.connection == ConnectionType::Wireless24G
-                && !sleeping_candidates.iter().any(|(pid, _)| *pid == dev.pid)
+                && !sleeping_candidates
+                    .iter()
+                    .any(|(pid, _)| *pid == dev.physical_key())
             {
                 let name = if !dev.product.is_empty() && dev.pid != 0x1ACE {
                     dev.product.clone()
@@ -784,9 +786,9 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     s.name.to_string()
                 };
                 sleeping_candidates.push((
-                    dev.pid,
+                    dev.physical_key(),
                     DeviceBattery {
-                        id: format!("asus:{:04x}", dev.pid),
+                        id: dev.stable_id(format!("asus:{:04x}", dev.pid)),
                         name,
                         kind: DeviceKind::Mouse,
                         connection: s.connection,
@@ -808,7 +810,7 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             continue;
         }
 
-        resolved_pids.insert(dev.pid);
+        resolved_pids.insert(dev.physical_key());
 
         let name = if !dev.product.is_empty() && dev.pid != 0x1ACE {
             dev.product.clone()
@@ -819,7 +821,7 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         };
 
         out.push(DeviceBattery {
-            id: format!("asus:{:04x}", dev.pid),
+            id: dev.stable_id(format!("asus:{:04x}", dev.pid)),
             name,
             kind: DeviceKind::Mouse,
             connection,

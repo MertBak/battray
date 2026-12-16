@@ -192,7 +192,11 @@ pub fn poll_sony(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         };
 
         out.push(DeviceBattery {
-            id: format!("sony:{:04x}:{}", dev.pid, if is_bt { "bt" } else { "usb" }),
+            id: dev.stable_id(format!(
+                "sony:{:04x}:{}",
+                dev.pid,
+                if is_bt { "bt" } else { "usb" }
+            )),
             name,
             kind: DeviceKind::Gamepad,
             connection: if is_bt {

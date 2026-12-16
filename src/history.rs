@@ -4,12 +4,11 @@ use std::path::PathBuf;
 
 use crate::model::{BatteryEta, ChargeStatus, DeviceKind};
 
-const MAX_SAMPLES: usize = 96;
+const RATE_SAMPLES: usize = 96;
 const MAX_SPARKLINE_POINTS: usize = 12;
 const SEVEN_DAYS_SECS: u64 = 7 * 24 * 3600;
 const THIRTY_DAYS_SECS: u64 = 30 * 24 * 3600;
 const ONE_DAY_SECS: u64 = 24 * 3600;
-const CHARGE_EVENT_DEBOUNCE_SECS: u64 = 1800;
 const MIN_RATE_PCT_PER_HR: f32 = 0.15;
 const MAX_RATE_PCT_PER_HR: f32 = 60.0;
 const MIN_CHARGE_PCT_PER_HR: f32 = 10.0;
@@ -46,6 +45,7 @@ pub struct DeviceHistoryEntry {
     pub charge_events: Vec<u64>,
     pub initial_drain_pct_per_hour: Option<f32>,
     pub baseline_obs_count: u16,
+    charging_session: bool,
 }
 
 pub struct BatteryHistory {
@@ -161,6 +161,15 @@ impl BatteryHistory {
                 initial_drain_pct_per_hour = Some(r);
                 baseline_obs_count = 5;
             }
+            let charging_session = parts.next().map_or_else(
+                || {
+                    last_charged_unix != 0
+                        && samples
+                            .last()
+                            .is_some_and(|&(ts, _)| ts <= last_charged_unix)
+                },
+                |value| value == "1",
+            );
             entries.insert(
                 key,
                 DeviceHistoryEntry {
@@ -171,6 +180,7 @@ impl BatteryHistory {
                     charge_events,
                     initial_drain_pct_per_hour,
                     baseline_obs_count,
+                    charging_session,
                 },
             );
         }
@@ -212,7 +222,7 @@ impl BatteryHistory {
                 .map(|r| format!("{:.3}", r))
                 .unwrap_or_default();
             out.push_str(&format!(
-                "{}={}|{}|{}|{}|{}|{}|{}\n",
+                "{}={}|{}|{}|{}|{}|{}|{}|{}\n",
                 sanitize_key(key),
                 entry.last_charged_unix,
                 rate_str,
@@ -220,7 +230,8 @@ impl BatteryHistory {
                 charge_str,
                 events_str.join(","),
                 init_str,
-                entry.baseline_obs_count
+                entry.baseline_obs_count,
+                u8::from(entry.charging_session)
             ));
         }
         out
@@ -348,14 +359,27 @@ impl BatteryHistory {
     ) -> (Option<BatteryEta>, Option<u32>, Vec<u8>) {
         let entry = self.entries.entry(sanitize_key(key)).or_default();
 
+        let was_charging = entry.charging_session;
+        if matches!(status, ChargeStatus::Charging | ChargeStatus::Full) {
+            if !was_charging {
+                record_charge_event(&mut entry.charge_events, now_unix);
+                self.dirty = true;
+                self.force_save = true;
+            }
+            entry.charging_session = true;
+            self.dirty |= entry.last_charged_unix != now_unix;
+            entry.last_charged_unix = now_unix;
+        } else if status == ChargeStatus::Discharging && was_charging {
+            entry.charging_session = false;
+            self.dirty = true;
+        }
         match status {
             ChargeStatus::Full => {
-                entry.last_charged_unix = now_unix;
-                if record_charge_event(&mut entry.charge_events, now_unix) {
-                    self.dirty = true;
-                }
                 if let Some(p) = pct {
-                    let changed = entry.samples.last().is_none_or(|&(_, lp)| lp != p);
+                    let changed = entry
+                        .samples
+                        .last()
+                        .is_none_or(|&(ts, lp)| lp != p || now_unix.saturating_sub(ts) >= 900);
                     if changed {
                         entry.samples.push((now_unix, p));
                         self.dirty = true;
@@ -366,10 +390,6 @@ impl BatteryHistory {
                 return (None, None, spark);
             }
             ChargeStatus::Charging => {
-                entry.last_charged_unix = now_unix;
-                if record_charge_event(&mut entry.charge_events, now_unix) {
-                    self.dirty = true;
-                }
                 if let Some(p) = pct {
                     let mut pct_changed = false;
                     let should_push = entry
@@ -379,9 +399,7 @@ impl BatteryHistory {
                     if should_push {
                         pct_changed = entry.samples.last().is_some_and(|&(_, lp)| lp != p);
                         entry.samples.push((now_unix, p));
-                        if pct_changed {
-                            self.dirty = true;
-                        }
+                        self.dirty = true;
                     }
                     trim_samples(&mut entry.samples, now_unix);
 
@@ -426,13 +444,12 @@ impl BatteryHistory {
                     // If percentage jumped up significantly since last sample, device was charged offline
                     if let Some(&(_, prev_p)) = entry.samples.last()
                         && p > prev_p.saturating_add(4)
+                        && !was_charging
                     {
                         entry.last_charged_unix = now_unix;
-                        if record_charge_event(&mut entry.charge_events, now_unix) {
-                            self.dirty = true;
-                        }
-                        entry.samples.clear();
+                        record_charge_event(&mut entry.charge_events, now_unix);
                         self.dirty = true;
+                        self.force_save = true;
                     }
 
                     let mut pct_changed = false;
@@ -443,13 +460,22 @@ impl BatteryHistory {
                     if should_push {
                         pct_changed = entry.samples.last().is_some_and(|&(_, lp)| lp != p);
                         entry.samples.push((now_unix, p));
-                        if pct_changed {
-                            self.dirty = true;
-                        }
+                        self.dirty = true;
                     }
                     trim_samples(&mut entry.samples, now_unix);
 
-                    if pct_changed && let Some(live_rate) = compute_live_drain_rate(&entry.samples)
+                    let start = entry
+                        .samples
+                        .iter()
+                        .rposition(|&(ts, _)| ts < entry.last_charged_unix)
+                        .map_or(0, |index| {
+                            (index + 1).min(entry.samples.len().saturating_sub(1))
+                        });
+                    let current_cycle = &entry.samples[start..];
+                    if pct_changed
+                        && let Some(live_rate) = compute_live_drain_rate(
+                            &current_cycle[current_cycle.len().saturating_sub(RATE_SAMPLES)..],
+                        )
                     {
                         let was_none = entry.drain_pct_per_hour.is_none();
                         let base = Self::baseline_drain_rate(kind, name);
@@ -488,26 +514,38 @@ impl BatteryHistory {
                         None
                     };
                     let since_charge = if entry.last_charged_unix > 0
-                        && now_unix >= entry.last_charged_unix + 60
+                        && now_unix.saturating_sub(entry.last_charged_unix) >= 60
                     {
                         Some(((now_unix - entry.last_charged_unix) / 60) as u32)
                     } else {
                         None
                     };
-                    let spark = sparkline_from(&entry.samples);
+                    let spark = sparkline_from(current_cycle);
                     return (eta, since_charge, spark);
                 }
             }
             ChargeStatus::Sleeping | ChargeStatus::Unknown => {}
         }
 
-        let since_charge =
-            if entry.last_charged_unix > 0 && now_unix >= entry.last_charged_unix + 60 {
-                Some(((now_unix - entry.last_charged_unix) / 60) as u32)
-            } else {
-                None
-            };
+        let since_charge = if entry.last_charged_unix > 0
+            && now_unix.saturating_sub(entry.last_charged_unix) >= 60
+        {
+            Some(((now_unix - entry.last_charged_unix) / 60) as u32)
+        } else {
+            None
+        };
         (None, since_charge, sparkline_from(&entry.samples))
+    }
+
+    pub fn migrate_device_key(&mut self, old_key: &str, new_key: &str) {
+        let old_key = sanitize_key(old_key);
+        let new_key = sanitize_key(new_key);
+        if !self.entries.contains_key(&new_key)
+            && let Some(entry) = self.entries.remove(&old_key)
+        {
+            self.entries.insert(new_key, entry);
+            self.dirty = true;
+        }
     }
 
     pub fn last_known_percent(&self, key: &str, now_unix: u64, max_age_secs: u64) -> Option<u8> {
@@ -618,21 +656,10 @@ fn compute_avg_charge_days(events: &[u64]) -> Option<f32> {
     (0.1..=60.0).contains(&avg_days).then_some(avg_days)
 }
 
-fn record_charge_event(events: &mut Vec<u64>, now_unix: u64) -> bool {
+fn record_charge_event(events: &mut Vec<u64>, now_unix: u64) {
     let cutoff = now_unix.saturating_sub(THIRTY_DAYS_SECS);
     events.retain(|&t| t >= cutoff);
-    if events
-        .last()
-        .is_some_and(|&prev| now_unix.saturating_sub(prev) < CHARGE_EVENT_DEBOUNCE_SECS)
-    {
-        return false;
-    }
     events.push(now_unix);
-    if events.len() > 64 {
-        let excess = events.len() - 64;
-        events.drain(0..excess);
-    }
-    true
 }
 
 fn downsample_points(pts: &[u8], max_pts: usize) -> Vec<u8> {
@@ -651,10 +678,6 @@ fn downsample_points(pts: &[u8], max_pts: usize) -> Vec<u8> {
 fn trim_samples(samples: &mut Vec<(u64, u8)>, now_unix: u64) {
     let cutoff = now_unix.saturating_sub(SEVEN_DAYS_SECS);
     samples.retain(|&(t, _)| t >= cutoff);
-    if samples.len() > MAX_SAMPLES {
-        let excess = samples.len() - MAX_SAMPLES;
-        samples.drain(0..excess);
-    }
 }
 
 fn sparkline_from(samples: &[(u64, u8)]) -> Vec<u8> {
@@ -949,7 +972,7 @@ mod tests {
             Some(20),
             ChargeStatus::Charging,
         );
-        // Within 30 min debounce -> still 1 charge event
+        // A second observation in the same session keeps one charge event.
         hist.record_and_compute(
             key,
             DeviceKind::Mouse,
@@ -966,7 +989,7 @@ mod tests {
             Some(55),
             ChargeStatus::Discharging,
         );
-        // After 30 min debounce -> 2nd charge event
+        // A subsequent charging session starts after unplugging.
         hist.record_and_compute(
             key,
             DeviceKind::Mouse,
@@ -998,6 +1021,14 @@ mod tests {
                 ts,
                 Some(25),
                 ChargeStatus::Charging,
+            );
+            hist.record_and_compute(
+                key,
+                DeviceKind::Mouse,
+                "Cycle Mouse",
+                ts + 3600,
+                Some(95),
+                ChargeStatus::Discharging,
             );
         }
         let st = hist.stats_for(key, DeviceKind::Mouse, "Cycle Mouse", 23 * day);
@@ -1076,5 +1107,66 @@ mod tests {
         );
         let st_d = reparsed.stats_for(dirty_key, DeviceKind::Headset, "My=Headset|Pro", 10_100);
         assert_eq!(st_d.samples_24h, vec![72]);
+    }
+
+    #[test]
+    fn continuous_charge_counts_once_across_restart() {
+        let mut h = BatteryHistory::ephemeral();
+        let t = 1_800_000_000;
+        for (i, status, pct) in [
+            (0, ChargeStatus::Charging, 60),
+            (1800, ChargeStatus::Charging, 80),
+            (3600, ChargeStatus::Full, 100),
+            (5400, ChargeStatus::Full, 100),
+        ] {
+            h.record_and_compute("x", DeviceKind::Mouse, "Mouse", t + i, Some(pct), status);
+            h = BatteryHistory::parse_ini(&h.to_ini());
+        }
+        assert_eq!(
+            h.stats_for("x", DeviceKind::Mouse, "Mouse", t + 5400)
+                .weekly_charges,
+            1
+        );
+    }
+
+    #[test]
+    fn seven_day_graph_includes_older_than_one_day() {
+        let mut h = BatteryHistory::ephemeral();
+        let t = 1_800_000_000;
+        for i in 0..(5 * 96) {
+            let pct = if i < 96 { 78 } else { 77 };
+            h.record_and_compute(
+                "x",
+                DeviceKind::Mouse,
+                "Mouse",
+                t + i * 900,
+                Some(pct),
+                ChargeStatus::Discharging,
+            );
+        }
+        let s = h.stats_for("x", DeviceKind::Mouse, "Mouse", t + (5 * 96 - 1) * 900);
+        assert!(s.samples_7d.contains(&78));
+        assert!(!s.samples_24h.contains(&78));
+    }
+
+    #[test]
+    fn offline_charge_preserves_seven_day_graph() {
+        let mut h = BatteryHistory::ephemeral();
+        let t = 1_800_000_000;
+        for (i, pct) in [(0, 70), (900, 60), (86400, 100)] {
+            h.record_and_compute(
+                "x",
+                DeviceKind::Mouse,
+                "Mouse",
+                t + i,
+                Some(pct),
+                ChargeStatus::Discharging,
+            );
+        }
+        assert!(
+            h.stats_for("x", DeviceKind::Mouse, "Mouse", t + 86400)
+                .samples_7d
+                .contains(&60)
+        );
     }
 }

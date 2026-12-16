@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -306,13 +306,14 @@ fn razer_query(handle: &HidHandle, tx_id: u8, cmd_id: u8) -> Option<(u8, u8)> {
 
 pub fn poll_razer(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
-    let mut seen_pids = HashSet::new();
+    let mut resolved = HashSet::new();
+    let mut sleeping = HashMap::new();
 
     for dev in hid_devices {
         if dev.vid != RAZER_VID || dev.feature_len < 91 {
             continue;
         }
-        if !seen_pids.insert(dev.pid) {
+        if resolved.contains(dev.physical_key()) {
             continue;
         }
 
@@ -363,8 +364,8 @@ pub fn poll_razer(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         let Some((status_code, raw_batt)) = batt_result else {
             // If it's a known wireless device dongle that didn't respond, report as sleeping
             if spec.is_some() || headset_spec.is_some() {
-                out.push(DeviceBattery {
-                    id: format!("razer:{:04x}", dev.pid),
+                sleeping.entry(dev.physical_key()).or_insert(DeviceBattery {
+                    id: dev.stable_id(format!("razer:{:04x}", dev.pid)),
                     name,
                     kind,
                     connection,
@@ -404,8 +405,8 @@ pub fn poll_razer(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             (Some(pct), st)
         };
 
-        out.push(DeviceBattery {
-            id: format!("razer:{:04x}", dev.pid),
+        let device = DeviceBattery {
+            id: dev.stable_id(format!("razer:{:04x}", dev.pid)),
             name,
             kind,
             connection,
@@ -416,8 +417,16 @@ pub fn poll_razer(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             since_charge_mins: None,
             history_points: Vec::new(),
             last_seen: Instant::now(),
-        });
+        };
+        if charge_status == ChargeStatus::Sleeping {
+            sleeping.entry(dev.physical_key()).or_insert(device);
+        } else {
+            resolved.insert(dev.physical_key());
+            sleeping.remove(dev.physical_key());
+            out.push(device);
+        }
     }
+    out.extend(sleeping.into_values());
 
     out
 }

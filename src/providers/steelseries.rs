@@ -536,7 +536,7 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut seen_pids = HashSet::new();
     let mut resolved_mouse_pids = HashSet::new();
-    let mut sleeping_mice: Vec<(u16, DeviceBattery)> = Vec::new();
+    let mut sleeping_mice: Vec<(&str, DeviceBattery)> = Vec::new();
 
     for dev in hid_devices {
         if dev.vid != STEELSERIES_VID {
@@ -545,7 +545,7 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 
         // SteelSeries wireless mice (Aerox 3/5/9, Prime, Rival 3/650)
         if let Some(mspec) = KNOWN_STEELSERIES_MICE.iter().find(|m| m.pid == dev.pid) {
-            if resolved_mouse_pids.contains(&dev.pid) {
+            if resolved_mouse_pids.contains(dev.physical_key()) {
                 continue;
             }
             let path_lower = dev.path_str.to_ascii_lowercase();
@@ -559,9 +559,9 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             };
             match poll_steelseries_mouse(dev, mspec.proto) {
                 Some((percent, status)) => {
-                    resolved_mouse_pids.insert(dev.pid);
+                    resolved_mouse_pids.insert(dev.physical_key());
                     out.push(DeviceBattery {
-                        id: format!("steelseries:{:04x}", dev.pid),
+                        id: dev.stable_id(format!("steelseries:{:04x}", dev.pid)),
                         name,
                         kind: DeviceKind::Mouse,
                         connection: mspec.connection,
@@ -575,12 +575,14 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     });
                 }
                 None if mspec.connection == ConnectionType::Wireless24G
-                    && !sleeping_mice.iter().any(|(pid, _)| *pid == dev.pid) =>
+                    && !sleeping_mice
+                        .iter()
+                        .any(|(pid, _)| *pid == dev.physical_key()) =>
                 {
                     sleeping_mice.push((
-                        dev.pid,
+                        dev.physical_key(),
                         DeviceBattery {
-                            id: format!("steelseries:{:04x}", dev.pid),
+                            id: dev.stable_id(format!("steelseries:{:04x}", dev.pid)),
                             name,
                             kind: DeviceKind::Mouse,
                             connection: mspec.connection,
@@ -627,7 +629,7 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             }
         };
 
-        if !seen_pids.insert(dev.pid) {
+        if !seen_pids.insert(dev.physical_key()) {
             continue;
         }
 
@@ -647,7 +649,7 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 
         if let Some((percent, status)) = result {
             out.push(DeviceBattery {
-                id: format!("steelseries:{:04x}", dev.pid),
+                id: dev.stable_id(format!("steelseries:{:04x}", dev.pid)),
                 name,
                 kind: DeviceKind::Headset,
                 connection: ConnectionType::Wireless24G,

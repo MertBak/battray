@@ -17,6 +17,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify release versions
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $setup = (Select-String -Path installer/battray.iss -Pattern '^#define MyAppVersion "([^"]+)"').Matches[0].Groups[1].Value
+          $resource = (Select-String -Path assets/battray.rc -Pattern 'VALUE "ProductVersion",\s*"([^"]+)"').Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_NAME -cne "v$cargo" -or $setup -cne $cargo -or $resource -cne $cargo) {
+            throw "Release tag $env:GITHUB_REF_NAME, Cargo version $cargo, installer version $setup, and executable version $resource must match."
+          }
+          if (-not (Select-String -Path docs/index.html -SimpleMatch "battray-$cargo-x64.zip" -Quiet)) {
+            throw "The Pages fallback link does not match $cargo."
+          }
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:

@@ -41,6 +41,24 @@ pub struct HidDeviceEntry {
     pub container_id: Option<String>,
 }
 
+impl HidDeviceEntry {
+    pub fn physical_key(&self) -> &str {
+        self.container_id.as_deref().unwrap_or(&self.path_str)
+    }
+
+    pub fn stable_id(&self, model_id: String) -> String {
+        format!("{model_id}@{:016x}", physical_id_hash(self.physical_key()))
+    }
+}
+
+pub fn physical_id_hash(key: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in key.bytes() {
+        hash = (hash ^ u64::from(byte.to_ascii_lowercase())).wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 pub fn guid_to_string(g: &GUID) -> String {
     format!(
         "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",

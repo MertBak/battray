@@ -561,7 +561,7 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             }
         }
 
-        if !seen.insert((dev.vid, dev.pid)) {
+        if seen.contains(dev.physical_key()) {
             continue;
         }
 
@@ -575,13 +575,14 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         };
 
         if let Some((percent, status)) = res {
+            seen.insert(dev.physical_key());
             let name = if !dev.product.is_empty() {
                 dev.product.clone()
             } else {
                 spec.name.to_string()
             };
             out.push(DeviceBattery {
-                id: format!("hyperx:{:04x}:{:04x}", dev.vid, dev.pid),
+                id: dev.stable_id(format!("hyperx:{:04x}:{:04x}", dev.vid, dev.pid)),
                 name,
                 kind: DeviceKind::Headset,
                 connection: ConnectionType::Wireless24G,

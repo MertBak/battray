@@ -305,7 +305,7 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut seen = HashSet::new();
 
     for (dev, report_id, report_len) in select_logitech_collections(hid_devices) {
-        let key = (dev.pid, dev.container_id.clone());
+        let key = (dev.pid, dev.physical_key());
         if !seen.insert(key) {
             continue;
         }
@@ -334,7 +334,7 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 let slot_name = resolve_slot_name(&base_name, feat_name, dev_idx);
                 let kind = feat_kind.unwrap_or_else(|| guess_logi_kind(&slot_name));
                 out.push(DeviceBattery {
-                    id: format!("logitech:{:04x}:{}", dev.pid, dev_idx),
+                    id: dev.stable_id(format!("logitech:{:04x}:{}", dev.pid, dev_idx)),
                     kind,
                     name: slot_name,
                     connection: ConnectionType::Wireless24G,
@@ -357,7 +357,7 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             && let Some((pct, status)) = read_legacy_headset_battery(&handle, dev.pid)
         {
             out.push(DeviceBattery {
-                id: format!("logitech:{:04x}:hs", dev.pid),
+                id: dev.stable_id(format!("logitech:{:04x}:hs", dev.pid)),
                 kind: DeviceKind::Headset,
                 name: base_name,
                 connection: ConnectionType::Wireless24G,
