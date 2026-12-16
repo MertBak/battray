@@ -220,46 +220,49 @@ fn read_hidpp_device_name_and_kind(
         return (None, None);
     };
 
-    let kind = hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x2A, &[]).and_then(|r| {
-        match r[4] {
+    let kind = hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x2A, &[]).and_then(
+        |r| match r[4] {
             0 | 2 => Some(DeviceKind::Keyboard),
             3..=5 => Some(DeviceKind::Mouse),
             6 => Some(DeviceKind::Headset),
             7 => Some(DeviceKind::Gamepad),
             _ => None,
-        }
-    });
+        },
+    );
 
-    let name = hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x0A, &[]).and_then(|r| {
-        let total_len = (r[4] as usize).min(48);
-        if total_len == 0 {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(total_len);
-        while bytes.len() < total_len {
-            let off = bytes.len() as u8;
-            let Some(chunk) =
-                hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x1A, &[off])
-            else {
-                break;
-            };
-            let take = (total_len - bytes.len()).min(chunk.len().saturating_sub(4));
-            if take == 0 {
-                break;
+    let name =
+        hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x0A, &[]).and_then(|r| {
+            let total_len = (r[4] as usize).min(48);
+            if total_len == 0 {
+                return None;
             }
-            bytes.extend_from_slice(&chunk[4..4 + take]);
-        }
-        if let Some(nul) = bytes.iter().position(|&b| b == 0) {
-            bytes.truncate(nul);
-        }
-        let s = String::from_utf8_lossy(&bytes).trim().to_string();
-        if s.is_empty() { None } else { Some(s) }
-    });
+            let mut bytes = Vec::with_capacity(total_len);
+            while bytes.len() < total_len {
+                let off = bytes.len() as u8;
+                let Some(chunk) =
+                    hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x1A, &[off])
+                else {
+                    break;
+                };
+                let take = (total_len - bytes.len()).min(chunk.len().saturating_sub(4));
+                if take == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&chunk[4..4 + take]);
+            }
+            if let Some(nul) = bytes.iter().position(|&b| b == 0) {
+                bytes.truncate(nul);
+            }
+            let s = String::from_utf8_lossy(&bytes).trim().to_string();
+            if s.is_empty() { None } else { Some(s) }
+        });
 
     (name, kind)
 }
 
-fn select_logitech_collections(hid_devices: &[HidDeviceEntry]) -> Vec<(&HidDeviceEntry, u8, usize)> {
+fn select_logitech_collections(
+    hid_devices: &[HidDeviceEntry],
+) -> Vec<(&HidDeviceEntry, u8, usize)> {
     let mut candidates: Vec<(&HidDeviceEntry, u8, usize)> = hid_devices
         .iter()
         .filter_map(|dev| {
@@ -431,8 +434,14 @@ mod tests {
             resolve_slot_name("USB Receiver", Some("PRO X SUPERLIGHT".into()), 1),
             "PRO X SUPERLIGHT"
         );
-        assert_eq!(resolve_slot_name("USB Receiver", None, 1), "USB Receiver #1");
-        assert_eq!(resolve_slot_name("USB Receiver", None, 2), "USB Receiver #2");
+        assert_eq!(
+            resolve_slot_name("USB Receiver", None, 1),
+            "USB Receiver #1"
+        );
+        assert_eq!(
+            resolve_slot_name("USB Receiver", None, 2),
+            "USB Receiver #2"
+        );
         assert_eq!(resolve_slot_name("G733", None, 0xFF), "G733");
     }
 }
