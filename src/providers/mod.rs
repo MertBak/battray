@@ -132,6 +132,14 @@ impl DevicePoller {
         self.last_stats.clone()
     }
 
+    pub fn flush_history(&mut self) {
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        self.history.save_if_needed(now_unix, true);
+    }
+
     pub fn poll_all(&mut self) -> Vec<DeviceBattery> {
         self.poll_all_with_options(false)
     }

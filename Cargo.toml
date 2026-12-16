@@ -1,6 +1,6 @@
 [package]
 name = "battray"
-version = "2.7.1"
+version = "2.7.2"
 edition = "2024"
 authors = ["MertBak <https://github.com/MertBak>"]
 license = "MIT"

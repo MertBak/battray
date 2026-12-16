@@ -676,7 +676,13 @@ impl AppConfig {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let _ = fs::write(path, self.to_ini());
+        let tmp = path.with_extension("ini.tmp");
+        if fs::write(&tmp, self.to_ini()).is_ok() {
+            let _ = fs::rename(&tmp, &path).or_else(|_| {
+                let _ = fs::remove_file(&path);
+                fs::rename(&tmp, &path)
+            });
+        }
     }
 }
 

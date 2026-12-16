@@ -290,6 +290,15 @@ impl Canvas {
         b: u8,
         opacity: u8,
     ) {
+        if mask_w <= 0 || mask_h <= 0 {
+            return;
+        }
+        let needed = (mask_w as usize)
+            .saturating_mul(mask_h as usize)
+            .saturating_mul(4);
+        if mask_bgra.len() < needed {
+            return;
+        }
         let op = opacity as u32;
         for y in 0..mask_h {
             for x in 0..mask_w {
@@ -351,6 +360,13 @@ unsafe fn render_gdi_mask<F: FnOnce(*mut std::ffi::c_void, i32, i32)>(
 
 /// Downsample a 2x-supersampled grayscale mask into a smooth 1x anti-aliased mask.
 fn downsample_2x(src: &[u8], w2: i32, h2: i32) -> Vec<u8> {
+    if w2 < 2 || h2 < 2 {
+        return Vec::new();
+    }
+    let needed = (w2 as usize).saturating_mul(h2 as usize).saturating_mul(4);
+    if src.len() < needed {
+        return Vec::new();
+    }
     let w = w2 / 2;
     let h = h2 / 2;
     let mut dst = vec![0u8; (w * h * 4) as usize];
@@ -1483,16 +1499,28 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, bool) {
     }
     struct Collect {
         buckets: HashMap<isize, MonBucket>,
+        pid_cache: HashMap<u32, bool>,
         saw_hidden: bool,
     }
 
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> i32 {
         let state = unsafe { &mut *(lparam as *mut Collect) };
-        if window_exe_name(hwnd).as_deref() != Some("rustyfiles.exe") {
-            return 1;
-        }
         let ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
         if (ex & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW)) != (WS_EX_TOPMOST | WS_EX_TOOLWINDOW) {
+            return 1;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        if pid == 0 {
+            return 1;
+        }
+        let is_rf = *state
+            .pid_cache
+            .entry(pid)
+            .or_insert_with(|| window_exe_name(hwnd).as_deref() == Some("rustyfiles.exe"));
+        if !is_rf {
             return 1;
         }
         let mut cloaked = 0u32;
@@ -1618,6 +1646,7 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, bool) {
 
     let mut collect = Collect {
         buckets: HashMap::new(),
+        pid_cache: HashMap::new(),
         saw_hidden: false,
     };
     unsafe {
@@ -3398,5 +3427,17 @@ mod tests {
         assert_eq!(apply_axis_offset(500, -40, 100, 900), 460);
         assert_eq!(apply_axis_offset(110, -40, 100, 900), 100);
         assert_eq!(apply_axis_offset(890, 40, 100, 900), 900);
+    }
+
+    #[test]
+    fn empty_or_short_masks_do_not_panic() {
+        let mut canvas = Canvas::new(16, 16);
+        canvas.blit_mask_rect(&[], 8, 8, 0, 0, 255, 255, 255, 255);
+        canvas.blit_mask_rect(&[0u8; 4], 8, 8, 0, 0, 255, 255, 255, 255);
+        canvas.blit_mask_rect(&[], 0, 0, 0, 0, 255, 255, 255, 255);
+
+        assert!(downsample_2x(&[], 8, 8).is_empty());
+        assert!(downsample_2x(&[0u8; 16], 8, 8).is_empty());
+        assert!(downsample_2x(&[0u8; 16], 1, 1).is_empty());
     }
 }

@@ -12,10 +12,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, ES_AUTOHSCROLL, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-    GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, IsDialogMessageW, LoadCursorW, RegisterClassW,
-    SW_SHOW, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST,
-    WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, IsDialogMessageW, LoadCursorW,
+    PostQuitMessage, RegisterClassW, SW_SHOW, SetWindowLongPtrW, ShowWindow, TranslateMessage,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::config::sanitize_alias;
@@ -95,6 +95,16 @@ unsafe extern "system" fn dialog_wnd_proc(
     }
 }
 
+fn compute_dialog_pos(wa: RECT, pt: POINT, dlg_w: i32, dlg_h: i32, margin: i32) -> (i32, i32) {
+    let min_x = wa.left + margin;
+    let max_x = (wa.right - dlg_w - margin).max(min_x);
+    let min_y = wa.top + margin;
+    let max_y = (wa.bottom - dlg_h - margin).max(min_y);
+    let x = (pt.x - dlg_w / 2).clamp(min_x, max_x);
+    let y = (pt.y - dlg_h / 2).clamp(min_y, max_y);
+    (x, y)
+}
+
 pub fn prompt_device_rename(
     owner: HWND,
     current_name: &str,
@@ -113,7 +123,7 @@ pub fn prompt_device_rename(
             hInstance: hinst,
             hIcon: null_mut(),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-            hbrBackground: (5usize) as *mut _, // COLOR_WINDOW + 1 (COLOR_BTNFACE = 15 -> 16)
+            hbrBackground: (16usize) as *mut _, // COLOR_BTNFACE + 1
             lpszMenuName: null(),
             lpszClassName: class_w.as_ptr(),
         };
@@ -136,8 +146,7 @@ pub fn prompt_device_rename(
         mi.cbSize = size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(hmon, &mut mi);
         let wa: RECT = mi.rcWork;
-        let x = (pt.x - dlg_w / 2).clamp(wa.left + s(12), wa.right - dlg_w - s(12));
-        let y = (pt.y - dlg_h / 2).clamp(wa.top + s(12), wa.bottom - dlg_h - s(12));
+        let (x, y) = compute_dialog_pos(wa, pt, dlg_w, dlg_h, s(12));
 
         let title_w = to_wide(title);
         let dlg_hwnd = CreateWindowExW(
@@ -272,7 +281,19 @@ pub fn prompt_device_rename(
         );
 
         let mut msg = zeroed();
-        while !state.done && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        let mut quit_code: Option<i32> = None;
+        loop {
+            if state.done {
+                break;
+            }
+            let gm = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if gm == 0 {
+                quit_code = Some(msg.wParam as i32);
+                break;
+            }
+            if gm < 0 {
+                break;
+            }
             if IsDialogMessageW(dlg_hwnd, &msg) == 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -287,6 +308,9 @@ pub fn prompt_device_rename(
         if !hfont.is_null() {
             DeleteObject(hfont);
         }
+        if let Some(code) = quit_code {
+            PostQuitMessage(code);
+        }
 
         if state.accepted {
             let clean = sanitize_alias(&state.result_text);
@@ -294,5 +318,23 @@ pub fn prompt_device_rename(
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_pos_clamps_safely_on_narrow_monitor() {
+        let narrow = RECT {
+            left: 0,
+            top: 0,
+            right: 300,
+            bottom: 200,
+        };
+        let (x, y) = compute_dialog_pos(narrow, POINT { x: 150, y: 100 }, 340, 134, 12);
+        assert_eq!(x, 12);
+        assert_eq!(y, 33);
     }
 }

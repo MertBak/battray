@@ -242,7 +242,15 @@ impl BatteryHistory {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        if fs::write(path, self.to_ini()).is_ok() {
+        let tmp = path.with_extension("ini.tmp");
+        if fs::write(&tmp, self.to_ini()).is_ok()
+            && fs::rename(&tmp, &path)
+                .or_else(|_| {
+                    let _ = fs::remove_file(&path);
+                    fs::rename(&tmp, &path)
+                })
+                .is_ok()
+        {
             self.last_saved_unix = now_unix;
             self.dirty = false;
             self.force_save = false;

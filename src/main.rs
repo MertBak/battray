@@ -23,7 +23,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, SYSTEMTIME, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HWND, LPARAM, LRESULT, SYSTEMTIME,
+    WPARAM,
 };
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::DataExchange::{
@@ -41,13 +42,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DBT_DEVNODES_CHANGED, DefWindowProcW, DispatchMessageW,
+    CreateWindowExW, DBT_DEVNODES_CHANGED, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, GetMessageW,
-    GetWindowLongPtrW, KillTimer, LoadIconW, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW,
+    GetWindowLongPtrW, IsWindow, KillTimer, LoadIconW, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW,
     PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
     TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_COMMAND, WM_DESTROY,
-    WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_MBUTTONUP, WM_POWERBROADCAST,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
 };
 
 use config::{
@@ -464,6 +465,7 @@ impl AppState {
                 open_url_in_browser(issue_url);
                 let s = tr();
                 self.last_balloon_was_update = false;
+                self.last_balloon_release_url = None;
                 self.tray
                     .show_info_balloon(s.report_copied_title, s.report_copied_body);
             }
@@ -628,6 +630,7 @@ impl AppState {
                 ) && std::fs::write(&path, self.config.to_ini()).is_ok()
                 {
                     self.last_balloon_was_update = false;
+                    self.last_balloon_release_url = None;
                     self.tray.show_info_balloon(s.backup_label, s.export_done);
                 }
             }
@@ -643,9 +646,19 @@ impl AppState {
                     self.config.save();
                     set_lang_pref(self.config.language);
                     sync_global_hotkey(hwnd, self.config.global_hotkey_enabled);
+                    {
+                        let (lock, cv) = &*self.shared;
+                        if let Ok(mut ctrl) = lock.lock() {
+                            ctrl.interval_secs = self.config.poll_interval_secs;
+                            ctrl.show_system_battery = self.config.show_system_battery;
+                            ctrl.refresh_now = true;
+                            cv.notify_all();
+                        }
+                    }
                     self.apply_latest_to_ui();
                     let s_new = tr();
                     self.last_balloon_was_update = false;
+                    self.last_balloon_release_url = None;
                     self.tray
                         .show_info_balloon(s_new.backup_label, s_new.import_done);
                 }
@@ -1087,6 +1100,7 @@ fn copy_text_to_clipboard(text: &str) -> bool {
         }
         let ptr = GlobalLock(hmem) as *mut u16;
         if ptr.is_null() {
+            GlobalFree(hmem);
             CloseClipboard();
             return false;
         }
@@ -1094,6 +1108,9 @@ fn copy_text_to_clipboard(text: &str) -> bool {
         GlobalUnlock(hmem);
         // CF_UNICODETEXT = 13
         let ok = !SetClipboardData(13, hmem).is_null();
+        if !ok {
+            GlobalFree(hmem);
+        }
         CloseClipboard();
         ok
     }
@@ -1528,6 +1545,7 @@ fn main() {
                     break;
                 }
             }
+            poller.flush_history();
         });
 
         let mut msg: MSG = zeroed();
@@ -1557,6 +1575,10 @@ fn main() {
             bar.hide();
         }
         app.tray.remove_all();
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        if IsWindow(hwnd) != 0 {
+            DestroyWindow(hwnd);
+        }
         if !hmutex.is_null() {
             CloseHandle(hmutex);
         }
@@ -1784,6 +1806,24 @@ unsafe extern "system" fn host_wnd_proc(
         }
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
             app.apply_latest_to_ui();
+            0
+        }
+        WM_QUERYENDSESSION => 1,
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                if let Some(ref mut bar) = app.bar {
+                    bar.hide();
+                }
+                app.tray.remove_all();
+                let (lock, cv) = &*app.shared;
+                if let Ok(mut ctrl) = lock.lock() {
+                    ctrl.stop = true;
+                    cv.notify_all();
+                }
+                unsafe {
+                    PostQuitMessage(0);
+                }
+            }
             0
         }
         WM_DESTROY => unsafe {

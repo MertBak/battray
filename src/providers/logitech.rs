@@ -207,29 +207,101 @@ fn read_legacy_headset_battery(handle: &HidHandle, pid: u16) -> Option<(u8, Char
     Some((pct, status))
 }
 
+fn read_hidpp_device_name_and_kind(
+    handle: &HidHandle,
+    report_id: u8,
+    report_len: usize,
+    dev_idx: u8,
+) -> (Option<String>, Option<DeviceKind>) {
+    if report_len < 20 {
+        return (None, None);
+    }
+    let Some(fidx) = find_feature(handle, report_id, report_len, dev_idx, 0x0005) else {
+        return (None, None);
+    };
+
+    let kind = hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x2A, &[]).and_then(|r| {
+        match r[4] {
+            0 | 2 => Some(DeviceKind::Keyboard),
+            3..=5 => Some(DeviceKind::Mouse),
+            6 => Some(DeviceKind::Headset),
+            7 => Some(DeviceKind::Gamepad),
+            _ => None,
+        }
+    });
+
+    let name = hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x0A, &[]).and_then(|r| {
+        let total_len = (r[4] as usize).min(48);
+        if total_len == 0 {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(total_len);
+        while bytes.len() < total_len {
+            let off = bytes.len() as u8;
+            let Some(chunk) =
+                hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x1A, &[off])
+            else {
+                break;
+            };
+            let take = (total_len - bytes.len()).min(chunk.len().saturating_sub(4));
+            if take == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[4..4 + take]);
+        }
+        if let Some(nul) = bytes.iter().position(|&b| b == 0) {
+            bytes.truncate(nul);
+        }
+        let s = String::from_utf8_lossy(&bytes).trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    });
+
+    (name, kind)
+}
+
+fn select_logitech_collections(hid_devices: &[HidDeviceEntry]) -> Vec<(&HidDeviceEntry, u8, usize)> {
+    let mut candidates: Vec<(&HidDeviceEntry, u8, usize)> = hid_devices
+        .iter()
+        .filter_map(|dev| {
+            if dev.vid != LOGITECH_VID {
+                return None;
+            }
+            let allowed_up = dev.usage_page == 0xFF00
+                || dev.usage_page == 0xFF43
+                || (dev.pid == 0x0AC4 && dev.usage_page == 0x000C);
+            if !allowed_up {
+                return None;
+            }
+            if dev.output_len == 20 && dev.input_len == 20 {
+                Some((dev, 0x11u8, 20usize))
+            } else if dev.output_len == 7 && dev.input_len == 7 {
+                Some((dev, 0x10u8, 7usize))
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Always try 20-byte long HID++ reports (0x11) before 7-byte short reports (0x10)
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.2));
+    candidates
+}
+
+fn resolve_slot_name(base_name: &str, feat_name: Option<String>, dev_idx: u8) -> String {
+    if let Some(n) = feat_name {
+        return n;
+    }
+    if dev_idx != 0xFF {
+        format!("{} #{}", base_name, dev_idx)
+    } else {
+        base_name.to_string()
+    }
+}
+
 pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
-    for dev in hid_devices {
-        if dev.vid != LOGITECH_VID {
-            continue;
-        }
-        let allowed_up = dev.usage_page == 0xFF00
-            || dev.usage_page == 0xFF43
-            || (dev.pid == 0x0AC4 && dev.usage_page == 0x000C);
-        if !allowed_up {
-            continue;
-        }
-        // Prefer long HID++ reports (20 bytes, report ID 0x11)
-        let (report_id, report_len) = if dev.output_len == 20 && dev.input_len == 20 {
-            (0x11u8, 20usize)
-        } else if dev.output_len == 7 && dev.input_len == 7 {
-            (0x10u8, 7usize)
-        } else {
-            continue;
-        };
-
+    for (dev, report_id, report_len) in select_logitech_collections(hid_devices) {
         let key = (dev.pid, dev.container_id.clone());
         if !seen.insert(key) {
             continue;
@@ -239,7 +311,7 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             continue;
         };
 
-        let name = if !dev.product.is_empty() {
+        let base_name = if !dev.product.is_empty() {
             dev.product.clone()
         } else {
             format!("Logitech ({:04X})", dev.pid)
@@ -251,10 +323,17 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             if let Some((pct, status)) = read_hidpp_battery(&handle, report_id, report_len, dev_idx)
             {
                 found_any = true;
+                let (feat_name, feat_kind) = if dev_idx != 0xFF {
+                    read_hidpp_device_name_and_kind(&handle, report_id, report_len, dev_idx)
+                } else {
+                    (None, None)
+                };
+                let slot_name = resolve_slot_name(&base_name, feat_name, dev_idx);
+                let kind = feat_kind.unwrap_or_else(|| guess_logi_kind(&slot_name));
                 out.push(DeviceBattery {
                     id: format!("logitech:{:04x}:{}", dev.pid, dev_idx),
-                    kind: guess_logi_kind(&name),
-                    name: name.clone(),
+                    kind,
+                    name: slot_name,
                     connection: ConnectionType::Wireless24G,
                     percent: Some(pct),
                     status,
@@ -277,7 +356,7 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             out.push(DeviceBattery {
                 id: format!("logitech:{:04x}:hs", dev.pid),
                 kind: DeviceKind::Headset,
-                name,
+                name: base_name,
                 connection: ConnectionType::Wireless24G,
                 percent: Some(pct),
                 status,
@@ -313,5 +392,47 @@ mod tests {
         assert_eq!(guess_logi_kind("PRO X 2 LIGHTSPEED"), DeviceKind::Headset);
         assert_eq!(guess_logi_kind("MX Keys S"), DeviceKind::Keyboard);
         assert_eq!(guess_logi_kind("PRO X SUPERLIGHT 2"), DeviceKind::Mouse);
+    }
+
+    #[test]
+    fn prefers_long_20byte_hidpp_collection_over_short_7byte() {
+        let short = HidDeviceEntry {
+            path: vec![0],
+            path_str: "short".into(),
+            vid: LOGITECH_VID,
+            pid: 0xC548,
+            usage_page: 0xFF00,
+            usage: 0x0001,
+            input_len: 7,
+            output_len: 7,
+            feature_len: 0,
+            product: "USB Receiver".into(),
+            container_id: None,
+        };
+        let long = HidDeviceEntry {
+            path_str: "long".into(),
+            input_len: 20,
+            output_len: 20,
+            usage: 0x0002,
+            ..short.clone()
+        };
+        let entries = [short, long];
+        let picked = select_logitech_collections(&entries);
+        assert_eq!(picked.len(), 2);
+        assert_eq!(picked[0].1, 0x11);
+        assert_eq!(picked[0].2, 20);
+        assert_eq!(picked[1].1, 0x10);
+        assert_eq!(picked[1].2, 7);
+    }
+
+    #[test]
+    fn disambiguates_multi_slot_receiver_names() {
+        assert_eq!(
+            resolve_slot_name("USB Receiver", Some("PRO X SUPERLIGHT".into()), 1),
+            "PRO X SUPERLIGHT"
+        );
+        assert_eq!(resolve_slot_name("USB Receiver", None, 1), "USB Receiver #1");
+        assert_eq!(resolve_slot_name("USB Receiver", None, 2), "USB Receiver #2");
+        assert_eq!(resolve_slot_name("G733", None, 0xFF), "G733");
     }
 }

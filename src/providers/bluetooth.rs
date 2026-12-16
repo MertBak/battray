@@ -346,7 +346,7 @@ fn query_ble_gatt_batteries() -> HashMap<String, u8> {
                 continue;
             }
 
-            let mut raw = vec![0u8; req_size as usize];
+            let mut raw = vec![0u32; (req_size as usize).div_ceil(size_of::<u32>())];
             let detail = raw.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
             (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
 
@@ -369,7 +369,7 @@ fn query_ble_gatt_batteries() -> HashMap<String, u8> {
                 continue;
             };
 
-            let path_ptr = raw.as_ptr().add(4) as *const u16;
+            let path_ptr = (raw.as_ptr() as *const u8).add(4) as *const u16;
             let handle = CreateFileW(
                 path_ptr,
                 GENERIC_READ,
@@ -404,7 +404,7 @@ fn query_ble_gatt_batteries() -> HashMap<String, u8> {
                     BLUETOOTH_GATT_FLAG_NONE,
                 );
                 if hr == S_OK {
-                    for ch in &chars[..actual as usize] {
+                    for ch in &chars[..(actual as usize).min(chars.len())] {
                         let is_batt = ch.CharacteristicUuid.IsShortUuid != 0
                             && ch.CharacteristicUuid.Value.ShortUuid == GATT_BATTERY_LEVEL_UUID;
                         if !is_batt || ch.IsReadable == 0 {
@@ -420,7 +420,8 @@ fn query_ble_gatt_batteries() -> HashMap<String, u8> {
                             BLUETOOTH_GATT_FLAG_NONE,
                         );
                         if val_size >= size_of::<BTH_LE_GATT_CHARACTERISTIC_VALUE>() as u16 {
-                            let mut vbuf = vec![0u8; val_size as usize];
+                            let mut vbuf =
+                                vec![0u32; (val_size as usize).div_ceil(size_of::<u32>())];
                             let vptr = vbuf.as_mut_ptr() as *mut BTH_LE_GATT_CHARACTERISTIC_VALUE;
                             let mut out_size = 0u16;
                             let hr2 = BluetoothGATTGetCharacteristicValue(

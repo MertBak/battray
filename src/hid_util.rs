@@ -101,7 +101,7 @@ pub fn enumerate_hid_devices() -> Vec<HidDeviceEntry> {
                 continue;
             }
 
-            let mut raw = vec![0u8; req_size as usize];
+            let mut raw = vec![0u32; (req_size as usize).div_ceil(size_of::<u32>())];
             let detail = raw.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
             (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
 
@@ -121,7 +121,7 @@ pub fn enumerate_hid_devices() -> Vec<HidDeviceEntry> {
             }
 
             // Extract UTF-16 path starting at offset 4 (after cbSize: u32)
-            let path_ptr = raw.as_ptr().add(4) as *const u16;
+            let path_ptr = (raw.as_ptr() as *const u8).add(4) as *const u16;
             let max_chars = (req_size as usize - 4) / 2;
             let mut path = Vec::with_capacity(max_chars);
             for i in 0..max_chars {
@@ -319,6 +319,8 @@ impl HidHandle {
                     ok = GetOverlappedResult(self.0, &ov, &mut written, 0) != 0;
                 } else {
                     CancelIoEx(self.0, &ov);
+                    let mut canceled = 0u32;
+                    let _ = GetOverlappedResult(self.0, &ov, &mut canceled, 1);
                 }
             }
             CloseHandle(ev);
@@ -347,6 +349,8 @@ impl HidHandle {
                     ok = GetOverlappedResult(self.0, &ov, &mut read, 0) != 0;
                 } else {
                     CancelIoEx(self.0, &ov);
+                    let mut canceled = 0u32;
+                    let _ = GetOverlappedResult(self.0, &ov, &mut canceled, 1);
                 }
             }
             CloseHandle(ev);

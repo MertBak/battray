@@ -14,18 +14,20 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateFontW, CreatePen, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
     DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint,
     FW_BOLD, FW_NORMAL, FW_SEMIBOLD, FillRect, GetMonitorInfoW, GetStockObject, HDC, HOLLOW_BRUSH,
-    InvalidateRect, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MoveToEx,
-    PAINTSTRUCT, PS_SOLID, RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    IntersectClipRect, InvalidateRect, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint, MoveToEx, PAINTSTRUCT, PS_SOLID, RestoreDC, RoundRect, SRCCOPY, SaveDC,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, GWL_EXSTYLE, GWLP_USERDATA,
-    GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowLongW, IDC_ARROW, IDC_HAND, LWA_ALPHA,
-    LoadCursorW, MoveWindow, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOW, SetCursor,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowLongW, ShowWindow,
-    WA_INACTIVE, WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE,
+    GWLP_USERDATA, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowLongW, IDC_ARROW,
+    IDC_HAND, IsWindow, LWA_ALPHA, LoadCursorW, MoveWindow, PostMessageW, RegisterClassW, SW_HIDE,
+    SW_SHOW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowLongW, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::config::{
@@ -297,6 +299,10 @@ struct PopupState {
     card_hide_rects: Vec<Option<RECT>>,
     setting_hits: Vec<HitBox>,
     clicked_pin_index: Option<usize>,
+    scroll_y: i32,
+    max_scroll_y: i32,
+    cards_clip_top: i32,
+    cards_clip_bottom: i32,
 }
 
 pub struct PopupWindow {
@@ -373,6 +379,10 @@ impl PopupWindow {
                 card_hide_rects: Vec::new(),
                 setting_hits: Vec::new(),
                 clicked_pin_index: None,
+                scroll_y: 0,
+                max_scroll_y: 0,
+                cards_clip_top: 0,
+                cards_clip_bottom: 0,
             });
 
             let ptr = &mut *state as *mut PopupState as isize;
@@ -443,6 +453,7 @@ impl PopupWindow {
 
     pub fn show(&mut self) {
         self.state.hover = HoverTarget::None;
+        self.state.scroll_y = 0;
         apply_dwm_style(
             self.hwnd,
             !ThemeColors::for_pref(self.state.config.theme, self.state.config.accent).light,
@@ -470,7 +481,18 @@ impl PopupWindow {
     }
 }
 
-fn compute_popup_size(state: &PopupState, dpi: u32) -> (i32, i32) {
+impl Drop for PopupWindow {
+    fn drop(&mut self) {
+        if !self.hwnd.is_null() && unsafe { IsWindow(self.hwnd) != 0 } {
+            unsafe {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+                DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i32) {
     let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
     let width = s(368);
     match state.view {
@@ -497,7 +519,8 @@ fn compute_popup_size(state: &PopupState, dpi: u32) -> (i32, i32) {
                     .sum();
                 sum_cards + ((count as i32 - 1).max(0)) * gap
             };
-            let total_h = (header_h + pad_v + body_h + pad_v + footer_h).min(s(740));
+            let cap = s(740).min(max_h_limit.max(s(260)));
+            let total_h = (header_h + pad_v + body_h + pad_v + footer_h).min(cap);
             (width, total_h)
         }
         PopupView::Settings => {
@@ -551,7 +574,6 @@ fn compute_popup_rect_pos(
 fn reposition_popup_hwnd(hwnd: HWND, state: &PopupState, use_cursor: bool) {
     unsafe {
         let dpi = GetDpiForWindow(hwnd).max(96);
-        let (w, h) = compute_popup_size(state, dpi);
         let margin = ((12.0 * dpi as f32) / 96.0).round() as i32;
 
         let mut pt = POINT { x: 0, y: 0 };
@@ -562,6 +584,8 @@ fn reposition_popup_hwnd(hwnd: HWND, state: &PopupState, use_cursor: bool) {
         mi.cbSize = size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(hmon, &mut mi);
         let wa = mi.rcWork;
+        let max_h_limit = wa.bottom - wa.top - margin * 2;
+        let (w, h) = compute_popup_size(state, dpi, max_h_limit);
 
         let mut cur_rc: RECT = zeroed();
         let cur_opt =
@@ -813,6 +837,22 @@ unsafe extern "system" fn popup_wnd_proc(
             }
             0
         }
+        WM_MOUSEWHEEL => {
+            if state.view == PopupView::Devices && state.max_scroll_y > 0 {
+                let delta = ((wparam >> 16) as u16 as i16) as i32;
+                let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
+                let step = ((36.0 * dpi as f32) / 96.0).round() as i32;
+                let next = (state.scroll_y - (delta * step) / 120).clamp(0, state.max_scroll_y);
+                if next != state.scroll_y {
+                    state.scroll_y = next;
+                    state.hover = HoverTarget::None;
+                    unsafe {
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                }
+            }
+            0
+        }
         WM_PAINT => {
             unsafe {
                 paint_popup(hwnd, state);
@@ -834,6 +874,9 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
             }
             if pt_in_rect(&state.bar_toggle_rect, x, y) {
                 return HoverTarget::MultiToggle;
+            }
+            if y < state.cards_clip_top || y >= state.cards_clip_bottom {
+                return HoverTarget::None;
             }
             for i in 0..state.card_rects.len() {
                 if let Some(Some(r)) = state.card_up_rects.get(i)
@@ -1407,7 +1450,10 @@ unsafe fn paint_devices_view(
         };
         FillRect(mem_dc, &div_rc, div_brush);
 
-        // Device cards
+        // Device cards (clipped & scrollable between header and footer)
+        let footer_top = h - s(42);
+        state.cards_clip_top = header_h;
+        state.cards_clip_bottom = footer_top;
         state.card_rects.clear();
         state.card_icon_rects.clear();
         state.card_up_rects.clear();
@@ -1416,10 +1462,32 @@ unsafe fn paint_devices_view(
         state.card_thresh_rects.clear();
         state.card_expand_rects.clear();
         state.card_hide_rects.clear();
-        let mut y = header_h + s(12);
         let card_h = s(92);
         let gap = s(8);
         let dev_count = state.devices.len();
+        let total_cards_h = if dev_count == 0 {
+            s(78)
+        } else {
+            let sum_h: i32 = state
+                .devices
+                .iter()
+                .map(|d| {
+                    if state.expanded_device_id.as_deref() == Some(d.id.as_str()) {
+                        card_h + s(124)
+                    } else {
+                        card_h
+                    }
+                })
+                .sum();
+            sum_h + ((dev_count as i32 - 1).max(0)) * gap
+        };
+        let viewport_h = (footer_top - header_h - s(24)).max(s(40));
+        state.max_scroll_y = (total_cards_h - viewport_h).max(0);
+        state.scroll_y = state.scroll_y.clamp(0, state.max_scroll_y);
+
+        let saved_dc = SaveDC(mem_dc);
+        IntersectClipRect(mem_dc, 0, header_h, w, footer_top);
+        let mut y = header_h + s(12) - state.scroll_y;
 
         if state.devices.is_empty() {
             let empty_rc = RECT {
@@ -2011,8 +2079,28 @@ unsafe fn paint_devices_view(
             }
         }
 
+        if state.max_scroll_y > 0 {
+            let track_top = header_h + s(6);
+            let track_bot = footer_top - s(6);
+            let track_h = (track_bot - track_top).max(s(24));
+            let thumb_h = ((viewport_h as f32 / (total_cards_h.max(1) as f32)) * track_h as f32)
+                .round()
+                .clamp(s(20) as f32, track_h as f32) as i32;
+            let travel = (track_h - thumb_h).max(1);
+            let thumb_y = track_top
+                + ((state.scroll_y as f32 / state.max_scroll_y as f32) * travel as f32).round()
+                    as i32;
+            let sb_rc = RECT {
+                left: w - s(6),
+                top: thumb_y,
+                right: w - s(3),
+                bottom: thumb_y + thumb_h,
+            };
+            draw_round_box(mem_dc, &sb_rc, s(3), theme.text_muted, None);
+        }
+        RestoreDC(mem_dc, saved_dc);
+
         // Footer
-        let footer_top = h - s(42);
         let fdiv = RECT {
             left: pad_x,
             top: footer_top,
@@ -3343,5 +3431,66 @@ mod tests {
             compute_popup_rect_pos(narrow, POINT { x: 150, y: 580 }, None, 376, 400, 12, true);
         assert_eq!(nx, 12);
         assert_eq!(ny, 600 - 400 - 12);
+    }
+
+    #[test]
+    fn compute_popup_size_caps_to_work_area_height() {
+        use crate::model::{ChargeStatus, ConnectionType};
+        let mut st = PopupState {
+            owner_hwnd: null_mut(),
+            view: PopupView::Devices,
+            settings_tab: SettingsTab::Appearance,
+            devices: Vec::new(),
+            device_stats: HashMap::new(),
+            expanded_device_id: None,
+            config: AppConfig::default(),
+            autostart_on: false,
+            available_update: None,
+            checking_updates: false,
+            installing_update: false,
+            monitor_count: 1,
+            last_updated: String::new(),
+            visible: false,
+            last_hidden_at: Instant::now(),
+            hover: HoverTarget::None,
+            refresh_rect: unsafe { zeroed() },
+            settings_rect: unsafe { zeroed() },
+            back_rect: unsafe { zeroed() },
+            bar_toggle_rect: unsafe { zeroed() },
+            tab_rects: [unsafe { zeroed() }; 3],
+            card_rects: Vec::new(),
+            card_icon_rects: Vec::new(),
+            card_up_rects: Vec::new(),
+            card_down_rects: Vec::new(),
+            card_rename_rects: Vec::new(),
+            card_thresh_rects: Vec::new(),
+            card_expand_rects: Vec::new(),
+            card_hide_rects: Vec::new(),
+            setting_hits: Vec::new(),
+            clicked_pin_index: None,
+            scroll_y: 0,
+            max_scroll_y: 0,
+            cards_clip_top: 0,
+            cards_clip_bottom: 0,
+        };
+        for i in 0..8 {
+            st.devices.push(DeviceBattery {
+                id: format!("dev:{i}"),
+                name: format!("Device {i}"),
+                kind: DeviceKind::Mouse,
+                connection: ConnectionType::Wireless24G,
+                percent: Some(80),
+                status: ChargeStatus::Discharging,
+                container_id: None,
+                eta_minutes: None,
+                since_charge_mins: None,
+                history_points: Vec::new(),
+                last_seen: Instant::now(),
+            });
+        }
+        let (_, h_large) = compute_popup_size(&st, 96, 1000);
+        assert_eq!(h_large, 740);
+        let (_, h_short) = compute_popup_size(&st, 96, 540);
+        assert_eq!(h_short, 540);
     }
 }
