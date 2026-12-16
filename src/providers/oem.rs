@@ -426,7 +426,7 @@ fn read_mousepix(handle: &HidHandle, seq: u8, receiver: bool) -> Option<Reading>
     };
     if receiver {
         match query(0x47, 0) {
-            Some(0) => return Some((None, ChargeStatus::Sleeping)),
+            Some(0) => return Some((None, ChargeStatus::Disconnected)),
             Some(1) => {}
             _ => return None,
         }
@@ -465,7 +465,7 @@ fn read_retro87(handle: &HidHandle, receiver: bool) -> Option<Reading> {
     };
     if receiver {
         match query(0x0B, 1)? {
-            0 => return Some((None, ChargeStatus::Sleeping)),
+            0 => return Some((None, ChargeStatus::Disconnected)),
             1 => {}
             _ => return None,
         }
@@ -883,7 +883,7 @@ fn read_fractal(handle: &HidHandle, receiver: bool) -> Option<Reading> {
         })
     };
     if receiver && query(0x11)?.0 != 1 {
-        return Some((None, ChargeStatus::Sleeping));
+        return Some((None, ChargeStatus::Disconnected));
     }
     let (_, percent, powered_state) = query(0xF1)?;
     if percent > 100 || powered_state > 1 {
@@ -1050,6 +1050,7 @@ pub fn poll(hid: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             container_id: entry.container_id.clone(),
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: None,
             history_points: Vec::new(),
             last_seen: Instant::now(),
         });

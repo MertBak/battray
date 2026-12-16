@@ -79,12 +79,13 @@ pub(crate) fn parse_ups_feature_reply(report_id: u8, buf: &[u8]) -> Option<(u8, 
     Some((pct, status))
 }
 
-pub fn poll_power(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+pub fn poll_power(hid_devices: &[HidDeviceEntry], query_laptop: bool) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
 
     unsafe {
         let mut sps: SystemPowerStatus = zeroed();
-        if GetSystemPowerStatus(&mut sps) != 0
+        if query_laptop
+            && GetSystemPowerStatus(&mut sps) != 0
             && let Some((pct, status)) = parse_system_power_status(&sps)
         {
             out.push(DeviceBattery {
@@ -97,6 +98,7 @@ pub fn poll_power(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 container_id: None,
                 eta_minutes: None,
                 since_charge_mins: None,
+                battery_parts: None,
                 history_points: Vec::new(),
                 last_seen: Instant::now(),
             });
@@ -137,6 +139,7 @@ pub fn poll_power(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     container_id: entry.container_id.clone(),
                     eta_minutes: None,
                     since_charge_mins: None,
+                    battery_parts: None,
                     history_points: Vec::new(),
                     last_seen: Instant::now(),
                 });

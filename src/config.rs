@@ -203,6 +203,7 @@ pub struct AppConfig {
     pub language: LangPref,
     pub pinned_device_id: Option<String>,
     pub hidden_devices: HashSet<String>,
+    pub paused_devices: HashMap<String, String>,
     pub device_aliases: HashMap<String, String>,
     pub device_icons: HashMap<String, DeviceKind>,
     pub device_order: Vec<String>,
@@ -247,6 +248,7 @@ impl Default for AppConfig {
             language: LangPref::Auto,
             pinned_device_id: None,
             hidden_devices: HashSet::new(),
+            paused_devices: HashMap::new(),
             device_aliases: HashMap::new(),
             device_icons: HashMap::new(),
             device_order: Vec::new(),
@@ -532,6 +534,12 @@ impl AppConfig {
                     }
                 }
                 _ => {
+                    if let Some(id) = k.strip_prefix("paused_device.")
+                        && !id.is_empty()
+                        && !sanitize_alias(v).is_empty()
+                    {
+                        cfg.paused_devices.insert(id.to_string(), sanitize_alias(v));
+                    }
                     if let Some(dev_id) = k.strip_prefix("device_threshold.")
                         && let Ok(n) = v.parse::<u8>()
                         && (5..=50).contains(&n)
@@ -713,6 +721,15 @@ impl AppConfig {
         }
         if !self.device_order.is_empty() {
             out.push_str(&format!("device_order={}\n", self.device_order.join(",")));
+        }
+        let mut paused: Vec<_> = self.paused_devices.iter().collect();
+        paused.sort_unstable_by_key(|(id, _)| *id);
+        for (id, name) in paused {
+            out.push_str(&format!(
+                "paused_device.{}={}\n",
+                sanitize_alias(id),
+                sanitize_alias(name)
+            ));
         }
         if !self.device_thresholds.is_empty() {
             let mut entries: Vec<(&String, &u8)> = self.device_thresholds.iter().collect();
@@ -1212,6 +1229,7 @@ mod tests {
                 container_id: None,
                 eta_minutes: None,
                 since_charge_mins: None,
+                battery_parts: None,
                 history_points: Vec::new(),
                 last_seen: Instant::now(),
             },
@@ -1225,6 +1243,7 @@ mod tests {
                 container_id: None,
                 eta_minutes: None,
                 since_charge_mins: None,
+                battery_parts: None,
                 history_points: Vec::new(),
                 last_seen: Instant::now(),
             },
@@ -1296,5 +1315,20 @@ mod tests {
     fn failed_config_reset_reports_failure() {
         let blocked = std::env::current_exe().unwrap().join("config.ini");
         assert!(reset_config_at(blocked).is_err());
+    }
+
+    #[test]
+    fn pause_round_trips_separately_from_device_visibility() {
+        let mut cfg = AppConfig::default();
+        cfg.paused_devices
+            .insert("hid:f00d".into(), "Desk Mouse".into());
+        cfg.hidden_devices.insert("hid:beef".into());
+        let saved = AppConfig::parse_ini(&cfg.to_ini());
+        assert_eq!(
+            saved.paused_devices.get("hid:f00d").map(String::as_str),
+            Some("Desk Mouse")
+        );
+        assert!(!saved.hidden_devices.contains("hid:f00d"));
+        assert!(!saved.paused_devices.contains_key("hid:beef"));
     }
 }

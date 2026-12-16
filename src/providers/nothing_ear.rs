@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 use windows_sys::core::GUID;
 
 use super::rfcomm::Winsock;
-use crate::model::ChargeStatus;
+use crate::model::{BatteryParts, ChargeStatus};
 
 const NT_LINK: GUID = GUID::from_u128(0xaeac4a03_dff5_498f_843a_34487cf133eb);
-type Reading = (u8, ChargeStatus);
+type Reading = (u8, ChargeStatus, Option<BatteryParts>);
 
 fn crc(bytes: &[u8]) -> u16 {
     bytes.iter().fold(0xFFFF, |mut crc, &byte| {
@@ -35,20 +35,27 @@ fn parse_frames(stream: &[u8]) -> Option<Reading> {
         }
         let (&count, values) = frame[8..end].split_first()?;
         let (pairs, _) = values.get(..usize::from(count) * 2)?.as_chunks::<2>();
-        let percent_and_charge = pairs
-            .iter()
-            .filter_map(|&[side, packed]| {
-                let percent = packed & 0x7F;
-                (matches!(side, 2 | 3) && percent <= 100).then_some((percent, packed & 0x80 != 0))
-            })
-            .min_by_key(|&(percent, _)| percent)?;
-        let (percent, charging) = percent_and_charge;
+        let mut parts = BatteryParts::default();
+        for &[side, packed] in pairs {
+            let level = packed & 0x7F;
+            if level > 100 {
+                continue;
+            }
+            let reading = Some((level, packed & 0x80 != 0));
+            match side {
+                2 => parts.left = reading,
+                3 => parts.right = reading,
+                4 => parts.case = reading,
+                _ => (),
+            }
+        }
+        let (percent, charging) = parts.lowest_earbud().or(parts.case)?;
         let status = match (charging, percent) {
             (false, _) => ChargeStatus::Discharging,
             (true, 100) => ChargeStatus::Full,
             (true, _) => ChargeStatus::Charging,
         };
-        Some((percent, status))
+        Some((percent, status, Some(parts)))
     })
 }
 
@@ -142,7 +149,18 @@ mod tests {
             10,
         ];
         reply.extend_from_slice(&crc(&reply).to_le_bytes());
-        assert_eq!(parse_frames(&reply), Some((58, ChargeStatus::Charging)));
+        assert_eq!(
+            parse_frames(&reply),
+            Some((
+                58,
+                ChargeStatus::Charging,
+                Some(BatteryParts {
+                    left: Some((66, false)),
+                    right: Some((58, true)),
+                    case: Some((10, false))
+                })
+            ))
+        );
         assert_eq!(parse_frames(&reply[..reply.len() - 1]), None);
         reply[11] = 4;
         assert_eq!(parse_frames(&reply), None);

@@ -5,13 +5,13 @@ use std::time::{Duration, Instant};
 use windows_sys::core::GUID;
 
 use super::rfcomm::{Socket, Winsock};
-use crate::model::ChargeStatus;
+use crate::model::{BatteryParts, ChargeStatus};
 
 const SERVICES: [GUID; 2] = [
     GUID::from_u128(0x96cc203e_5068_46ad_b32d_e316f5e069ba),
     GUID::from_u128(0x956c7b26_d49a_4ba8_b03f_b17d393cb6e2),
 ];
-type Reading = (u8, ChargeStatus);
+type Reading = (u8, ChargeStatus, Option<BatteryParts>);
 
 fn checksum(bytes: &[u8]) -> u8 {
     bytes.iter().fold(0, |sum, byte| sum.wrapping_add(*byte))
@@ -147,13 +147,18 @@ fn supported_types(payload: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn parse_battery(payload: &[u8]) -> Option<Reading> {
-    let (percent, charging) = match payload {
-        [0x11 | 0x23, 0 | 8, level @ 0..=100, state @ 0..=1, ..] => (*level, *state != 0),
-        [0x11 | 0x23, 1 | 9, l, lc @ 0..=1, r, rc @ 0..=1, ..] => [(*l, *lc), (*r, *rc)]
-            .into_iter()
-            .filter(|(level, _)| (1..=100).contains(level))
-            .min_by_key(|(level, _)| *level)
-            .map(|(level, state)| (level, state != 0))?,
+    let (percent, charging, parts) = match payload {
+        [0x11 | 0x23, 0 | 8, level @ 0..=100, state @ 0..=1, ..] => (*level, *state != 0, None),
+        [0x11 | 0x23, 1 | 9, l, lc @ 0..=1, r, rc @ 0..=1, ..] => {
+            let earbud = |level, state| (1..=100).contains(&level).then_some((level, state == 1));
+            let parts = BatteryParts {
+                left: earbud(*l, *lc),
+                right: earbud(*r, *rc),
+                case: None,
+            };
+            let (level, charge) = parts.lowest_earbud()?;
+            (level, charge, Some(parts))
+        }
         _ => return None,
     };
     let status = if charging {
@@ -165,7 +170,7 @@ fn parse_battery(payload: &[u8]) -> Option<Reading> {
     } else {
         ChargeStatus::Discharging
     };
-    Some((percent, status))
+    Some((percent, status, parts))
 }
 
 fn read_current(address: u64, earbuds: bool) -> Option<Reading> {
@@ -199,9 +204,20 @@ fn read_current(address: u64, earbuds: bool) -> Option<Reading> {
     } else {
         vec![0]
     };
-    types
-        .into_iter()
-        .find_map(|kind| parse_battery(&session.ask([request, kind], response, true)?))
+    types.into_iter().find_map(|kind| {
+        let mut reading = parse_battery(&session.ask([request, kind], response, true)?)?;
+        if let Some(parts) = &mut reading.2 {
+            for case_type in [0x0A, 0x02].into_iter().take(if modern { 2 } else { 1 }) {
+                if let Some(reply) = session.ask([request, case_type], response, true)
+                    && let [_, _, level @ 1..=100, charge @ 0..=1, ..] = reply.as_slice()
+                {
+                    parts.case = Some((*level, *charge == 1));
+                    break;
+                }
+            }
+        }
+        Some(reading)
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -264,7 +280,10 @@ mod tests {
         stream.push(0x3C);
         let (kind, sequence, payload) = take_frame(&mut stream).unwrap();
         assert_eq!((kind, sequence), (0x0C, 1));
-        assert_eq!(parse_battery(&payload), Some((60, ChargeStatus::Charging)));
+        assert_eq!(
+            parse_battery(&payload),
+            Some((60, ChargeStatus::Charging, None))
+        );
         let mut invalid = encode(0x0C, 0, &[0x11, 0, 40, 0]);
         invalid[9] ^= 1;
         assert!(take_frame(&mut invalid).is_none());
@@ -278,7 +297,15 @@ mod tests {
         );
         assert_eq!(
             parse_battery(&[0x23, 9, 0, 0, 43, 1]),
-            Some((43, ChargeStatus::Charging))
+            Some((
+                43,
+                ChargeStatus::Charging,
+                Some(BatteryParts {
+                    left: None,
+                    right: Some((43, true)),
+                    case: None
+                })
+            ))
         );
         assert!(parse_battery(&[0x23, 2, 87, 0]).is_none());
     }

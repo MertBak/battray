@@ -266,6 +266,7 @@ pub(super) fn poll() -> Option<DeviceBattery> {
         container_id: None,
         eta_minutes: None,
         since_charge_mins: None,
+        battery_parts: None,
         history_points: Vec::new(),
         last_seen: Instant::now(),
     })

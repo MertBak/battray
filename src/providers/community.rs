@@ -212,6 +212,7 @@ fn poll_endgame_gear(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
                     container_id: entry.container_id.clone(),
                     eta_minutes: None,
                     since_charge_mins: None,
+                    battery_parts: None,
                     history_points: Vec::new(),
                     last_seen: Instant::now(),
                 });
@@ -266,6 +267,7 @@ fn poll_finalmouse(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
         container_id: entry.container_id.clone(),
         eta_minutes: None,
         since_charge_mins: None,
+        battery_parts: None,
         history_points: Vec::new(),
         last_seen: Instant::now(),
     })
@@ -298,6 +300,7 @@ fn poll_yichip_3151(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
                 container_id: entry.container_id.clone(),
                 eta_minutes: None,
                 since_charge_mins: None,
+                battery_parts: None,
                 history_points: Vec::new(),
                 last_seen: Instant::now(),
             });
@@ -334,6 +337,7 @@ fn poll_keychron_mouse(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
         container_id: entry.container_id.clone(),
         eta_minutes: None,
         since_charge_mins: None,
+        battery_parts: None,
         history_points: Vec::new(),
         last_seen: Instant::now(),
     })
@@ -372,6 +376,7 @@ fn poll_apple_magic(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
                 container_id: entry.container_id.clone(),
                 eta_minutes: None,
                 since_charge_mins: None,
+                battery_parts: None,
                 history_points: Vec::new(),
                 last_seen: Instant::now(),
             });
@@ -407,6 +412,7 @@ fn poll_nuphy(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
                 container_id: entry.container_id.clone(),
                 eta_minutes: None,
                 since_charge_mins: None,
+                battery_parts: None,
                 history_points: Vec::new(),
                 last_seen: Instant::now(),
             });
@@ -442,6 +448,7 @@ fn poll_keychron_kb(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
                 container_id: entry.container_id.clone(),
                 eta_minutes: None,
                 since_charge_mins: None,
+                battery_parts: None,
                 history_points: Vec::new(),
                 last_seen: Instant::now(),
             });

@@ -80,6 +80,8 @@ pub const CMD_INTERVAL_60: u32 = 1060;
 pub const CMD_INTERVAL_180: u32 = 1180;
 pub const CMD_INTERVAL_300: u32 = 1300;
 pub const CMD_REPORT_DEVICE: u32 = 1044;
+pub const CMD_REPORT_SELECTED_DEVICE: u32 = 2800;
+pub const CMD_PAUSE_DEVICE_POLL: u32 = 2801;
 pub const CMD_TOGGLE_MONOCHROME: u32 = 1045;
 pub const CMD_TOGGLE_SOUND: u32 = 1046;
 pub const CMD_TOGGLE_HOTKEY: u32 = 1047;
@@ -345,7 +347,7 @@ impl TrayManager {
         let mut awake = HashSet::new();
         let mut charging = HashSet::new();
         for dev in devices {
-            if !dev.is_sleeping() {
+            if !dev.is_inactive() {
                 awake.insert(dev.id.clone());
             }
             if dev.is_charging() {
@@ -355,7 +357,7 @@ impl TrayManager {
 
             if self.initialized_presence && cfg.connect_notify && !quiet {
                 let newly_charging = dev.is_charging() && !self.prev_charging_ids.contains(&dev.id);
-                let newly_awake = !dev.is_sleeping() && !self.prev_awake_ids.contains(&dev.id);
+                let newly_awake = !dev.is_inactive() && !self.prev_awake_ids.contains(&dev.id);
                 if newly_charging || newly_awake {
                     let heading = if newly_charging {
                         s.dev_charging_title
@@ -579,7 +581,7 @@ fn pick_featured_device<'a>(
     devices
         .iter()
         .filter(|d| d.percent.is_some())
-        .min_by_key(|d| (d.is_sleeping(), d.percent.unwrap_or(101)))
+        .min_by_key(|d| (d.is_inactive(), d.percent.unwrap_or(101)))
         .or_else(|| devices.first())
 }
 
@@ -595,6 +597,8 @@ fn format_single_tooltip(d: &DeviceBattery) -> String {
             None => " ⚡".to_string(),
         },
         ChargeStatus::Sleeping => format!(" ({})", s.sleeping),
+        ChargeStatus::Paused => format!(" ({})", s.polling_paused),
+        ChargeStatus::Disconnected => format!(" ({})", s.device_disconnected),
         ChargeStatus::Discharging => match d.eta_minutes {
             Some(mins) => format!(" ({})", format_eta(mins)),
             None => String::new(),
@@ -621,6 +625,8 @@ fn format_summary_tooltip(devices: &[DeviceBattery]) -> String {
                 None => " ⚡".to_string(),
             },
             ChargeStatus::Sleeping => format!(" ({})", s.sleeping),
+            ChargeStatus::Paused => format!(" ({})", s.polling_paused),
+            ChargeStatus::Disconnected => format!(" ({})", s.device_disconnected),
             ChargeStatus::Discharging => match d.eta_minutes {
                 Some(mins) => format!(" · {}", format_eta(mins)),
                 None => String::new(),
@@ -669,6 +675,7 @@ mod tests {
             container_id: None,
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: None,
             history_points: vec![],
             last_seen: Instant::now(),
         }

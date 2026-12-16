@@ -300,7 +300,10 @@ fn resolve_slot_name(base_name: &str, feat_name: Option<String>, dev_idx: u8) ->
     }
 }
 
-pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+pub fn poll_logitech(
+    hid_devices: &[HidDeviceEntry],
+    blocked: &HashSet<&str>,
+) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
@@ -323,6 +326,13 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 
         // Try a direct HID++ device first, then the six receiver slots.
         for dev_idx in std::iter::once(0xFF).chain(1..=6) {
+            let id = format!(
+                "hid:{:016x}:{dev_idx}",
+                crate::hid_util::physical_id_hash(dev.physical_key())
+            );
+            if blocked.contains(id.as_str()) {
+                continue;
+            }
             if let Some((pct, status)) = read_hidpp_battery(&handle, report_id, report_len, dev_idx)
             {
                 found_any = true;
@@ -343,6 +353,7 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     container_id: dev.container_id.clone(),
                     eta_minutes: None,
                     since_charge_mins: None,
+                    battery_parts: None,
                     history_points: Vec::new(),
                     last_seen: Instant::now(),
                 });
@@ -368,6 +379,7 @@ pub fn poll_logitech(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 container_id: dev.container_id.clone(),
                 eta_minutes: None,
                 since_charge_mins: None,
+                battery_parts: None,
                 history_points: Vec::new(),
                 last_seen: Instant::now(),
             });
@@ -472,7 +484,7 @@ mod tests {
         let (_, report) = crate::diagnostics::capture(|| {
             let entries = [short, long];
             crate::diagnostics::inventory(&entries);
-            crate::diagnostics::probe("Logitech", || poll_logitech(&entries))
+            crate::diagnostics::probe("Logitech", || poll_logitech(&entries, &HashSet::new()))
         });
         let s = report.summary();
         assert!(s.contains("in=7 out=7"), "{s}");

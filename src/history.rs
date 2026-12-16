@@ -539,7 +539,10 @@ impl BatteryHistory {
                     return (eta, since_charge, spark);
                 }
             }
-            ChargeStatus::Sleeping | ChargeStatus::Unknown => {}
+            ChargeStatus::Sleeping
+            | ChargeStatus::Unknown
+            | ChargeStatus::Paused
+            | ChargeStatus::Disconnected => {}
         }
 
         let since_charge = if entry.last_charged_unix > 0

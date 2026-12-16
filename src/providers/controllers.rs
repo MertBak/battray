@@ -29,9 +29,12 @@ fn map_xinput_battery_level(battery_type: u8, battery_level: u8) -> Option<u8> {
     Some(pct)
 }
 
-fn poll_xinput_controllers() -> Vec<DeviceBattery> {
+fn poll_xinput_controllers(blocked: &HashSet<&str>) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     for user_idx in 0u32..4 {
+        if blocked.contains(format!("xinput:{user_idx}").as_str()) {
+            continue;
+        }
         let mut info: XINPUT_BATTERY_INFORMATION = unsafe { zeroed() };
         let rc =
             unsafe { XInputGetBatteryInformation(user_idx, BATTERY_DEVTYPE_GAMEPAD, &mut info) };
@@ -56,6 +59,7 @@ fn poll_xinput_controllers() -> Vec<DeviceBattery> {
             container_id: None,
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: None,
             history_points: Vec::new(),
             last_seen: Instant::now(),
         });
@@ -149,6 +153,7 @@ fn poll_switch_pro(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             container_id: dev.container_id.clone(),
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: None,
             history_points: Vec::new(),
             last_seen: Instant::now(),
         });
@@ -157,9 +162,12 @@ fn poll_switch_pro(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     out
 }
 
-pub fn poll_controllers(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+pub fn poll_controllers(
+    hid_devices: &[HidDeviceEntry],
+    blocked: &HashSet<&str>,
+) -> Vec<DeviceBattery> {
     let mut out = poll_switch_pro(hid_devices);
-    out.extend(poll_xinput_controllers());
+    out.extend(poll_xinput_controllers(blocked));
     out
 }
 

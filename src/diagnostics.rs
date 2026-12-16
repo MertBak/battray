@@ -31,6 +31,7 @@ struct Observation {
 #[derive(Clone, Copy)]
 pub struct ProbeKey(&'static str, usize);
 
+#[derive(Clone, Copy)]
 pub enum IoOutcome {
     Read,
     Write,
@@ -178,6 +179,36 @@ impl HidReport {
         &self.interfaces
     }
 
+    pub fn scope_to(&mut self, device: &DeviceBattery) {
+        let mut selected = Vec::new();
+        let mut positions = HashMap::new();
+        for (index, entry) in std::mem::take(&mut self.interfaces).into_iter().enumerate() {
+            let id = format!("hid:{:016x}", physical_id_hash(entry.physical_key()));
+            if device.id == id
+                || device
+                    .id
+                    .strip_prefix(&id)
+                    .is_some_and(|rest| rest.starts_with(':'))
+                || device
+                    .container_id
+                    .as_ref()
+                    .zip(entry.container_id.as_ref())
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+            {
+                positions.insert(index, selected.len());
+                selected.push(entry);
+            }
+        }
+        self.interfaces = selected;
+        self.observations = std::mem::take(&mut self.observations)
+            .into_iter()
+            .filter_map(|((provider, old), observation)| {
+                Some(((provider, *positions.get(&old)?), observation))
+            })
+            .collect();
+        self.by_path.clear();
+    }
+
     pub fn summary(&self) -> String {
         let mut out = String::from(
             "HID collection probe results (device paths and instance IDs omitted):\r\n",
@@ -293,6 +324,7 @@ mod tests {
                     container_id: good.container_id.clone(),
                     eta_minutes: None,
                     since_charge_mins: None,
+                    battery_parts: None,
                     history_points: vec![],
                     last_seen: std::time::Instant::now(),
                 }]
@@ -301,5 +333,52 @@ mod tests {
         let summary = r.summary();
         let timed = summary.lines().find(|line| line.contains("col02")).unwrap();
         assert!(timed.contains(" | timed out |"), "{timed}");
+    }
+
+    #[test]
+    fn selected_report_omits_unrelated_collections_and_observations() {
+        use crate::model::{ChargeStatus, ConnectionType, DeviceKind};
+        let entry = |id: &str, path: u16, vid| HidDeviceEntry {
+            path: vec![path, 0],
+            path_str: format!("fixture:{id}"),
+            vid,
+            pid: 1,
+            usage_page: 0xFF00,
+            usage: 1,
+            input_len: 8,
+            output_len: 8,
+            feature_len: 0,
+            product: id.into(),
+            container_id: Some(id.into()),
+        };
+        let mouse = entry("selected mouse", 1, 0x1122);
+        let headset = entry("unrelated headset", 2, 0x3344);
+        let (_, mut report) = capture(|| {
+            inventory(&[mouse.clone(), headset.clone()]);
+            probe("Test", || {
+                opened(&mouse.path, true);
+                opened(&headset.path, true);
+                Vec::new()
+            });
+        });
+        let device = DeviceBattery {
+            id: format!("hid:{:016x}", physical_id_hash(mouse.physical_key())),
+            name: "Mouse".into(),
+            kind: DeviceKind::Mouse,
+            connection: ConnectionType::Wireless24G,
+            percent: None,
+            status: ChargeStatus::Unknown,
+            container_id: mouse.container_id,
+            eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
+            battery_parts: None,
+            last_seen: std::time::Instant::now(),
+        };
+        report.scope_to(&device);
+        assert_eq!(report.interfaces().len(), 1);
+        assert!(report.summary().contains("1122:0001"));
+        assert!(!report.summary().contains("3344:0001"));
+        assert!(!report.summary().contains("selected mouse"));
     }
 }

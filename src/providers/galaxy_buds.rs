@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use windows_sys::core::GUID;
 
 use super::rfcomm::Winsock;
+use crate::model::BatteryParts;
 
 const SAMSUNG_SPP: GUID = GUID::from_u128(0x2e73a4ad_332d_41fc_90e2_16bef06523f2);
 const STANDARD_SPP: GUID = GUID::from_u128(0x00001101_0000_1000_8000_00805f9b34fb);
@@ -16,7 +17,7 @@ fn receive_status(
     service: GUID,
     legacy: bool,
     deadline: Instant,
-) -> Option<u8> {
+) -> Option<BatteryParts> {
     let limit = (Instant::now() + Duration::from_millis(1100)).min(deadline);
     let socket = winsock.connect(addr, service, limit)?;
     let mut packets = Vec::new();
@@ -41,7 +42,7 @@ fn crc(bytes: &[u8]) -> u16 {
     })
 }
 
-fn parse_frames(stream: &[u8], legacy: bool) -> Option<u8> {
+fn parse_frames(stream: &[u8], legacy: bool) -> Option<BatteryParts> {
     let (start, end) = if legacy { (0xFE, 0xEE) } else { (0xFD, 0xDD) };
     for frame in (0..stream.len()).rev().map(|offset| &stream[offset..]) {
         let [head, low, high, rest @ ..] = frame else {
@@ -63,22 +64,25 @@ fn parse_frames(stream: &[u8], legacy: bool) -> Option<u8> {
         if crc(payload) != u16::from_le_bytes([rest[len - 2], rest[len - 1]]) {
             continue;
         }
-        let levels = match payload {
-            [0x60, _, left, right, ..] | [0x61, _, _, left, right, ..] => [*left, *right],
+        let (left, right, case) = match payload {
+            [0x60, _, left, right, ..] => (*left, *right, payload.get(7).copied()),
+            [0x61, _, _, left, right, ..] => (*left, *right, payload.get(8).copied()),
             _ => continue,
         };
-        if let Some(level) = levels
-            .into_iter()
-            .filter(|level| (1..=100).contains(level))
-            .min()
-        {
-            return Some(level);
+        let level = |value| (1..=100).contains(&value).then_some((value, false));
+        let parts = BatteryParts {
+            left: level(left),
+            right: level(right),
+            case: if legacy { None } else { case.and_then(level) },
+        };
+        if parts.lowest_earbud().or(parts.case).is_some() {
+            return Some(parts);
         }
     }
     None
 }
 
-fn read_current(addr: u64, name: &str) -> Option<u8> {
+fn read_current(addr: u64, name: &str) -> Option<BatteryParts> {
     let winsock = Winsock::start()?;
     let deadline = Instant::now() + Duration::from_millis(2650);
     let name = name.trim().to_ascii_lowercase();
@@ -103,14 +107,14 @@ fn read_current(addr: u64, name: &str) -> Option<u8> {
 #[derive(Clone, Copy)]
 struct Cache {
     checked_at: Instant,
-    percent: Option<u8>,
+    percent: Option<BatteryParts>,
 }
 
 thread_local! {
     static CACHE: RefCell<HashMap<u64, Cache>> = RefCell::new(HashMap::new());
 }
 
-pub(super) fn read(addr: u64, name: &str) -> Option<u8> {
+pub(super) fn read(addr: u64, name: &str) -> Option<BatteryParts> {
     if !name.trim().to_ascii_lowercase().contains("galaxy buds") {
         return None;
     }
@@ -149,7 +153,11 @@ mod tests {
         frame.extend_from_slice(&payload);
         frame.extend_from_slice(&crc(&payload).to_le_bytes());
         frame.push(0xDD);
-        assert_eq!(parse_frames(&frame, false), Some(60));
+        assert_eq!(
+            parse_frames(&frame, false).unwrap().lowest_earbud(),
+            Some((60, false))
+        );
+        assert_eq!(parse_frames(&frame, false).unwrap().case, Some((79, false)));
         assert_eq!(parse_frames(&frame, true), None);
         assert_eq!(parse_frames(&frame[..frame.len() - 1], false), None);
         frame[6] = 1;

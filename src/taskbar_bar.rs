@@ -2727,7 +2727,7 @@ fn draw_chip_bg(
 pub(crate) fn format_tooltip_lines(dev: &DeviceBattery) -> (String, String) {
     let s = tr();
     let pct_str = match dev.percent {
-        Some(p) if dev.is_sleeping() => format!("~{}", format_percent(p)),
+        Some(p) if dev.is_inactive() => format!("~{}", format_percent(p)),
         Some(p) => format_percent(p),
         None => "—".to_string(),
     };
@@ -2748,6 +2748,8 @@ pub(crate) fn format_tooltip_lines(dev: &DeviceBattery) -> (String, String) {
                 pct_str
             }
         }
+        ChargeStatus::Paused => format!("{pct_str} · {}", s.polling_paused),
+        ChargeStatus::Disconnected => s.device_disconnected.to_owned(),
         ChargeStatus::Unknown => pct_str,
     };
     if !dev.is_charging()
@@ -3180,6 +3182,7 @@ mod tests {
             container_id: None,
             eta_minutes: Some(BatteryEta::Measured(120)),
             since_charge_mins: None,
+            battery_parts: None,
             history_points: Vec::new(),
             last_seen: Instant::now(),
         };

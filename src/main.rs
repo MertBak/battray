@@ -64,7 +64,7 @@ use diagnostics::HidReport;
 use hid_util::{HidDeviceEntry, enumerate_hid_devices};
 use history::DeviceStats;
 use i18n::{LangPref, set_lang_pref, tr};
-use model::{BatteryEta, DeviceBattery};
+use model::{BatteryEta, ChargeStatus, DeviceBattery};
 use popup::{
     PopupWindow, WM_APP_POPUP_COMMAND, WM_APP_POPUP_DEVICE_ACTION, WM_APP_POPUP_PIN_DEVICE,
     WM_APP_POPUP_REFRESH, WM_APP_POPUP_TOGGLE_BAR,
@@ -84,15 +84,16 @@ use tray::{
     CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
     CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OFFSET_0,
     CMD_OFFSET_M20, CMD_OFFSET_M40, CMD_OFFSET_P20, CMD_OFFSET_P40, CMD_OPEN_SETTINGS,
-    CMD_OPEN_UPDATE, CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE,
-    CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL,
-    CMD_STYLE_PERCENT, CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT,
-    CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
-    CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_COMPACT, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_DEVICE_BASE,
-    CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS,
-    CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI,
-    CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND,
-    CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
+    CMD_OPEN_UPDATE, CMD_PAUSE_DEVICE_POLL, CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT,
+    CMD_REFRESH, CMD_REPORT_DEVICE, CMD_REPORT_SELECTED_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL,
+    CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TEST_NOTIFY,
+    CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE,
+    CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_COMPACT,
+    CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX,
+    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING,
+    CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY,
+    CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
+    CMD_UNHIDE_ALL_DEVICES, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
     SelfUpdateResult, UpdateCheckResult, UpdateInfo, apply_staged_update, check_for_update,
@@ -155,6 +156,11 @@ fn unix_now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+enum ReportTarget {
+    All,
+    Device(Box<DeviceBattery>),
+}
+
 struct PollControl {
     interval_secs: u64,
     refresh_now: bool,
@@ -164,7 +170,9 @@ struct PollControl {
     latest_stats: HashMap<String, DeviceStats>,
     latest_time: String,
     legacy_ids: Vec<(String, String)>,
-    report_requested: bool,
+    report_requested: Option<ReportTarget>,
+    paused_devices: HashMap<String, String>,
+    last_wake_refresh: Option<Instant>,
     report: Option<(Vec<DeviceBattery>, HidReport)>,
 }
 
@@ -198,7 +206,7 @@ struct HostState {
 fn bar_devices_for(visible: &[DeviceBattery], hide_sleeping: bool) -> Vec<DeviceBattery> {
     visible
         .iter()
-        .filter(|d| !hide_sleeping || !d.is_sleeping())
+        .filter(|d| !hide_sleeping || d.status != ChargeStatus::Sleeping)
         .cloned()
         .collect()
 }
@@ -397,6 +405,49 @@ impl AppState {
         }
     }
 
+    fn request_report(&mut self, target: ReportTarget) {
+        let (lock, cv) = &*self.shared;
+        if !self.report_pending
+            && let Ok(mut ctrl) = lock.lock()
+        {
+            self.report_pending = true;
+            ctrl.report_requested = Some(target);
+            ctrl.refresh_now = true;
+            cv.notify_all();
+        }
+    }
+
+    fn toggle_device_polling(&mut self, id: &str) {
+        let (devices, _) = self.latest_all_devices();
+        let Some(device) = devices.iter().find(|dev| dev.id == id) else {
+            return;
+        };
+        if self.config.paused_devices.remove(id).is_none() {
+            self.config
+                .paused_devices
+                .insert(id.to_owned(), device.name.clone());
+        }
+        self.config.save();
+        {
+            let (lock, cv) = &*self.shared;
+            if let Ok(mut ctrl) = lock.lock() {
+                ctrl.paused_devices.clone_from(&self.config.paused_devices);
+                for dev in &mut ctrl.latest_devices {
+                    if dev.id == id {
+                        dev.status = if self.config.paused_devices.contains_key(id) {
+                            ChargeStatus::Paused
+                        } else {
+                            ChargeStatus::Unknown
+                        };
+                    }
+                }
+                ctrl.refresh_now = true;
+                cv.notify_all();
+            }
+        }
+        self.apply_latest_to_ui();
+    }
+
     fn finish_device_report(&mut self, hwnd: HWND) {
         self.report_pending = false;
         let (lock, _) = &*self.shared;
@@ -558,15 +609,18 @@ impl AppState {
             CMD_OPEN_UPDATE => {
                 self.start_self_update(hwnd, false);
             }
-            CMD_REPORT_DEVICE => {
-                let (lock, cv) = &*self.shared;
-                if !self.report_pending
-                    && let Ok(mut ctrl) = lock.lock()
+            CMD_REPORT_DEVICE => self.request_report(ReportTarget::All),
+            CMD_REPORT_SELECTED_DEVICE => {
+                let (devices, _) = self.latest_all_devices();
+                if let Some(device) =
+                    device_id.and_then(|id| devices.into_iter().find(|dev| dev.id == id))
                 {
-                    self.report_pending = true;
-                    ctrl.report_requested = true;
-                    ctrl.refresh_now = true;
-                    cv.notify_all();
+                    self.request_report(ReportTarget::Device(Box::new(device)));
+                }
+            }
+            CMD_PAUSE_DEVICE_POLL => {
+                if let Some(id) = device_id {
+                    self.toggle_device_polling(id);
                 }
             }
             CMD_STYLE_FULL => {
@@ -763,6 +817,7 @@ impl AppState {
                         if let Ok(mut ctrl) = lock.lock() {
                             ctrl.interval_secs = self.config.poll_interval_secs;
                             ctrl.show_system_battery = self.config.show_system_battery;
+                            ctrl.paused_devices.clone_from(&self.config.paused_devices);
                             ctrl.refresh_now = true;
                             cv.notify_all();
                         }
@@ -1357,8 +1412,9 @@ fn run_cli_diagnostics() {
     attach_cli_console();
     let cfg = AppConfig::load();
     let mut poller = DevicePoller::new_ephemeral();
-    let (devices, report) =
-        diagnostics::capture(|| poller.poll_all_with_options(cfg.show_system_battery));
+    let (devices, report) = diagnostics::capture(|| {
+        poller.poll_all_with_options(cfg.show_system_battery, &cfg.paused_devices)
+    });
     print!("{}", format_diagnostics(&cfg, &devices, &report));
 }
 
@@ -1366,7 +1422,7 @@ fn run_cli_probe(as_json: bool) {
     attach_cli_console();
     let mut poller = DevicePoller::new_ephemeral();
     let t0 = Instant::now();
-    let devs = poller.poll_all();
+    let devs = poller.poll_all_with_options(false, &AppConfig::load().paused_devices);
     if as_json {
         print!("{}", devices_to_json(&devs, &local_time_hms()));
         return;
@@ -1489,7 +1545,9 @@ fn main() {
             latest_stats: HashMap::new(),
             latest_time: String::from("--:--:--"),
             legacy_ids: Vec::new(),
-            report_requested: false,
+            report_requested: None,
+            paused_devices: config.paused_devices.clone(),
+            last_wake_refresh: None,
             report: None,
         }),
         Condvar::new(),
@@ -1630,8 +1688,29 @@ fn main() {
         let hwnd_raw = hwnd as usize;
         let worker = thread::spawn(move || {
             let mut poller = DevicePoller::new();
+            let mut watchers = providers::wake_events::Watchers::default();
+            let weak = Arc::downgrade(&worker_shared);
+            let wake: Arc<dyn Fn(&HidDeviceEntry) + Send + Sync> = Arc::new(move |hid| {
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                let (lock, cv) = &*shared;
+                if let Ok(mut ctrl) = lock.lock() {
+                    let blocked = ctrl.paused_devices.keys().map(String::as_str).collect();
+                    if !ctrl.stop
+                        && !providers::paused_hid(&blocked, hid.physical_key())
+                        && ctrl
+                            .last_wake_refresh
+                            .is_none_or(|last| last.elapsed() >= Duration::from_secs(2))
+                    {
+                        ctrl.last_wake_refresh = Some(Instant::now());
+                        ctrl.refresh_now = true;
+                        cv.notify_all();
+                    }
+                }
+            });
             loop {
-                let (include_sys, report_requested) = {
+                let (include_sys, paused, report_requested) = {
                     let (lock, _) = &*worker_shared;
                     let Ok(mut ctrl) = lock.lock() else { break };
                     if ctrl.stop {
@@ -1640,16 +1719,32 @@ fn main() {
                     ctrl.refresh_now = false;
                     (
                         ctrl.show_system_battery,
-                        std::mem::take(&mut ctrl.report_requested),
+                        ctrl.paused_devices.clone(),
+                        ctrl.report_requested.take(),
                     )
                 };
-                let (devices, report) = if report_requested {
-                    let (devices, report) =
-                        diagnostics::capture(|| poller.poll_all_with_options(include_sys));
-                    (devices, Some(report))
+                let (mut devices, report) = if let Some(target) = report_requested {
+                    let (devices, mut report) =
+                        diagnostics::capture(|| poller.poll_all_with_options(include_sys, &paused));
+                    let reported_devices = match target {
+                        ReportTarget::All => devices.clone(),
+                        ReportTarget::Device(target) => {
+                            report.scope_to(&target);
+                            vec![
+                                devices
+                                    .iter()
+                                    .find(|dev| dev.id == target.id)
+                                    .cloned()
+                                    .unwrap_or(*target),
+                            ]
+                        }
+                    };
+                    (devices, Some((reported_devices, report)))
                 } else {
-                    (poller.poll_all_with_options(include_sys), None)
+                    (poller.poll_all_with_options(include_sys, &paused), None)
                 };
+                watchers.reconcile(poller.take_wake_inventory(), Arc::clone(&wake));
+                let report_ready = report.is_some();
                 let stats = poller.latest_stats();
                 let legacy_ids = poller.latest_legacy_ids();
                 let ts = local_time_hms();
@@ -1660,7 +1755,12 @@ fn main() {
                             break;
                         }
                         if let Some(report) = report {
-                            ctrl.report = Some((devices.clone(), report));
+                            ctrl.report = Some(report);
+                        }
+                        for dev in &mut devices {
+                            if ctrl.paused_devices.contains_key(&dev.id) {
+                                dev.status = ChargeStatus::Paused;
+                            }
                         }
                         ctrl.latest_devices = devices;
                         ctrl.latest_stats = stats;
@@ -1669,7 +1769,7 @@ fn main() {
                     }
                 }
                 PostMessageW(hwnd_raw as HWND, WM_APP_POLL_DONE, 0, 0);
-                if report_requested {
+                if report_ready {
                     PostMessageW(hwnd_raw as HWND, WM_APP_DEVICE_REPORT, 0, 0);
                 }
 
@@ -1696,6 +1796,7 @@ fn main() {
                     break;
                 }
             }
+            drop(watchers);
             poller.flush_history();
         });
 
@@ -2044,6 +2145,7 @@ mod tests {
             container_id: None,
             eta_minutes: Some(BatteryEta::Measured(2400)),
             since_charge_mins: Some(120),
+            battery_parts: None,
             history_points: vec![56, 55, 54],
             last_seen: Instant::now(),
         }];

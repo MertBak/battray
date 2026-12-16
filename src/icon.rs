@@ -81,9 +81,11 @@ impl Rgba {
 
 pub fn battery_bar_rgb(percent: Option<u8>, status: ChargeStatus) -> (u8, u8, u8) {
     match status {
-        ChargeStatus::Charging => (56, 189, 248),  // Sky blue
-        ChargeStatus::Full => (52, 211, 153),      // Emerald
-        ChargeStatus::Sleeping => (148, 163, 184), // Slate gray
+        ChargeStatus::Charging => (56, 189, 248), // Sky blue
+        ChargeStatus::Full => (52, 211, 153),     // Emerald
+        ChargeStatus::Sleeping | ChargeStatus::Disconnected | ChargeStatus::Paused => {
+            (148, 163, 184)
+        } // Slate gray
         _ => match percent {
             Some(p) if p <= 20 => (239, 68, 68),  // Vibrant Red
             Some(p) if p <= 49 => (245, 158, 11), // Warm Amber
@@ -195,13 +197,21 @@ pub fn create_battery_icon(
         } else {
             Rgba::new(125, 211, 252, 255)
         }
-    } else if matches!(percent, Some(p) if p <= 15) && status != ChargeStatus::Sleeping {
+    } else if matches!(percent, Some(p) if p <= 15)
+        && !matches!(
+            status,
+            ChargeStatus::Sleeping | ChargeStatus::Disconnected | ChargeStatus::Paused
+        )
+    {
         if light_taskbar {
             Rgba::new(220, 38, 38, 255)
         } else {
             Rgba::new(252, 165, 165, 255)
         }
-    } else if status == ChargeStatus::Sleeping {
+    } else if matches!(
+        status,
+        ChargeStatus::Sleeping | ChargeStatus::Disconnected | ChargeStatus::Paused
+    ) {
         if light_taskbar {
             Rgba::new(100, 116, 139, 230)
         } else {

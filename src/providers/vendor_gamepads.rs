@@ -92,7 +92,13 @@ fn read_8bitdo(device: &HidDeviceEntry) -> Option<Reading> {
         })
     };
     let percent = match query(0x20, 1)? {
-        0 => return Some((None, ChargeStatus::Sleeping, ConnectionType::Wireless24G)),
+        0 => {
+            return Some((
+                None,
+                ChargeStatus::Disconnected,
+                ConnectionType::Wireless24G,
+            ));
+        }
         1 => query(0x21, 6)?,
         _ => return None,
     };
@@ -205,6 +211,7 @@ pub(super) fn poll(entries: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             container_id: dev.container_id.clone(),
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: None,
             history_points: Vec::new(),
             last_seen: Instant::now(),
         });

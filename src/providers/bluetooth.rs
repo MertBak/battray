@@ -304,7 +304,7 @@ fn is_noise_name(name: &str) -> bool {
 
 /// Query BLE GATT Battery Service (0x180F / 0x2A19) directly via bluetoothapis.dll.
 /// Returns a map of ContainerId -> battery percentage.
-fn query_ble_gatt_batteries() -> HashMap<String, u8> {
+fn query_ble_gatt_batteries(blocked: &std::collections::HashSet<&str>) -> HashMap<String, u8> {
     let mut map = HashMap::new();
     unsafe {
         let dev_info = SetupDiGetClassDevsW(
@@ -369,6 +369,9 @@ fn query_ble_gatt_batteries() -> HashMap<String, u8> {
                 continue;
             };
 
+            if super::paused_hid(blocked, &cid) {
+                continue;
+            }
             let path_ptr = (raw.as_ptr() as *const u8).add(4) as *const u16;
             let handle = CreateFileW(
                 path_ptr,
@@ -456,6 +459,7 @@ struct BtContainerGroup {
     primary_name: Option<String>,
     fallback_name: Option<String>,
     connected: bool,
+    explicitly_disconnected: bool,
     battery: Option<u8>,
     cod: Option<u32>,
     has_audio_node: bool,
@@ -471,8 +475,8 @@ fn classic_address(instance: &str) -> Option<u64> {
     (address != 0).then_some(address)
 }
 
-pub fn poll_bluetooth() -> Vec<DeviceBattery> {
-    let gatt_batteries = query_ble_gatt_batteries();
+pub fn poll_bluetooth(blocked: &std::collections::HashSet<&str>) -> Vec<DeviceBattery> {
+    let gatt_batteries = query_ble_gatt_batteries(blocked);
     let mut groups: HashMap<String, BtContainerGroup> = HashMap::new();
 
     unsafe {
@@ -521,6 +525,9 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
                 continue;
             };
 
+            if super::paused_hid(blocked, &cid) {
+                continue;
+            }
             let entry = groups
                 .entry(cid.clone())
                 .or_insert_with(|| BtContainerGroup {
@@ -529,6 +536,7 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
                     primary_name: None,
                     fallback_name: None,
                     connected: false,
+                    explicitly_disconnected: false,
                     battery: None,
                     cod: None,
                     has_audio_node: false,
@@ -540,11 +548,13 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
                 continue;
             }
 
-            if let Some(conn) = read_prop_u8(dev_info, &dev_data, &DEVPKEY_DEVICE_IS_CONNECTED)
-                && conn != 0
-            {
-                entry.connected = true;
-                entry.classic_addr = entry.classic_addr.or_else(|| classic_address(&upper));
+            if let Some(conn) = read_prop_u8(dev_info, &dev_data, &DEVPKEY_DEVICE_IS_CONNECTED) {
+                if conn != 0 {
+                    entry.connected = true;
+                    entry.classic_addr = entry.classic_addr.or_else(|| classic_address(&upper));
+                } else if upper.starts_with("BTHENUM\\DEV_") || upper.starts_with("BTHLE\\DEV_") {
+                    entry.explicitly_disconnected = true;
+                }
             }
 
             if let Some(batt) = read_prop_u8(dev_info, &dev_data, &DEVPKEY_BLUETOOTH_BATTERY)
@@ -592,13 +602,14 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
         }
         // Merge BLE GATT battery reading if PnP didn't provide one
         if g.battery.is_none()
+            && (g.connected || !g.explicitly_disconnected)
             && let Some(&pct) = gatt_batteries.get(&g.container_id)
         {
             g.battery = Some(pct);
             g.connected = true;
         }
 
-        if !g.connected {
+        if !g.connected && !g.explicitly_disconnected {
             continue;
         }
 
@@ -613,8 +624,13 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
             super::sony_headphones::read(address, &name)
                 .or_else(|| super::nothing_ear::read(address, &name))
                 .or_else(|| {
-                    super::galaxy_buds::read(address, &name)
-                        .map(|value| (value, ChargeStatus::Unknown))
+                    super::galaxy_buds::read(address, &name).and_then(|parts| {
+                        Some((
+                            parts.lowest_earbud().or(parts.case)?.0,
+                            ChargeStatus::Unknown,
+                            Some(parts),
+                        ))
+                    })
                 })
         });
         let kind = classify_bt_device(&name, g.cod, g.has_audio_node);
@@ -630,8 +646,14 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
             name,
             kind,
             connection: ConnectionType::Bluetooth,
-            percent: vendor_reading.map(|value| value.0).or(g.battery),
-            status: if let Some((_, state)) = vendor_reading {
+            percent: if g.connected {
+                vendor_reading.map(|value| value.0).or(g.battery)
+            } else {
+                None
+            },
+            status: if !g.connected {
+                ChargeStatus::Disconnected
+            } else if let Some((_, state, _)) = vendor_reading {
                 state
             } else if g.battery.is_some() {
                 ChargeStatus::Discharging
@@ -641,6 +663,7 @@ pub fn poll_bluetooth() -> Vec<DeviceBattery> {
             container_id: Some(g.container_id),
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: vendor_reading.and_then(|value| value.2),
             history_points: Vec::new(),
             last_seen: Instant::now(),
         });

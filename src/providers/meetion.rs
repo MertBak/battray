@@ -70,6 +70,7 @@ fn poll_receivers(
             container_id: entry.container_id.clone(),
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: None,
             history_points: Vec::new(),
             last_seen: Instant::now(),
         });

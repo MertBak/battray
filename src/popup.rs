@@ -53,14 +53,14 @@ use crate::tray::{
     CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
     CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OFFSET_0,
     CMD_OFFSET_M20, CMD_OFFSET_M40, CMD_OFFSET_P20, CMD_OFFSET_P40, CMD_OPEN_UPDATE,
-    CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_SCALE_LARGE,
-    CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT,
-    CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED,
-    CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL,
-    CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS,
-    CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY,
-    CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
-    CMD_UNHIDE_ALL_DEVICES,
+    CMD_PAUSE_DEVICE_POLL, CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE,
+    CMD_REPORT_SELECTED_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL,
+    CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TEST_NOTIFY, CMD_THEME_AUTO,
+    CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART,
+    CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON,
+    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY,
+    CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL,
+    CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES,
 };
 use crate::updater::UpdateInfo;
 
@@ -264,6 +264,7 @@ enum HoverTarget {
     CardThresh(usize),
     CardExpand(usize),
     ChartRange,
+    CardDetail(usize, u32),
     CardHide(usize),
     SettingItem(usize),
 }
@@ -300,6 +301,7 @@ struct PopupState {
     card_rects: Vec<RECT>,
     painted_device_ids: Vec<String>,
     chart_range_rect: Option<RECT>,
+    detail_hits: Vec<(RECT, usize, u32)>,
     show_week: bool,
     anchor_top: Option<bool>,
     card_icon_rects: Vec<Option<RECT>>,
@@ -392,6 +394,7 @@ impl PopupWindow {
                 card_rects: Vec::new(),
                 painted_device_ids: Vec::new(),
                 chart_range_rect: None,
+                detail_hits: Vec::new(),
                 show_week: false,
                 anchor_top: None,
                 card_icon_rects: Vec::new(),
@@ -529,6 +532,14 @@ impl Drop for PopupWindow {
     }
 }
 
+fn expanded_extra(device: &DeviceBattery) -> i32 {
+    156 + if device.battery_parts.is_some() {
+        20
+    } else {
+        0
+    }
+}
+
 fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i32) {
     let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
     let width = s(368);
@@ -548,7 +559,7 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
                     .iter()
                     .map(|d| {
                         if state.expanded_device_id.as_deref() == Some(d.id.as_str()) {
-                            card_h + s(124)
+                            card_h + s(expanded_extra(d))
                         } else {
                             card_h
                         }
@@ -835,6 +846,7 @@ unsafe extern "system" fn popup_wnd_proc(
                         unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                     }
                 }
+                HoverTarget::CardDetail(idx, cmd) => post_device_action(state, idx, cmd),
                 HoverTarget::ChartRange => {
                     state.show_week = !state.show_week;
                     unsafe { InvalidateRect(hwnd, null(), 0) };
@@ -920,6 +932,11 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
             }
             if y < state.cards_clip_top || y >= state.cards_clip_bottom {
                 return HoverTarget::None;
+            }
+            for (rect, index, command) in &state.detail_hits {
+                if pt_in_rect(rect, x, y) {
+                    return HoverTarget::CardDetail(*index, *command);
+                }
             }
             if state.chart_range_rect.is_some_and(|r| pt_in_rect(&r, x, y)) {
                 return HoverTarget::ChartRange;
@@ -1478,6 +1495,7 @@ unsafe fn paint_devices_view(
         state.cards_clip_bottom = footer_top;
         state.card_rects.clear();
         state.painted_device_ids.clear();
+        state.detail_hits.clear();
         state.chart_range_rect = None;
         state.card_icon_rects.clear();
         state.card_up_rects.clear();
@@ -1497,7 +1515,7 @@ unsafe fn paint_devices_view(
                 .iter()
                 .map(|d| {
                     if state.expanded_device_id.as_deref() == Some(d.id.as_str()) {
-                        card_h + s(124)
+                        card_h + s(expanded_extra(d))
                     } else {
                         card_h
                     }
@@ -1540,7 +1558,11 @@ unsafe fn paint_devices_view(
             let pinned_id = state.config.pinned_device_id.as_deref();
             for (idx, dev) in state.devices.iter().enumerate() {
                 let is_expanded = state.expanded_device_id.as_deref() == Some(dev.id.as_str());
-                let this_card_h = if is_expanded { card_h + s(124) } else { card_h };
+                let this_card_h = if is_expanded {
+                    card_h + s(expanded_extra(dev))
+                } else {
+                    card_h
+                };
                 let card_rc = RECT {
                     left: pad_x,
                     top: y,
@@ -1668,6 +1690,15 @@ unsafe fn paint_devices_view(
                             sub.push_str(s_tr.eta_measuring);
                             theme.text_secondary
                         }
+                    }
+                    ChargeStatus::Disconnected | ChargeStatus::Paused => {
+                        sub.push_str(" · ");
+                        sub.push_str(if dev.status == ChargeStatus::Paused {
+                            s_tr.polling_paused
+                        } else {
+                            s_tr.device_disconnected
+                        });
+                        theme.text_secondary
                     }
                     ChargeStatus::Unknown => theme.text_secondary,
                 };
@@ -2099,7 +2130,7 @@ unsafe fn paint_devices_view(
                         left: card_rc.left + s(12),
                         top: card_rc.top + s(190),
                         right: card_rc.right - s(112),
-                        bottom: card_rc.bottom - s(6),
+                        bottom: card_rc.top + s(210),
                     };
                     draw_text(
                         mem_dc,
@@ -2116,7 +2147,7 @@ unsafe fn paint_devices_view(
                             left: card_rc.right - s(110),
                             top: card_rc.top + s(190),
                             right: card_rc.right - s(12),
-                            bottom: card_rc.bottom - s(6),
+                            bottom: card_rc.top + s(210),
                         };
                         let cmp_str = format!("{:.1}→{:.1}%/h", init_r, cur_r);
                         draw_text(
@@ -2125,6 +2156,84 @@ unsafe fn paint_devices_view(
                             &mut rate_cmp_rc,
                             theme.text_muted,
                             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+                        );
+                    }
+                    if let Some(parts) = dev.battery_parts {
+                        let values: Vec<_> = [
+                            (s_tr.left_earbud, parts.left),
+                            (s_tr.right_earbud, parts.right),
+                            (s_tr.earbud_case, parts.case),
+                        ]
+                        .into_iter()
+                        .map(|(label, reading)| {
+                            let value = reading.map_or_else(
+                                || "—".into(),
+                                |(percent, charging)| {
+                                    format!(
+                                        "{}{}",
+                                        if charging { "⚡ " } else { "" },
+                                        format_percent(percent)
+                                    )
+                                },
+                            );
+                            format!("{label} {value}")
+                        })
+                        .collect();
+                        let mut rect = RECT {
+                            left: card_rc.left + s(12),
+                            top: card_rc.top + s(212),
+                            right: card_rc.right - s(12),
+                            bottom: card_rc.top + s(232),
+                        };
+                        draw_text(
+                            mem_dc,
+                            &values.join("   ·   "),
+                            &mut rect,
+                            theme.text_primary,
+                            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+                        );
+                    }
+                    let button_top = card_rc.top
+                        + s(if dev.battery_parts.is_some() {
+                            236
+                        } else {
+                            216
+                        });
+                    let middle = (card_rc.left + card_rc.right) / 2;
+                    let pause_label = if dev.status == ChargeStatus::Paused {
+                        s_tr.resume_polling
+                    } else {
+                        s_tr.pause_polling
+                    };
+                    for (left, right, text, command) in [
+                        (
+                            card_rc.left + s(12),
+                            middle - s(4),
+                            pause_label,
+                            CMD_PAUSE_DEVICE_POLL,
+                        ),
+                        (
+                            middle + s(4),
+                            card_rc.right - s(12),
+                            s_tr.device_report,
+                            CMD_REPORT_SELECTED_DEVICE,
+                        ),
+                    ] {
+                        let rect = RECT {
+                            left,
+                            right,
+                            top: button_top,
+                            bottom: button_top + s(22),
+                        };
+                        state.detail_hits.push((rect, idx, command));
+                        draw_pill_btn(
+                            mem_dc,
+                            &rect,
+                            text,
+                            false,
+                            state.hover == HoverTarget::CardDetail(idx, command),
+                            theme,
+                            s,
                         );
                     }
                 }
@@ -3594,6 +3703,7 @@ mod tests {
             card_rects: Vec::new(),
             painted_device_ids: Vec::new(),
             chart_range_rect: None,
+            detail_hits: Vec::new(),
             show_week: false,
             anchor_top: None,
             card_icon_rects: Vec::new(),
@@ -3628,6 +3738,7 @@ mod tests {
                 container_id: None,
                 eta_minutes: None,
                 since_charge_mins: None,
+                battery_parts: None,
                 history_points: Vec::new(),
                 last_seen: Instant::now(),
             });
@@ -3698,6 +3809,7 @@ mod tests {
             container_id: None,
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: None,
             history_points: Vec::new(),
             last_seen: Instant::now(),
         };
@@ -3735,5 +3847,29 @@ mod tests {
             st.device_actions.pop_front().unwrap().1,
             "old painted device"
         );
+    }
+
+    #[test]
+    fn expanded_card_actions_use_the_painted_device_id() {
+        let mut state = state_fixture();
+        state.painted_device_ids.push("hid:fixture".into());
+        state.cards_clip_top = 70;
+        state.cards_clip_bottom = 300;
+        state.detail_hits.push((
+            RECT {
+                left: 10,
+                top: 200,
+                right: 100,
+                bottom: 220,
+            },
+            0,
+            CMD_REPORT_SELECTED_DEVICE,
+        ));
+        assert!(matches!(
+            hit_test(&state, 20, 205),
+            HoverTarget::CardDetail(0, CMD_REPORT_SELECTED_DEVICE)
+        ));
+        state.cards_clip_bottom = 200;
+        assert!(matches!(hit_test(&state, 20, 205), HoverTarget::None));
     }
 }

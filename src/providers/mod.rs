@@ -20,6 +20,7 @@ mod sony_headphones;
 pub mod standard_hid;
 pub mod steelseries;
 pub mod vendor_gamepads;
+pub mod wake_events;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -56,7 +57,7 @@ fn normalize_device_name(name: &str) -> String {
 }
 
 fn device_priority(d: &DeviceBattery) -> (u8, u8, u8, u8) {
-    let awake = u8::from(!d.is_sleeping());
+    let awake = u8::from(!d.is_inactive());
     let active_charge = u8::from(matches!(
         d.status,
         ChargeStatus::Charging | ChargeStatus::Full
@@ -73,6 +74,7 @@ fn merge_readings(mut first: DeviceBattery, mut second: DeviceBattery) -> Device
     }
     first.id = id;
     first.percent = first.percent.or(second.percent);
+    first.battery_parts = first.battery_parts.or(second.battery_parts);
     first
 }
 
@@ -197,10 +199,39 @@ fn assign_physical_ids(devices: &mut [DeviceBattery]) -> Vec<(String, String)> {
     legacy_ids
 }
 
+pub(crate) fn paused_hid(blocked: &HashSet<&str>, key: &str) -> bool {
+    if blocked.is_empty() {
+        return false;
+    }
+    let id = format!("hid:{:016x}", physical_id_hash(key));
+    blocked.contains(id.as_str())
+        || blocked.contains(format!("{id}:255").as_str())
+        || blocked.contains(format!("{id}:hs").as_str())
+}
+
+fn paused_placeholder(id: &str, name: &str) -> DeviceBattery {
+    DeviceBattery {
+        id: id.into(),
+        name: name.into(),
+        kind: DeviceKind::Bluetooth,
+        connection: ConnectionType::Internal,
+        percent: None,
+        status: ChargeStatus::Paused,
+        container_id: None,
+        eta_minutes: None,
+        since_charge_mins: None,
+        battery_parts: None,
+        history_points: Vec::new(),
+        last_seen: std::time::Instant::now(),
+    }
+}
+
 /// Stateful poller that merges all providers, deduplicates by ContainerId and physical device identity,
 /// preserves last known battery percentage for temporarily sleeping wireless devices, and tracks persistent ETA.
 pub struct DevicePoller {
     last_known: HashMap<String, DeviceBattery>,
+    last_observed: HashMap<String, DeviceBattery>,
+    wake_inventory: Vec<crate::hid_util::HidDeviceEntry>,
     last_stats: HashMap<String, DeviceStats>,
     transport_aliases: HashMap<String, String>,
     legacy_ids: Vec<(String, String)>,
@@ -211,6 +242,8 @@ impl DevicePoller {
     pub fn new() -> Self {
         Self {
             last_known: HashMap::new(),
+            last_observed: HashMap::new(),
+            wake_inventory: Vec::new(),
             last_stats: HashMap::new(),
             transport_aliases: HashMap::new(),
             legacy_ids: Vec::new(),
@@ -221,6 +254,8 @@ impl DevicePoller {
     pub fn new_ephemeral() -> Self {
         Self {
             last_known: HashMap::new(),
+            last_observed: HashMap::new(),
+            wake_inventory: Vec::new(),
             last_stats: HashMap::new(),
             transport_aliases: HashMap::new(),
             legacy_ids: Vec::new(),
@@ -244,14 +279,29 @@ impl DevicePoller {
         self.history.save_if_needed(now_unix, true);
     }
 
-    pub fn poll_all(&mut self) -> Vec<DeviceBattery> {
-        self.poll_all_with_options(false)
+    pub fn take_wake_inventory(&mut self) -> Vec<crate::hid_util::HidDeviceEntry> {
+        std::mem::take(&mut self.wake_inventory)
     }
 
-    pub fn poll_all_with_options(&mut self, include_system_power: bool) -> Vec<DeviceBattery> {
-        let hid_devices = enumerate_hid_devices();
+    pub fn poll_all_with_options(
+        &mut self,
+        include_system_power: bool,
+        paused: &HashMap<String, String>,
+    ) -> Vec<DeviceBattery> {
+        let mut hid_devices = enumerate_hid_devices();
         diagnostics::inventory(&hid_devices);
-
+        let mut blocked: HashSet<&str> = paused.keys().map(String::as_str).collect();
+        for (transport, alias) in &self.transport_aliases {
+            if paused.contains_key(alias) {
+                blocked.insert(transport);
+            }
+        }
+        hid_devices.retain(|device| !paused_hid(&blocked, device.physical_key()));
+        self.wake_inventory = hid_devices
+            .iter()
+            .filter(|dev| wake_events::supported(dev))
+            .cloned()
+            .collect();
         let mut devices = Vec::new();
         // Specific HID hardware providers first (richer telemetry: charging state, DualSense BT report, etc.)
         devices.extend(diagnostics::probe("Razer", || {
@@ -274,7 +324,7 @@ impl DevicePoller {
         }));
         devices.extend(diagnostics::probe("Sony", || sony::poll_sony(&hid_devices)));
         devices.extend(diagnostics::probe("Logitech", || {
-            logitech::poll_logitech(&hid_devices)
+            logitech::poll_logitech(&hid_devices, &blocked)
         }));
         devices.extend(diagnostics::probe("Meetion", || {
             meetion::poll_meetion(&hid_devices)
@@ -284,7 +334,7 @@ impl DevicePoller {
         }));
         if include_system_power {
             devices.extend(diagnostics::probe("USB power", || {
-                power::poll_power(&hid_devices)
+                power::poll_power(&hid_devices, !blocked.contains("sys:laptop"))
             }));
         }
 
@@ -299,7 +349,16 @@ impl DevicePoller {
 
         // General Bluetooth PnP + BLE GATT devices, skipping duplicates already handled by HID (e.g. DualSense)
         let mut bluetooth_aliases = Vec::new();
-        for bt in bluetooth::poll_bluetooth() {
+        for bt in bluetooth::poll_bluetooth(&blocked) {
+            if bt.status == ChargeStatus::Disconnected
+                && bt.container_id.as_deref().is_none_or(|id| {
+                    !self
+                        .last_observed
+                        .contains_key(&format!("hid:{:016x}", physical_id_hash(id)))
+                })
+            {
+                continue;
+            }
             let dup_container = bt
                 .container_id
                 .as_ref()
@@ -320,6 +379,7 @@ impl DevicePoller {
                     && existing.percent.is_none()
                 {
                     existing.percent = Some(bt_pct);
+                    existing.battery_parts = existing.battery_parts.or(bt.battery_parts);
                 }
                 continue;
             }
@@ -327,16 +387,28 @@ impl DevicePoller {
         }
 
         devices.extend(diagnostics::probe("Controllers", || {
-            controllers::poll_controllers(&hid_devices)
+            controllers::poll_controllers(&hid_devices, &blocked)
         }));
         let standard = diagnostics::probe("Standard HID", || {
             standard_hid::poll(&hid_devices, &devices)
         });
         devices.extend(standard);
-        devices.extend(phone_link::poll());
+        devices.extend(phone_link::poll().filter(|dev| !blocked.contains(dev.id.as_str())));
         self.legacy_ids = assign_physical_ids(&mut devices);
         self.legacy_ids.extend(bluetooth_aliases);
         devices = deduplicate_physical_devices(devices, &mut self.transport_aliases);
+
+        devices.retain(|dev| !paused.contains_key(&dev.id));
+        for (id, name) in paused {
+            let mut dev = self
+                .last_observed
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| paused_placeholder(id, name));
+            dev.status = ChargeStatus::Paused;
+            dev.eta_minutes = None;
+            devices.push(dev);
+        }
 
         // Apply sleeping cache retention & persistent ETA/sparkline tracking keyed by physical device
         let now_unix = SystemTime::now()
@@ -351,6 +423,9 @@ impl DevicePoller {
                 .or_insert(0) += 1;
         }
         for dev in &mut devices {
+            if dev.status == ChargeStatus::Paused {
+                continue;
+            }
             let key = (dev.kind, normalize_device_name(&dev.name));
             let history_key = format!("device:{}", dev.id);
             if model_counts.get(&key) == Some(&1) {
@@ -382,6 +457,12 @@ impl DevicePoller {
                     .stats_for(&history_key, dev.kind, &dev.name, now_unix),
             );
         }
+        for dev in devices
+            .iter()
+            .filter(|dev| dev.status != ChargeStatus::Paused)
+        {
+            self.last_observed.insert(dev.id.clone(), dev.clone());
+        }
         self.history.save_if_needed(now_unix, false);
 
         // Sort deterministically: Mouse -> Headset -> Gamepad -> Keyboard -> Speaker -> Phone -> Bluetooth, then by name
@@ -412,6 +493,7 @@ mod tests {
             container_id: None,
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: None,
             history_points: Vec::new(),
             last_seen: Instant::now(),
         };
@@ -425,6 +507,7 @@ mod tests {
             container_id: None,
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: None,
             history_points: Vec::new(),
             last_seen: Instant::now(),
         };
@@ -468,6 +551,7 @@ mod tests {
             container_id: None,
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: None,
             history_points: Vec::new(),
             last_seen: Instant::now(),
         };
@@ -506,6 +590,7 @@ mod tests {
             container_id: Some(container.into()),
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: None,
             history_points: vec![],
             last_seen: Instant::now(),
         }
@@ -581,6 +666,7 @@ mod tests {
             container_id: None,
             eta_minutes: None,
             since_charge_mins: None,
+            battery_parts: None,
             history_points: vec![],
             last_seen: Instant::now(),
         };
@@ -597,5 +683,18 @@ mod tests {
             actual.len(),
             "both remaining wired devices now share one id"
         );
+    }
+
+    #[test]
+    fn pause_blocks_only_the_selected_physical_device_or_logitech_slot() {
+        let key = "receiver A";
+        let receiver = format!("hid:{:016x}", physical_id_hash(key));
+        let blocked = HashSet::from([receiver.as_str()]);
+        assert!(paused_hid(&blocked, key));
+        assert!(!paused_hid(&blocked, "receiver B"));
+        let slot = format!("{receiver}:4");
+        assert!(!paused_hid(&HashSet::from([slot.as_str()]), key));
+        let direct = format!("{receiver}:255");
+        assert!(paused_hid(&HashSet::from([direct.as_str()]), key));
     }
 }

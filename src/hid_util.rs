@@ -378,7 +378,19 @@ impl HidHandle {
         written
     }
 
+    pub fn read_event(&self, buf: &mut [u8], timeout_ms: u32) -> Option<usize> {
+        match self.read_result(buf, timeout_ms) {
+            Ok(len) => Some(len),
+            Err(IoOutcome::Timeout) => Some(0),
+            Err(_) => None,
+        }
+    }
+
     pub fn read_overlapped(&self, buf: &mut [u8], timeout_ms: u32) -> Option<usize> {
+        self.read_result(buf, timeout_ms).ok()
+    }
+
+    fn read_result(&self, buf: &mut [u8], timeout_ms: u32) -> Result<usize, IoOutcome> {
         let result = PendingIo::new(vec![0; buf.len()]).and_then(|request| {
             let immediate = unsafe {
                 ReadFile(
@@ -395,11 +407,12 @@ impl HidHandle {
             Ok((request, len)) if len > 0 && len <= buf.len() => {
                 buf[..len].copy_from_slice(&request.buffer[..len]);
                 self.record_io(IoOutcome::Read);
-                Some(len)
+                Ok(len)
             }
             result => {
-                self.record_io(result.err().unwrap_or(IoOutcome::Error));
-                None
+                let outcome = result.err().unwrap_or(IoOutcome::Error);
+                self.record_io(outcome);
+                Err(outcome)
             }
         }
     }

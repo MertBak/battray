@@ -83,6 +83,8 @@ pub enum ChargeStatus {
     Charging,
     Full,
     Sleeping,
+    Disconnected,
+    Paused,
     Unknown,
 }
 
@@ -92,6 +94,22 @@ pub enum BatteryEta {
     Measured(u32),
     /// Initial baseline estimate before first live discharge measurement
     Estimated(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BatteryParts {
+    pub left: Option<(u8, bool)>,
+    pub right: Option<(u8, bool)>,
+    pub case: Option<(u8, bool)>,
+}
+
+impl BatteryParts {
+    pub fn lowest_earbud(self) -> Option<(u8, bool)> {
+        [self.left, self.right]
+            .into_iter()
+            .flatten()
+            .min_by_key(|(level, _)| *level)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -112,12 +130,20 @@ pub struct DeviceBattery {
     pub since_charge_mins: Option<u32>,
     /// Recent battery percentage samples (up to 12) for mini sparkline visualization
     pub history_points: Vec<u8>,
+    pub battery_parts: Option<BatteryParts>,
     pub last_seen: Instant,
 }
 
 impl DeviceBattery {
     pub fn is_charging(&self) -> bool {
         matches!(self.status, ChargeStatus::Charging)
+    }
+
+    pub fn is_inactive(&self) -> bool {
+        matches!(
+            self.status,
+            ChargeStatus::Sleeping | ChargeStatus::Disconnected | ChargeStatus::Paused
+        )
     }
 
     pub fn is_sleeping(&self) -> bool {
