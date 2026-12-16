@@ -6,6 +6,7 @@ pub mod controllers;
 pub mod corsair;
 pub mod hyperx;
 pub mod logitech;
+pub mod meetion;
 pub mod power;
 pub mod razer;
 pub mod sony;
@@ -263,6 +264,9 @@ impl DevicePoller {
         devices.extend(diagnostics::probe("Sony", || sony::poll_sony(&hid_devices)));
         devices.extend(diagnostics::probe("Logitech", || {
             logitech::poll_logitech(&hid_devices)
+        }));
+        devices.extend(diagnostics::probe("Meetion", || {
+            meetion::poll_meetion(&hid_devices)
         }));
         devices.extend(diagnostics::probe("Community", || {
             community::poll_community(&hid_devices)
