@@ -58,9 +58,10 @@ use crate::tray::{
     CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TEST_NOTIFY, CMD_THEME_AUTO,
     CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART,
     CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON,
-    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY,
-    CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL,
-    CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES,
+    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
+    CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_NOTIFY,
+    CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
+    CMD_UNHIDE_ALL_DEVICES,
 };
 use crate::updater::UpdateInfo;
 
@@ -590,7 +591,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
         s(34)
     };
     match state.settings_tab {
-        SettingsTab::Appearance => s(620) + extra_mon,
+        SettingsTab::Appearance => s(654) + extra_mon,
         SettingsTab::Notifications => s(382),
         SettingsTab::System => s(412) + extra_hidden,
     }
@@ -2848,6 +2849,16 @@ unsafe fn paint_settings_view(
                 s_tr.hide_sleeping_label,
                 state.config.hide_sleeping_bar,
                 CMD_TOGGLE_HIDE_SLEEPING,
+                state.hover,
+                &mut state.setting_hits,
+            );
+            y += s(34);
+            draw_toggle_row(
+                mem_dc,
+                y,
+                s_tr.hide_disconnected_label,
+                state.config.hide_disconnected_bar,
+                CMD_TOGGLE_HIDE_DISCONNECTED,
                 state.hover,
                 &mut state.setting_hits,
             );

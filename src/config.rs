@@ -176,6 +176,7 @@ pub struct AppConfig {
     pub taskbar_pill_bg: bool,
     pub monochrome_bar: bool,
     pub hide_sleeping_bar: bool,
+    pub hide_disconnected_bar: bool,
     pub theme: ThemePref,
     pub accent: AccentPref,
     pub glass_effect: bool,
@@ -221,6 +222,7 @@ impl Default for AppConfig {
             taskbar_pill_bg: true,
             monochrome_bar: false,
             hide_sleeping_bar: false,
+            hide_disconnected_bar: false,
             theme: ThemePref::Auto,
             accent: AccentPref::Auto,
             glass_effect: false,
@@ -398,6 +400,9 @@ impl AppConfig {
                 "monochrome_bar" => cfg.monochrome_bar = v == "1" || v.eq_ignore_ascii_case("true"),
                 "hide_sleeping_bar" => {
                     cfg.hide_sleeping_bar = v == "1" || v.eq_ignore_ascii_case("true")
+                }
+                "hide_disconnected_bar" => {
+                    cfg.hide_disconnected_bar = v == "1" || v.eq_ignore_ascii_case("true")
                 }
                 "theme" => cfg.theme = ThemePref::from_str(v),
                 "accent" => cfg.accent = AccentPref::from_str(v),
@@ -586,6 +591,10 @@ impl AppConfig {
         out.push_str(&format!(
             "hide_sleeping_bar={}\n",
             if self.hide_sleeping_bar { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
+            "hide_disconnected_bar={}\n",
+            u8::from(self.hide_disconnected_bar)
         ));
         out.push_str(&format!("theme={}\n", self.theme.as_str()));
         out.push_str(&format!("accent={}\n", self.accent.as_str()));
@@ -1135,6 +1144,7 @@ mod tests {
             taskbar_pill_bg: false,
             monochrome_bar: true,
             hide_sleeping_bar: true,
+            hide_disconnected_bar: true,
             theme: ThemePref::Oled,
             accent: AccentPref::Purple,
             glass_effect: true,
@@ -1162,6 +1172,7 @@ mod tests {
         assert!(!parsed.taskbar_pill_bg);
         assert!(parsed.monochrome_bar);
         assert!(parsed.hide_sleeping_bar);
+        assert!(parsed.hide_disconnected_bar);
         assert_eq!(parsed.theme, ThemePref::Oled);
         assert_eq!(parsed.accent, AccentPref::Purple);
         assert!(parsed.glass_effect);

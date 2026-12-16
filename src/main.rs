@@ -90,10 +90,10 @@ use tray::{
     CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE,
     CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_COMPACT,
     CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX,
-    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_SLEEPING,
-    CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY,
-    CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
-    CMD_UNHIDE_ALL_DEVICES, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
+    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
+    CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI,
+    CMD_TOGGLE_NOTIFY, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND,
+    CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
     SelfUpdateResult, UpdateCheckResult, UpdateInfo, apply_staged_update, check_for_update,
@@ -203,10 +203,14 @@ struct HostState {
     taskbar_created: u32,
 }
 
-fn bar_devices_for(visible: &[DeviceBattery], hide_sleeping: bool) -> Vec<DeviceBattery> {
+fn bar_devices_for(visible: &[DeviceBattery], config: &AppConfig) -> Vec<DeviceBattery> {
     visible
         .iter()
-        .filter(|d| !hide_sleeping || d.status != ChargeStatus::Sleeping)
+        .filter(|device| match device.status {
+            ChargeStatus::Disconnected => !config.hide_disconnected_bar,
+            ChargeStatus::Sleeping => !config.hide_sleeping_bar,
+            _ => true,
+        })
         .cloned()
         .collect()
 }
@@ -560,7 +564,7 @@ impl AppState {
         }
         if let Some(ref mut bar) = self.bar {
             bar.set_appearance(&self.config);
-            let bar_devs = bar_devices_for(&visible, self.config.hide_sleeping_bar);
+            let bar_devs = bar_devices_for(&visible, &self.config);
             bar.update_devices(&bar_devs);
         }
         if let Some(ref mut popup) = self.popup {
@@ -709,6 +713,11 @@ impl AppState {
             }
             CMD_TOGGLE_HIDE_SLEEPING => {
                 self.config.hide_sleeping_bar = !self.config.hide_sleeping_bar;
+                self.config.save();
+                self.apply_latest_to_ui();
+            }
+            CMD_TOGGLE_HIDE_DISCONNECTED => {
+                self.config.hide_disconnected_bar = !self.config.hide_disconnected_bar;
                 self.config.save();
                 self.apply_latest_to_ui();
             }
@@ -1915,7 +1924,7 @@ fn dispatch_host_message(
         app.bar = TaskbarWidget::new(hwnd, app.config.show_taskbar_bar);
         if let Some(ref mut bar) = app.bar {
             bar.set_appearance(&app.config);
-            let bar_devs = bar_devices_for(&visible, app.config.hide_sleeping_bar);
+            let bar_devs = bar_devices_for(&visible, &app.config);
             bar.update_devices(&bar_devs);
         }
         if updated != "--:--:--" {
@@ -2132,6 +2141,49 @@ fn dispatch_host_message(
 mod tests {
     use super::*;
     use crate::model::{ChargeStatus, ConnectionType, DeviceKind};
+
+    #[test]
+    fn bar_filters_only_the_requested_connection_states() {
+        use ChargeStatus::{Discharging, Disconnected, Paused, Sleeping, Unknown};
+
+        let devices: Vec<_> = [Disconnected, Sleeping, Paused, Unknown, Discharging]
+            .into_iter()
+            .map(|status| DeviceBattery {
+                id: format!("{status:?}"),
+                name: "Test".into(),
+                kind: DeviceKind::Gamepad,
+                connection: ConnectionType::Bluetooth,
+                percent: None,
+                status,
+                container_id: None,
+                eta_minutes: None,
+                since_charge_mins: None,
+                battery_parts: None,
+                history_points: Vec::new(),
+                last_seen: Instant::now(),
+            })
+            .collect();
+        let statuses = |config: &AppConfig| {
+            bar_devices_for(&devices, config)
+                .into_iter()
+                .map(|device| device.status)
+                .collect::<Vec<_>>()
+        };
+        let mut config = AppConfig::default();
+        assert_eq!(
+            statuses(&config),
+            [Disconnected, Sleeping, Paused, Unknown, Discharging]
+        );
+        config.hide_disconnected_bar = true;
+        assert_eq!(statuses(&config), [Sleeping, Paused, Unknown, Discharging]);
+        config.hide_sleeping_bar = true;
+        assert_eq!(statuses(&config), [Paused, Unknown, Discharging]);
+        config.hide_disconnected_bar = false;
+        assert_eq!(
+            statuses(&config),
+            [Disconnected, Paused, Unknown, Discharging]
+        );
+    }
 
     #[test]
     fn serializes_devices_to_valid_json() {

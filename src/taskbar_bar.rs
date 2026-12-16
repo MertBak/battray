@@ -614,6 +614,7 @@ struct BarState {
     owner_hwnd: HWND,
     docked_parent: HWND,
     devices: Vec<DeviceBattery>,
+    device_captions: Vec<Option<String>>,
     enabled: bool,
     style: TaskbarStyle,
     monochrome: bool,
@@ -737,6 +738,7 @@ impl TaskbarWidget {
                 owner_hwnd,
                 docked_parent,
                 devices: Vec::new(),
+                device_captions: Vec::new(),
                 enabled,
                 style: TaskbarStyle::Full,
                 monochrome: false,
@@ -811,6 +813,7 @@ impl TaskbarWidget {
     }
 
     pub fn update_devices(&mut self, devices: &[DeviceBattery]) {
+        self.state.device_captions = device_captions(&devices[..devices.len().min(5)]);
         self.state.devices = devices.to_vec();
         self.redraw_and_anchor(true);
         if self.state.tip_visible {
@@ -974,13 +977,7 @@ impl TaskbarWidget {
                 ((((tb_w - scale(4)).max(scale(42)) as f32) * sf).round() as i32)
                     .clamp(scale(42), tb_w.max(scale(42)))
             };
-            let chip_h = ((scale(match style {
-                TaskbarStyle::PercentOnly => 26,
-                TaskbarStyle::Compact => 38,
-                TaskbarStyle::Full => 44,
-            }) as f32)
-                * eff)
-                .round() as i32;
+            let (_, chip_h) = vertical_chip_metrics(style, &self.state.device_captions, scale, eff);
             let pad_y = if use_unified_capsule {
                 scale(9)
             } else {
@@ -1055,8 +1052,10 @@ impl TaskbarWidget {
                     .state
                     .devices
                     .iter()
-                    .take(count)
-                    .map(|d| chip_width_for(d, dpi, style, eff))
+                    .zip(&self.state.device_captions)
+                    .map(|(device, caption)| {
+                        chip_width_for(device, caption.is_some(), dpi, style, eff)
+                    })
                     .sum();
                 pad_x * 2 + sum_w + ((count as i32 - 1).max(0)) * chip_gap
             };
@@ -2154,13 +2153,7 @@ fn paint_layered_bar(
         let sf = state.effective_scale;
         let pad_y = if use_unified_capsule { s(9) } else { s(4) };
         let v_gap = s(4);
-        let chip_h = ((s(match style {
-            TaskbarStyle::PercentOnly => 26,
-            TaskbarStyle::Compact => 38,
-            TaskbarStyle::Full => 44,
-        }) as f32)
-            * sf)
-            .round() as i32;
+        let (caption_h, chip_h) = vertical_chip_metrics(style, &state.device_captions, s, sf);
         let icon_sz = ((s(if compact { 14 } else { 15 }) as f32) * sf)
             .round()
             .clamp(10.0, (w - s(10)).max(10) as f32) as i32;
@@ -2262,6 +2255,34 @@ fn paint_layered_bar(
                 (248, 248, 252, 255)
             };
 
+            if let Some(caption) = &state.device_captions[i] {
+                let width = (r.right - r.left - s(4)).max(1);
+                let mask = render_text_mask(
+                    width,
+                    caption_h,
+                    font_px.min(caption_h - 1),
+                    caption,
+                    true,
+                    &state.ui_font,
+                    true,
+                );
+                canvas.blit_mask_rect(
+                    &mask,
+                    width,
+                    caption_h,
+                    r.left + s(2),
+                    r.top + s(1),
+                    tr,
+                    tg,
+                    tb,
+                    ta,
+                );
+            }
+            let r = RECT {
+                top: r.top + caption_h,
+                ..r
+            };
+
             if style == TaskbarStyle::PercentOnly {
                 let txt_w = (r.right - r.left - s(4)).max(s(22));
                 let txt_h = (r.bottom - r.top - s(2)).max(s(14));
@@ -2360,7 +2381,8 @@ fn paint_layered_bar(
         let mut cursor_x = pad_x;
 
         for (i, dev) in state.devices.iter().take(count).enumerate() {
-            let chip_w = chip_width_for(dev, dpi, style, sf);
+            let caption = state.device_captions[i].as_deref();
+            let chip_w = chip_width_for(dev, caption.is_some(), dpi, style, sf);
             let r = RECT {
                 left: cursor_x,
                 top: s(1),
@@ -2464,6 +2486,10 @@ fn paint_layered_bar(
                 (248, 248, 252, 255)
             };
 
+            let label = match caption {
+                Some(caption) => format!("{caption}  {label}"),
+                None => label,
+            };
             if style == TaskbarStyle::PercentOnly {
                 let txt_w = (r.right - r.left - s(6)).max(s(22));
                 let txt_h = (r.bottom - r.top - s(2)).max(s(14));
@@ -2595,8 +2621,83 @@ fn paint_layered_bar(
     }
 }
 
-fn chip_width_for(dev: &DeviceBattery, dpi: u32, style: TaskbarStyle, scale_factor: f32) -> i32 {
+fn device_captions(devices: &[DeviceBattery]) -> Vec<Option<String>> {
+    let candidates: Vec<String> = devices
+        .iter()
+        .map(|device| {
+            let words = device.name.split(|c: char| !c.is_alphanumeric());
+            let short_word = words.clone().find(|word| {
+                (2..=3).contains(&word.chars().count())
+                    && word.chars().any(char::is_uppercase)
+                    && !word.chars().any(char::is_lowercase)
+            });
+            short_word
+                .or_else(|| {
+                    words
+                        .clone()
+                        .find(|word| word.chars().any(char::is_alphabetic))
+                })
+                .unwrap_or_default()
+                .chars()
+                .flat_map(char::to_uppercase)
+                .take(3)
+                .collect()
+        })
+        .collect();
+
+    devices
+        .iter()
+        .enumerate()
+        .map(|(index, device)| {
+            let mut peers = devices
+                .iter()
+                .enumerate()
+                .filter(|(i, peer)| *i != index && peer.kind == device.kind)
+                .peekable();
+            peers.peek()?;
+            let (mut collides, mut number) = (candidates[index].is_empty(), 1);
+            for (peer_index, peer) in peers {
+                collides |= candidates[peer_index] == candidates[index];
+                number += usize::from(peer.id < device.id);
+            }
+            Some(if collides {
+                number.to_string()
+            } else {
+                candidates[index].clone()
+            })
+        })
+        .collect()
+}
+
+fn vertical_chip_metrics(
+    style: TaskbarStyle,
+    captions: &[Option<String>],
+    scale: impl Fn(i32) -> i32,
+    effective_scale: f32,
+) -> (i32, i32) {
+    let base = match style {
+        TaskbarStyle::PercentOnly => 26,
+        TaskbarStyle::Compact => 38,
+        TaskbarStyle::Full => 44,
+    };
+    let scaled = |v| ((scale(v) as f32) * effective_scale).round() as i32;
+    let caption_h = if captions.iter().any(Option::is_some) {
+        scaled(12).max(scale(9))
+    } else {
+        0
+    };
+    (caption_h, scaled(base) + caption_h)
+}
+
+fn chip_width_for(
+    dev: &DeviceBattery,
+    has_caption: bool,
+    dpi: u32,
+    style: TaskbarStyle,
+    scale_factor: f32,
+) -> i32 {
     let sf = scale_factor;
+    let caption_space = if has_caption { 34 } else { 0 };
     if style == TaskbarStyle::PercentOnly {
         let base = match dev.percent {
             Some(p) if p >= 100 => 48,
@@ -2605,7 +2706,8 @@ fn chip_width_for(dev: &DeviceBattery, dpi: u32, style: TaskbarStyle, scale_fact
             None => 32,
         };
         let extra = if dev.is_charging() { 14 } else { 0 };
-        return ((((base + extra) as f32) * sf) * (dpi as f32) / 96.0).round() as i32;
+        return ((((base + extra + caption_space) as f32) * sf) * (dpi as f32) / 96.0).round()
+            as i32;
     }
     let base = match dev.percent {
         Some(p) if p >= 100 => 78,
@@ -2619,7 +2721,8 @@ fn chip_width_for(dev: &DeviceBattery, dpi: u32, style: TaskbarStyle, scale_fact
         0
     };
     let extra = if dev.is_charging() { 16 } else { 0 };
-    ((((base + compact_adj + extra) as f32) * sf) * (dpi as f32) / 96.0).round() as i32
+    ((((base + compact_adj + extra + caption_space) as f32) * sf) * (dpi as f32) / 96.0).round()
+        as i32
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3167,6 +3270,64 @@ unsafe extern "system" fn bar_wnd_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captions_distinguish_same_kind_devices_and_follow_aliases() {
+        let mouse = |id: &str, name: &str| DeviceBattery {
+            id: id.into(),
+            name: name.into(),
+            kind: DeviceKind::Mouse,
+            connection: crate::model::ConnectionType::Wireless24G,
+            percent: Some(50),
+            status: crate::model::ChargeStatus::Discharging,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: std::time::Instant::now(),
+        };
+        let mut devices = [
+            mouse("mx", "Logitech MX Master"),
+            mouse("pro", "PRO"),
+            DeviceBattery {
+                kind: DeviceKind::Headset,
+                ..mouse("headset", "PRO")
+            },
+        ];
+        assert_eq!(
+            device_captions(&devices),
+            [Some("MX".into()), Some("PRO".into()), None],
+        );
+
+        devices[1].name = "MX".into();
+        assert_eq!(
+            device_captions(&devices),
+            [Some("1".into()), Some("2".into()), None]
+        );
+        devices.swap(0, 1);
+        assert_eq!(
+            device_captions(&devices),
+            [Some("2".into()), Some("1".into()), None]
+        );
+        assert_eq!(device_captions(&devices[..1]), [None]);
+
+        for style in [
+            TaskbarStyle::PercentOnly,
+            TaskbarStyle::Compact,
+            TaskbarStyle::Full,
+        ] {
+            let bare = chip_width_for(&devices[0], false, 144, style, 0.8);
+            assert!(chip_width_for(&devices[0], true, 144, style, 0.8) > bare);
+            let (no_caption, base_height) = vertical_chip_metrics(style, &[None], |v| v * 2, 0.8);
+            let (caption_height, labelled_height) =
+                vertical_chip_metrics(style, &device_captions(&devices), |v| v * 2, 0.8);
+            assert_eq!(no_caption, 0);
+            assert!(caption_height > 0);
+            assert_eq!(labelled_height, base_height + caption_height);
+        }
+    }
+
     use crate::model::{BatteryEta, ConnectionType};
     use std::time::Instant;
 

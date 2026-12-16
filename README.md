@@ -45,6 +45,8 @@ Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consum
 - **Custom font families.** Under **Settings → Appearance**, choose a preset or pick an installed Windows font. The flyout, taskbar text, and widget hover tooltip use the selected family.
 - **Lightweight Update Checks**: Built on Windows' native `winhttp.dll` (zero extra crates) — checks GitHub Releases every 6 hours (or on demand via **Check for Updates**) without waking the CPU between polls.
 
+When several visible devices share an icon type, the taskbar adds short labels based on their display names or a number for matching names. **Settings → Appearance → Hide Disconnected on Bar** hides confirmed disconnections from the widget while keeping them in the flyout.
+
 Open a device card's details to pause/resume its battery queries or copy a diagnostic report for that device alone. Supported Bluetooth earbuds show separate left, right, and case readings when available. Explicit receiver link loss is shown as disconnected, while missed reports can retain a sleeping device's last reading. Supported Fantech and Rapoo receivers can also trigger a refresh from their own HID status events.
 
 ---
@@ -81,7 +83,7 @@ Open a device card's details to pause/resume its battery queries or copy a diagn
 > Check **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)** for the full brand & protocol matrix — or click **Settings (`⚙`) → Report Device** in BatTray to submit a new wireless device in 30 seconds.
 
 ### Download & Run
-1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.9.0-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
+1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.9.1-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
    - **Scoop:** `scoop bucket add battray https://github.com/MertBak/battray` then `scoop install battray`
    - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.
