@@ -1,6 +1,6 @@
 [package]
 name = "battray"
-version = "2.12.9"
+version = "2.12.10"
 edition = "2024"
 rust-version = "1.88"
 authors = ["MertBak <https://github.com/MertBak>"]

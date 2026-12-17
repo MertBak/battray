@@ -497,12 +497,24 @@ pub(super) fn poll_razer(
         let mut batt_result: Option<(u8, u8)> = None;
         let mut working_tx = tx_candidates[0];
         for &tx in tx_candidates {
-            if let Some((status, val)) = razer_query(&handle, tx, 0x80) {
+            // Razer receivers can answer status 0x04 (idle) or 0x01 (busy) on a single probe
+            // even while the device is awake — one retry usually gets a real level
+            // (upstream #703 saw a receiver answer 04 to an awake keyboard until a restart).
+            for attempt in 0..3u32 {
+                let Some((status, val)) = razer_query(&handle, tx, 0x80) else {
+                    break;
+                };
                 batt_result = Some((status, val));
                 working_tx = tx;
                 if status == 0x02 {
                     break;
                 }
+                if attempt + 1 < 3 {
+                    thread::sleep(Duration::from_millis(120));
+                }
+            }
+            if batt_result.is_some_and(|(status, _)| status == 0x02) {
+                break;
             }
         }
 
