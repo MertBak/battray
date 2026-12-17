@@ -1124,6 +1124,15 @@ mod tests {
     }
 
     #[test]
+    fn simplified_chinese_language_roundtrips() {
+        let cfg = AppConfig::parse_ini("language=zh\n");
+        assert_eq!(cfg.language, LangPref::Zh);
+        let ini = cfg.to_ini();
+        assert!(ini.contains("language=zh\n"));
+        assert_eq!(AppConfig::parse_ini(&ini).language, LangPref::Zh);
+    }
+
+    #[test]
     fn dev_build_path_detection() {
         assert!(is_dev_build_path(
             r"C:\Users\dev\battray\target\release\battray.exe"

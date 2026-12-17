@@ -12,7 +12,7 @@ src/
 ├── config.rs          # Zero-dependency INI persistence + HKCU autostart + Windows theme & accent detection
 ├── file_dialog.rs     # Thin comdlg32 native Open/Save dialog wrappers (for .wav sound & config backup)
 ├── history.rs         # Persistent EMA drain-rate ETA, 24h/7d history, weekly charge count & sparklines (%APPDATA%\BatTray\history.ini)
-├── i18n.rs            # Auto / EN / TR / DE / ES / RU / JA localization
+├── i18n.rs            # Auto / EN / TR / DE / ES / RU / JA / ZH localization
 ├── hid_util.rs        # Win32 SetupAPI + hid.dll + Overlapped async HID I/O helpers
 ├── icon.rs            # Pixel-perfect 32-bit ARGB dynamic tray icon renderer
 ├── taskbar_bar.rs     # Multi-monitor Shell_TrayWnd docked taskbar widget (Left/Right, Scale, Pill Bg & Compact, game detection)

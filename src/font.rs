@@ -11,13 +11,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetDlgItem, WM_INITDIALOG};
 
 pub const DEFAULT_FACE: &str = "Segoe UI";
-pub const PRESETS: [&str; 6] = [
+pub const PRESETS: [&str; 7] = [
     DEFAULT_FACE,
     "Arial",
     "Tahoma",
     "Verdana",
     "Georgia",
     "Consolas",
+    "Microsoft YaHei UI",
 ];
 
 pub fn family_name(name: &str) -> Option<&str> {

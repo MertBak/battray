@@ -3,8 +3,8 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CLEARTYPE_QUALITY, CreateFontW, DeleteObject, FW_NORMAL, GetMonitorInfoW, HFONT,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    CLEARTYPE_QUALITY, DeleteObject, FW_NORMAL, GetMonitorInfoW, HFONT, MONITOR_DEFAULTTONEAREST,
+    MONITORINFO, MonitorFromPoint,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -108,6 +108,7 @@ fn compute_dialog_pos(wa: RECT, pt: POINT, dlg_w: i32, dlg_h: i32, margin: i32) 
 pub fn prompt_device_rename(
     owner: HWND,
     current_name: &str,
+    font_face: &str,
     title: &str,
     ok_label: &str,
     cancel_label: &str,
@@ -167,23 +168,8 @@ pub fn prompt_device_rename(
             return None;
         }
 
-        let font_face = to_wide("Segoe UI");
-        let hfont: HFONT = CreateFontW(
-            -s(13),
-            0,
-            0,
-            0,
-            FW_NORMAL as i32,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            CLEARTYPE_QUALITY as u32,
-            0,
-            font_face.as_ptr(),
-        );
+        let hfont: HFONT =
+            crate::font::create(font_face, s(13), FW_NORMAL as i32, CLEARTYPE_QUALITY as u32);
 
         let edit_cls = to_wide("EDIT");
         let cur_w = to_wide(current_name);
