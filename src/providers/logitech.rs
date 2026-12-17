@@ -141,6 +141,16 @@ fn find_feature(
     if idx == 0 { None } else { Some(idx) }
 }
 
+fn decode_hidpp_battery(percent: u8, state: u8) -> Option<(u8, ChargeStatus)> {
+    let status = match state {
+        0 if percent != 0 => ChargeStatus::Discharging,
+        1 | 2 | 4 => ChargeStatus::Charging,
+        3 => ChargeStatus::Full,
+        _ => return None,
+    };
+    (percent <= 100).then_some((percent, status))
+}
+
 fn read_hidpp_battery(
     handle: &HidHandle,
     report_id: u8,
@@ -150,31 +160,17 @@ fn read_hidpp_battery(
     // 1. Unified Battery (0x1004) - modern G Pro X Superlight / MX / Bolt devices
     if let Some(fidx) = find_feature(handle, report_id, report_len, dev_idx, 0x1004)
         && let Some(r) = hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x1A, &[])
+        && let Some(reading) = decode_hidpp_battery(r[4], r[6])
     {
-        let pct = r[4].min(100);
-        let status = match r[6] {
-            1 | 2 => ChargeStatus::Charging,
-            3 => ChargeStatus::Full,
-            _ => ChargeStatus::Discharging,
-        };
-        if pct > 0 || matches!(status, ChargeStatus::Charging | ChargeStatus::Full) {
-            return Some((pct, status));
-        }
+        return Some(reading);
     }
 
     // 2. Battery Status (0x1000)
     if let Some(fidx) = find_feature(handle, report_id, report_len, dev_idx, 0x1000)
         && let Some(r) = hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x0A, &[])
+        && let Some(reading) = decode_hidpp_battery(r[4], r[6])
     {
-        let pct = r[4].min(100);
-        let status = match r[6] {
-            1 | 2 => ChargeStatus::Charging,
-            3 => ChargeStatus::Full,
-            _ => ChargeStatus::Discharging,
-        };
-        if pct > 0 || matches!(status, ChargeStatus::Charging | ChargeStatus::Full) {
-            return Some((pct, status));
-        }
+        return Some(reading);
     }
 
     // 3. Battery Voltage (0x1001) - G Pro Wireless / G305 / G502 Lightspeed
@@ -382,12 +378,9 @@ pub(super) fn bluetooth_slot_migrations(hid_devices: &[HidDeviceEntry]) -> Vec<(
     physical_ids
         .into_iter()
         .flat_map(|id| {
-            (1..=6).map(move |slot| {
-                (
-                    format!("hid:{id:016x}:{slot}"),
-                    format!("hid:{id:016x}:255"),
-                )
-            })
+            ["1", "2", "3", "4", "5", "6", "255", "hs"]
+                .into_iter()
+                .map(move |slot| (format!("hid:{id:016x}:{slot}"), format!("hid:{id:016x}")))
         })
         .collect()
 }
@@ -626,6 +619,17 @@ mod tests {
     }
 
     #[test]
+    fn interprets_slow_charge_and_rejects_invalid_hidpp_battery_data() {
+        assert_eq!(
+            decode_hidpp_battery(48, 4),
+            Some((48, ChargeStatus::Charging))
+        );
+        assert_eq!(decode_hidpp_battery(101, 0), None);
+        assert_eq!(decode_hidpp_battery(48, 5), None);
+        assert_eq!(decode_hidpp_battery(48, 6), None);
+    }
+
+    #[test]
     fn voltage_curve_endpoints_and_midpoint() {
         assert_eq!(voltage_to_percent(4200), 100);
         assert_eq!(voltage_to_percent(3811), 50);
@@ -726,10 +730,10 @@ mod tests {
         let keys = entry(0xB378, "");
         let id = crate::hid_util::physical_id_hash(keys.physical_key());
         let migrations = bluetooth_slot_migrations(&[keys]);
-        assert_eq!(migrations.len(), 6);
+        assert_eq!(migrations.len(), 8);
         assert_eq!(
             migrations[0],
-            (format!("hid:{id:016x}:1"), format!("hid:{id:016x}:255"))
+            (format!("hid:{id:016x}:1"), format!("hid:{id:016x}"))
         );
     }
 

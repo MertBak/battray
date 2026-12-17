@@ -111,5 +111,5 @@ Dedicated Bluetooth protocols for AirPods/Beats and Soundcore remain separate fr
 You can help add support for a new device in under 30 seconds:
 
 1. In BatTray, open **Settings (⚙) → Report Device** or run `battray.exe --diagnostics` in PowerShell.
-2. Report Device runs a fresh scan and fills a GitHub issue draft with the device information and HID diagnostics. For longer reports, BatTray fills the draft with an excerpt and copies the full report. Reports omit device paths, instance identifiers, and serial numbers.
+2. Report Device runs a fresh scan and opens a GitHub issue draft. For a selected device, it fills the name and connection type. The full report is copied locally or can be saved to a file. Review it before sharing. Reports omit device paths, instance identifiers, and serial numbers.
 3. Review the draft before submitting it. For a report generated from the command line, paste the output into the **[New Device Support Request](https://github.com/MertBak/battray/issues/new?template=device_request.yml)** form and tell us whether the official vendor app shows the battery percentage in that connection mode.

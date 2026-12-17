@@ -620,7 +620,7 @@ pub fn poll_bluetooth(blocked: &std::collections::HashSet<&str>) -> Vec<DeviceBa
             continue;
         }
 
-        let vendor_reading = g.classic_addr.and_then(|address| {
+        let vendor_reading = g.classic_addr.filter(|_| g.connected).and_then(|address| {
             super::sony_headphones::read(address, &name)
                 .or_else(|| super::nothing_ear::read(address, &name))
                 .or_else(|| {

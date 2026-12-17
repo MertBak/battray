@@ -198,7 +198,6 @@ pub struct AppConfig {
     pub global_hotkey_enabled: bool,
     pub export_status_json: bool,
     pub auto_check_updates: bool,
-    pub auto_install_updates: bool,
     pub last_update_check_unix: u64,
     pub autostart_initialized: bool,
     pub language: LangPref,
@@ -244,7 +243,6 @@ impl Default for AppConfig {
             global_hotkey_enabled: true,
             export_status_json: false,
             auto_check_updates: true,
-            auto_install_updates: true,
             last_update_check_unix: 0,
             autostart_initialized: false,
             language: LangPref::Auto,
@@ -483,9 +481,6 @@ impl AppConfig {
                 "auto_check_updates" => {
                     cfg.auto_check_updates = v == "1" || v.eq_ignore_ascii_case("true")
                 }
-                "auto_install_updates" => {
-                    cfg.auto_install_updates = v == "1" || v.eq_ignore_ascii_case("true")
-                }
                 "last_update_check_unix" => {
                     if let Ok(ts) = v.parse::<u64>() {
                         cfg.last_update_check_unix = ts;
@@ -674,10 +669,6 @@ impl AppConfig {
             "auto_check_updates={}\n",
             if self.auto_check_updates { 1 } else { 0 }
         ));
-        out.push_str(&format!(
-            "auto_install_updates={}\n",
-            if self.auto_install_updates { 1 } else { 0 }
-        ));
         if self.last_update_check_unix > 0 {
             out.push_str(&format!(
                 "last_update_check_unix={}\n",
@@ -770,18 +761,38 @@ impl AppConfig {
     }
 
     fn try_save_at(&self, path: &std::path::Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp = path.with_extension(format!("ini.{}.tmp", std::process::id()));
-        fs::write(&tmp, self.to_ini())?;
-        // Keep an existing configuration if replacement fails.
-        let result = fs::rename(&tmp, path);
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        result
+        write_atomic(path, self.to_ini().as_bytes())
     }
+}
+
+/// Publish complete data and preserve the last good file if replacement fails.
+pub(crate) fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
+    ));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    let written = file.write_all(data).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -1110,6 +1121,25 @@ pub fn promote_unconfigured_tray_icons() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_atomic_replacement_keeps_existing_destination() {
+        let root = std::env::temp_dir().join(format!("battray-atomic-test-{}", std::process::id()));
+        let target = root.join("history.ini");
+        let previous = target.join("previous");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(&previous, b"preserve").unwrap();
+
+        let result = write_atomic(&target, b"replacement");
+        let contents = fs::read(&previous);
+        let entries = fs::read_dir(&root).unwrap().count();
+        fs::remove_file(previous).unwrap();
+        fs::remove_dir(target).unwrap();
+        fs::remove_dir(root).unwrap();
+        assert!(result.is_err());
+        assert_eq!(contents.unwrap(), b"preserve");
+        assert_eq!(entries, 1);
+    }
+
     use super::*;
 
     #[test]
@@ -1169,7 +1199,6 @@ mod tests {
             last_seen_version: "2.1.0".into(),
             global_hotkey_enabled: false,
             export_status_json: true,
-            auto_install_updates: false,
             device_order: vec!["sony:0ce6:usb".into(), "razer:00c1".into()],
             ..Default::default()
         };
@@ -1197,8 +1226,6 @@ mod tests {
         assert_eq!(parsed.last_seen_version, "2.1.0");
         assert!(!parsed.global_hotkey_enabled);
         assert!(parsed.export_status_json);
-        assert!(!parsed.auto_install_updates);
-        assert!(AppConfig::default().auto_install_updates);
         assert_eq!(parsed.low_threshold_for("razer:00c1"), 15);
         assert_eq!(
             parsed.low_threshold_for("other"),

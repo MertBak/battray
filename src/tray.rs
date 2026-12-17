@@ -383,9 +383,12 @@ impl TrayManager {
 
             if cfg.low_battery_notify {
                 let threshold = cfg.low_threshold_for(&dev.id);
-                let discharging = dev.status == ChargeStatus::Discharging;
-                let low = discharging && pct <= threshold;
-                let critical = discharging && pct <= 10;
+                let alertable = matches!(
+                    dev.status,
+                    ChargeStatus::Discharging | ChargeStatus::Unknown
+                );
+                let low = alertable && pct <= threshold;
+                let critical = alertable && pct <= 10;
                 let first_low = low && !self.notified_low.contains(&dev.id);
                 let repeat_critical = critical
                     && cfg.repeat_critical_notify

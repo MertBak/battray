@@ -24,30 +24,23 @@
 
 Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-| Metric | BatTray release build |
-| :--- | :--- |
-| **Executable Size** | **~698.5 KB** (single standalone `.exe` with embedded multi-res icon) |
-| **Private RAM** | **~1.8 – 2.2 MB** (~7 GDI / ~8 USER handles) |
-| **Idle CPU** | **0.0%** (event-driven `Condvar` + Win32 message loop) |
-| **GPU / VRAM** | **0%** (pure CPU per-pixel layered GDI, zero D3D/WebView) |
-| **External Crates** | Only `windows-sys` |
+BatTray ships as a standalone native executable with one dependency, `windows-sys`. Battery polling runs in the background and responds to eligible device events. The [CI build log](https://github.com/MertBak/battray/actions/workflows/ci.yml) reports the executable size for each release.
 
 ---
 
 ## Features
 
-- **Native Full, Compact, Text-Only & Monochrome Taskbar Widget (Hover Tooltip + Scale + Pill Bg + Multi-Monitor + Left/Right + Critical Pulse + Hide Sleeping)**: Docked directly inside `Shell_TrayWnd` (`WS_CHILD | WS_EX_LAYERED` + `UpdateLayeredWindow`) with per-pixel transparency — hover any chip for an instant non-activating **device & ETA tooltip**, switch between **Full**, **Compact**, and **Text-Only** (`%`) styles, adjust **Widget Scale** (**Small / Normal / Large**), toggle **Taskbar Pill Background**, enable **Monochrome** mode, **hide sleeping devices from the taskbar**, pick **Left/Right** placement & monitor, and get a **pulsing critical alert** at `<= 10%`.
+- **Native Full, Compact, Text-Only & Monochrome Taskbar Widget (Hover Tooltip + Scale + Pill Bg + Multi-Monitor + Left/Right + Critical Pulse + Hide Sleeping)**: Docked directly inside `Shell_TrayWnd` (`WS_CHILD | WS_EX_LAYERED` + `UpdateLayeredWindow`) with per-pixel transparency — hover any chip for an instant non-activating **device & ETA tooltip**, switch between **Full**, **Compact**, and **Text-Only** (`%`) styles, adjust **Widget Scale** (**Small / Normal / Large**), toggle **Taskbar Pill Background**, enable **Monochrome** mode, **hide sleeping devices from the taskbar**, pick **Left/Right** placement & monitor, and get a **pulsing critical alert** for active devices at `<= 10%`. On narrow docks, the widget displays as many complete entries as fit.
 - **Redesigned Tabbed Windows 11 Fluent Flyout, Expandable History Stats, Charging & Discharge ETA**: Press **`Ctrl + Alt + B`** (or left-click the widget) to view **discharge ETA**, **charging ETA**, **Since Last Charge**, **drain rate** (`~1.3%/h`), **mini sparklines**, and click **`▾`** on any card to expand a larger **24h / 7d battery chart**, **daily average drain** (`%/day`), and **weekly charge count** (`7d charges`). Switch to **`⚙`** for clean **Appearance / Notifications / System** tabs.
-- **Automatic Silent Self-Updater, SHA-256 Verification, Post-Update Toast, Settings Backup & Diagnostics**: Built on Windows' native `winhttp.dll` + pure-Rust SHA-256 verification (zero extra crates) — BatTray checks GitHub Releases every 6 hours and **automatically downloads, verifies `SHA256SUMS.txt`, atomically swaps `battray.exe`, and relaunches** in the background (deferring while a fullscreen game is active, and toggleable via **Auto-Install Updates** in **Settings → System**), showing a one-time **"BatTray Updated"** toast afterward. Export/import your `config.ini` in **System → Settings Backup**, or run `--diagnostics` / **Report Device** for instant troubleshooting.
+- **Update checks, settings backup and diagnostics.** The optional background check opens the official release page through its notification. Use the same channel that installed BatTray to apply an update. Export or import `config.ini` from Settings → System, or run `--diagnostics` for troubleshooting.
 - **Optional Laptop & USB UPS Support**: Enable **Laptop / UPS Battery** in **Settings → System** (off by default) to monitor built-in laptop batteries (`GetSystemPowerStatus`) and USB HID Power (`0x84`) UPS units alongside your wireless gear.
 - **OBS / Stream Deck / Rainmeter JSON Export & Hybrid Polling**: Run `battray.exe --probe --json` or enable live `%APPDATA%\BatTray\status.json` export in Settings for overlays and automation. Defaults to a battery-friendly **180-second** interval paired with instant PnP/wake refreshes.
 - **Smart Notifications, Custom `.wav` Sound, Themes, Accent Colors & 8 Languages**: Customize thresholds per device, get **Device Connected / Charging Started** toasts, **repeating critical alerts (`<= 10%`, every 5m)**, pick a **custom `.wav` alert sound**, switch flyout theme (**Auto / Dark / Light / OLED**), pick an **Accent Color** (**Auto / Cyan / Purple / Green / Orange / Rose**), toggle **Acrylic Glass Effect**, toggle **Quiet Mode in Fullscreen Games**, switch language live (**Auto / English / Türkçe / Deutsch / Español / Русский / 日本語 / 简体中文**), or toggle **Start with Windows**.
 - **Custom font families.** Under **Settings → Appearance**, choose a preset or pick an installed Windows font. The flyout, taskbar text, and widget hover tooltip use the selected family.
-- **Lightweight Update Checks**: Built on Windows' native `winhttp.dll` (zero extra crates) — checks GitHub Releases every 6 hours (or on demand via **Check for Updates**) without waking the CPU between polls.
 
 When several visible devices share an icon type, the taskbar adds short labels based on their display names or a number for matching names. **Settings → Appearance → Hide Disconnected on Bar** hides confirmed disconnections from the widget while keeping them in the flyout.
 
-Open a device card's details to pause/resume its battery queries or copy a diagnostic report for that device alone. Supported Bluetooth earbuds show separate left, right, and case readings when available. Explicit receiver link loss is shown as disconnected, while missed reports can retain a sleeping device's last reading. Supported Fantech and Rapoo receivers can also trigger a refresh from their own HID status events.
+Open a device card's details to pause or resume its battery queries, or open a GitHub draft with the device name and connection filled in. The full diagnostic report stays on the clipboard or in a local file until you review and share it. Supported Bluetooth earbuds show separate left, right, and case readings when available. Explicit receiver link loss is shown as disconnected, while missed reports can retain a sleeping device's last reading. Supported Fantech and Rapoo receivers can also trigger a refresh from their own HID status events.
 
 ---
 
@@ -72,7 +65,7 @@ Open a device card's details to pause/resume its battery queries or copy a diagn
 ## Architecture & Engineering Highlights
 
 - **Windows 11 DWM Z-Order & rustyfiles Shell/Dock Compatibility**: On Windows 11, shell flyouts (Volume, Network, Notification Center) elevate `Shell_TrayWnd` into a privileged DWM Z-order band (`ZBID`), pushing normal `HWND_TOPMOST` popups behind the taskbar. BatTray embeds its layered surface directly inside Explorer's `Shell_TrayWnd` as a `WS_CHILD | WS_EX_LAYERED` window (with automatic `TaskbarCreated` recovery), and automatically detects **[rustyfiles](https://github.com/gelenmedya/rustyfiles)** — anchoring **directly inside rustyfiles's One Bar / 3-Island Dock** (vertically centered with the side islands, next to the Right/Left island via `GetWindowRgnBox`), hiding/showing with dock auto-hide, recognizing `rustyfiles.exe` / `rustyfiles-shellguard.exe` in fullscreen checks, handling `trayhost` (`NIN_SELECT` / `WM_CONTEXTMENU`) callbacks, and shipping a `battray-x.y.z-x64.zip` package + [packaging/rustyfiles-addon.json](packaging/rustyfiles-addon.json) manifest.
-- **Per-Pixel Alpha Software Compositing**: GDI text and 2×-supersampled vector device glyphs are rendered into grayscale alpha masks and composited onto a premultiplied 32-bit BGRA canvas pushed via `UpdateLayeredWindow`, achieving crisp anti-aliased visuals over any translucent/Mica taskbar with 0% GPU usage.
+- **Per-Pixel Alpha Software Compositing**: GDI text and 2×-supersampled vector device glyphs are rendered into grayscale alpha masks and composited onto a premultiplied 32-bit BGRA canvas pushed via `UpdateLayeredWindow`, achieving anti-aliased visuals on translucent taskbars.
 - **Non-Blocking Hardware Telemetry**: All HID/SetupAPI/BLE GATT queries execute on a dedicated background worker using overlapped async I/O (`CreateFileW` with `FILE_FLAG_OVERLAPPED`) and `HidD_FlushQueue` so the UI message loop never stalls.
 
 ---
@@ -80,14 +73,20 @@ Open a device card's details to pause/resume its battery queries or copy a diagn
 ## Quick Start
 
 > [!TIP]
-> Check **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)** for the full brand & protocol matrix — or click **Settings (`⚙`) → Report Device** in BatTray to submit a new wireless device in 30 seconds.
+> Check **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)** for the full brand & protocol matrix or open **Settings (`⚙`) → Report Device** in BatTray to prepare a support request.
 
 ### Download & Run
-1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.10.0-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
+1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.11.0-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
    - **Scoop:** `scoop bucket add battray https://github.com/MertBak/battray` then `scoop install battray`
    - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.
 3. Left-click the widget and press **`⚙`** (or right-click → **Settings...**) to configure taskbar position/monitor, notifications, refresh interval (`180s` default), language (`Auto / English / Türkçe / ... / 简体中文`), **Start with Windows**, or check for updates.
+
+### Updating BatTray
+
+- **rustyfiles Add-on Store** — Update BatTray from the Add-on Store.
+- **Scoop** — Run `scoop update battray`.
+- **Installer or portable ZIP** — Download the matching package from [GitHub Releases](https://github.com/MertBak/battray/releases), verify it against `SHA256SUMS.txt` and install or replace it manually.
 
 ### Controls
 - **Left-click** or **`Ctrl + Alt + B`**: Open / close detailed battery flyout card (click any card to pin it to the tray icon; click the device icon badge to cycle its icon type; use `↑` `↓` `✎` `✕` for quick reorder/rename/hide; click `▾` for 24h/7d charts, average charge cycle, and battery wear trend; click `⚙` for in-app Settings)

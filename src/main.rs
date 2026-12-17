@@ -96,15 +96,13 @@ use tray::{
     CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
-    SelfUpdateResult, UpdateCheckResult, UpdateInfo, apply_staged_update, check_for_update,
-    cleanup_old_binary, download_and_install_update, is_current_exe_dev_build, is_update_check_due,
-    open_url_in_browser, signal_update_ready,
+    UpdateCheckResult, UpdateInfo, apply_staged_update, check_for_update, cleanup_old_binary,
+    is_update_check_due, open_url_in_browser, signal_update_ready,
 };
 
 const WM_APP_POLL_DONE: u32 = 0x8000 + 2;
 const WM_APP_BAR_ZORDER: u32 = 0x8000 + 3;
 const WM_APP_UPDATE_RESULT: u32 = 0x8000 + 4;
-const WM_APP_SELF_UPDATE_DONE: u32 = 0x8000 + 5;
 const WM_APP_DEVICE_REPORT: u32 = 0x8000 + 6;
 const NIN_SELECT: u32 = 0x0400;
 const NIN_KEYSELECT: u32 = 0x0401;
@@ -173,6 +171,7 @@ struct PollControl {
     report_requested: Option<ReportTarget>,
     paused_devices: HashMap<String, String>,
     last_wake_refresh: Option<Instant>,
+    wake_due: Option<Instant>,
     report: Option<(Vec<DeviceBattery>, HidReport)>,
 }
 
@@ -183,16 +182,12 @@ struct AppState {
     bar: Option<TaskbarWidget>,
     shared: Arc<(Mutex<PollControl>, Condvar)>,
     update_slot: Arc<Mutex<Option<(bool, UpdateCheckResult)>>>,
-    self_update_slot: Arc<Mutex<Option<(bool, SelfUpdateResult)>>>,
     available_update: Option<UpdateInfo>,
     update_retry_at: Option<Instant>,
-    auto_install_retry_at: Option<Instant>,
     update_checking: bool,
-    update_installing: bool,
     report_pending: bool,
     hotkey_registered: bool,
     update_ready_token: Option<String>,
-    last_balloon_was_update: bool,
     last_balloon_release_url: Option<String>,
     last_poll_completed: Instant,
 }
@@ -201,6 +196,11 @@ struct HostState {
     app: RefCell<AppState>,
     pending: RefCell<Vec<(u32, WPARAM, LPARAM)>>,
     taskbar_created: u32,
+}
+
+fn next_wake_deadline(last: Option<Instant>, pending: Option<Instant>, now: Instant) -> Instant {
+    let due = last.map_or(now, |last| now.max(last + Duration::from_secs(2)));
+    pending.map_or(due, |pending| pending.min(due))
 }
 
 fn bar_devices_for(visible: &[DeviceBattery], config: &AppConfig) -> Vec<DeviceBattery> {
@@ -216,93 +216,6 @@ fn bar_devices_for(visible: &[DeviceBattery], config: &AppConfig) -> Vec<DeviceB
 }
 
 impl AppState {
-    fn maybe_start_silent_auto_update(&mut self, hwnd: HWND) -> bool {
-        if !self.config.auto_install_updates
-            || self.update_installing
-            || is_current_exe_dev_build()
-            || taskbar_bar::is_fullscreen_game_active()
-        {
-            return false;
-        }
-        if self.available_update.is_none() {
-            return false;
-        }
-        if self
-            .auto_install_retry_at
-            .is_some_and(|retry| retry > Instant::now())
-        {
-            return false;
-        }
-        self.start_self_update(hwnd, true);
-        true
-    }
-
-    fn start_self_update(&mut self, hwnd: HWND, silent: bool) {
-        if self.update_installing {
-            return;
-        }
-        let Some(info) = self.available_update.clone() else {
-            return;
-        };
-        self.update_installing = true;
-        if !silent {
-            let s = tr();
-            let title = format!("{} ({})", s.update_avail_title, info.tag);
-            self.last_balloon_was_update = false;
-            self.last_balloon_release_url = None;
-            self.tray
-                .show_info_balloon(&title, s.update_installing_body);
-        }
-        self.apply_latest_to_ui();
-        let slot = Arc::clone(&self.self_update_slot);
-        let hwnd_raw = hwnd as usize;
-        thread::spawn(move || {
-            let res = download_and_install_update(&info);
-            if let Ok(mut guard) = slot.lock() {
-                *guard = Some((silent, res));
-            }
-            unsafe {
-                PostMessageW(hwnd_raw as HWND, WM_APP_SELF_UPDATE_DONE, 0, 0);
-            }
-        });
-    }
-
-    fn handle_self_update_done(&mut self) {
-        self.update_installing = false;
-        let payload = self.self_update_slot.lock().ok().and_then(|mut g| g.take());
-        match payload {
-            Some((_, SelfUpdateResult::Restarting)) => unsafe {
-                if let Some(ref mut bar) = self.bar {
-                    bar.hide();
-                }
-                self.tray.remove_all();
-                PostQuitMessage(0);
-            },
-            Some((silent, SelfUpdateResult::Failed)) => {
-                self.auto_install_retry_at = Some(Instant::now() + Duration::from_secs(1800));
-                let s = tr();
-                if silent {
-                    if let Some(ref info) = self.available_update
-                        && !(self.config.quiet_in_games && taskbar_bar::is_fullscreen_game_active())
-                    {
-                        let title = format!("{} ({})", s.update_avail_title, info.tag);
-                        self.last_balloon_was_update = true;
-                        self.last_balloon_release_url = None;
-                        self.tray.show_info_balloon(&title, s.update_avail_body);
-                    }
-                } else {
-                    self.last_balloon_was_update = false;
-                    self.last_balloon_release_url = None;
-                    self.tray.show_info_balloon(
-                        s.update_install_failed_title,
-                        s.update_install_failed_body,
-                    );
-                }
-                self.apply_latest_to_ui();
-            }
-            None => self.apply_latest_to_ui(),
-        }
-    }
     fn start_update_check(&mut self, hwnd: HWND, manual: bool, delay_secs: u64) {
         if self.update_checking {
             return;
@@ -325,7 +238,7 @@ impl AppState {
         });
     }
 
-    fn handle_update_result(&mut self, hwnd: HWND) {
+    fn handle_update_result(&mut self) {
         self.update_checking = false;
         let payload = self
             .update_slot
@@ -342,30 +255,15 @@ impl AppState {
                 self.config.last_update_check_unix = unix_now_secs();
                 self.config.save();
                 let title = format!("{} ({})", s.update_avail_title, info.tag);
-                if self
-                    .available_update
-                    .as_ref()
-                    .is_none_or(|old| old.tag != info.tag)
-                {
-                    self.auto_install_retry_at = None;
-                }
                 self.update_retry_at = None;
-                self.available_update = Some(info);
                 if manual {
-                    // User clicked "Check for Updates": install & restart immediately without opening GitHub.
-                    self.start_self_update(hwnd, false);
-                } else if self.maybe_start_silent_auto_update(hwnd) {
-                    // Silent background self-update started; skip "update available" balloon.
-                } else if self.config.auto_install_updates
-                    && taskbar_bar::is_fullscreen_game_active()
-                {
-                    // Defer silently until the fullscreen game exits.
+                    open_url_in_browser(&info.release_url);
                 } else if !(self.config.quiet_in_games && taskbar_bar::is_fullscreen_game_active())
                 {
-                    self.last_balloon_was_update = true;
-                    self.last_balloon_release_url = None;
+                    self.last_balloon_release_url = Some(info.release_url.clone());
                     self.tray.show_info_balloon(&title, s.update_avail_body);
                 }
+                self.available_update = Some(info);
             }
             UpdateCheckResult::UpToDate { current, .. } => {
                 self.config.last_update_check_unix = unix_now_secs();
@@ -373,7 +271,6 @@ impl AppState {
                 self.update_retry_at = None;
                 self.available_update = None;
                 if manual {
-                    self.last_balloon_was_update = false;
                     self.last_balloon_release_url = None;
                     let body = format!("{} (v{}).", s.update_uptodate_body, current);
                     self.tray.show_info_balloon(s.update_uptodate_title, &body);
@@ -382,7 +279,6 @@ impl AppState {
             UpdateCheckResult::Failed => {
                 self.update_retry_at = Some(Instant::now() + Duration::from_secs(900));
                 if manual {
-                    self.last_balloon_was_update = false;
                     self.last_balloon_release_url = None;
                     self.tray
                         .show_info_balloon(s.update_failed_title, s.update_failed_body);
@@ -460,15 +356,9 @@ impl AppState {
             return;
         };
         let text = format_diagnostics(&self.config, &devices, &report);
-        let (url, complete) = diagnostics::device_issue_url(&devices, &text);
-        let opened = open_url_in_browser(&url);
-        if opened && complete {
-            return;
-        }
-
         let s = tr();
+        let url = diagnostics::device_issue_url(&devices);
         if copy_text_to_clipboard(hwnd, &text) {
-            self.last_balloon_was_update = false;
             self.last_balloon_release_url = None;
             self.tray
                 .show_info_balloon(s.report_copied_title, s.report_copied_body);
@@ -478,8 +368,9 @@ impl AppState {
             "battray-diagnostics.txt",
             &[(s.filter_text, "*.txt")],
         ) {
-            let _ = std::fs::write(path, &text);
+            let _ = config::write_atomic(&path, text.as_bytes());
         }
+        open_url_in_browser(&url);
     }
 
     fn acknowledge_update_ready(&mut self) {
@@ -552,14 +443,15 @@ impl AppState {
             .filter(|d| !self.config.hidden_devices.contains(&d.id))
             .collect();
 
-        if self.config.export_status_json {
-            write_status_json_file(&visible, &updated);
-        }
+        update_status_export(
+            &visible,
+            &updated,
+            self.config.export_status_json && updated != "--:--:--",
+        );
         if self
             .tray
             .sync(&visible, &self.config, updated != "--:--:--")
         {
-            self.last_balloon_was_update = false;
             self.last_balloon_release_url = None;
         }
         if let Some(ref mut bar) = self.bar {
@@ -577,7 +469,6 @@ impl AppState {
                 self.hotkey_registered,
                 self.available_update.as_ref(),
                 self.update_checking,
-                self.update_installing,
                 taskbar_bar::taskbar_monitor_count(),
             );
         }
@@ -611,7 +502,9 @@ impl AppState {
                 }
             }
             CMD_OPEN_UPDATE => {
-                self.start_self_update(hwnd, false);
+                if let Some(info) = &self.available_update {
+                    open_url_in_browser(&info.release_url);
+                }
             }
             CMD_REPORT_DEVICE => self.request_report(ReportTarget::All),
             CMD_REPORT_SELECTED_DEVICE => {
@@ -787,7 +680,6 @@ impl AppState {
             CMD_TEST_NOTIFY => {
                 tray::play_alert_sound(&self.config.custom_sound_path);
                 let s = tr();
-                self.last_balloon_was_update = false;
                 self.last_balloon_release_url = None;
                 self.tray
                     .show_info_balloon(s.test_notify_title, s.test_notify_body);
@@ -806,7 +698,6 @@ impl AppState {
                     &[(s.filter_ini, "*.ini"), (s.filter_all, "*.*")],
                 ) && std::fs::write(&path, self.config.to_ini()).is_ok()
                 {
-                    self.last_balloon_was_update = false;
                     self.last_balloon_release_url = None;
                     self.tray.show_info_balloon(s.backup_label, s.export_done);
                 }
@@ -835,7 +726,6 @@ impl AppState {
                     }
                     self.apply_latest_to_ui();
                     let s_new = tr();
-                    self.last_balloon_was_update = false;
                     self.last_balloon_release_url = None;
                     self.tray
                         .show_info_balloon(s_new.backup_label, s_new.import_done);
@@ -853,12 +743,9 @@ impl AppState {
                 self.trigger_refresh();
             }
             CMD_TOGGLE_AUTO_UPDATE => {
-                self.config.auto_install_updates = !self.config.auto_install_updates;
+                self.config.auto_check_updates = !self.config.auto_check_updates;
                 self.config.save();
                 self.apply_latest_to_ui();
-                if self.config.auto_install_updates {
-                    self.maybe_start_silent_auto_update(hwnd);
-                }
             }
             CMD_TOGGLE_MONOCHROME => {
                 self.config.monochrome_bar = !self.config.monochrome_bar;
@@ -1365,21 +1252,14 @@ pub(crate) fn devices_to_json(devices: &[DeviceBattery], updated: &str) -> Strin
     out
 }
 
-fn write_status_json_file(devices: &[DeviceBattery], updated: &str) {
-    let Some(appdata) = std::env::var_os("APPDATA") else {
+fn update_status_export(devices: &[DeviceBattery], updated: &str, enabled: bool) {
+    let Some(path) = config::config_path().map(|path| path.with_file_name("status.json")) else {
         return;
     };
-    let mut dir = std::path::PathBuf::from(appdata);
-    dir.push("BatTray");
-    let _ = std::fs::create_dir_all(&dir);
-    let tmp = dir.join("status.json.tmp");
-    let dst = dir.join("status.json");
-    let json = devices_to_json(devices, updated);
-    if std::fs::write(&tmp, json).is_ok() {
-        let _ = std::fs::rename(&tmp, &dst).or_else(|_| {
-            let _ = std::fs::remove_file(&dst);
-            std::fs::rename(&tmp, &dst)
-        });
+    if enabled {
+        let _ = config::write_atomic(&path, devices_to_json(devices, updated).as_bytes());
+    } else {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -1561,6 +1441,7 @@ fn main() {
             report_requested: None,
             paused_devices: config.paused_devices.clone(),
             last_wake_refresh: None,
+            wake_due: None,
             report: None,
         }),
         Condvar::new(),
@@ -1649,16 +1530,12 @@ fn main() {
             bar,
             shared: Arc::clone(&shared),
             update_slot: Arc::new(Mutex::new(None)),
-            self_update_slot: Arc::new(Mutex::new(None)),
             available_update: None,
             update_retry_at: None,
-            auto_install_retry_at: None,
             update_checking: false,
-            update_installing: false,
             report_pending: false,
             hotkey_registered,
             update_ready_token: ready_token.map(str::to_owned),
-            last_balloon_was_update: false,
             last_balloon_release_url: startup_release_url,
             last_poll_completed: Instant::now() - Duration::from_secs(60),
         };
@@ -1696,7 +1573,7 @@ fn main() {
         // Lightweight anchor check timer (handles tray width shifts, DPI/theme updates, Explorer restarts)
         SetTimer(hwnd, TIMER_BAR_ANCHOR, 500, None);
 
-        // Background battery polling worker (0% CPU while sleeping on Condvar)
+        // Wait on the condition variable between polls and wake deadlines
         let worker_shared = Arc::clone(&shared);
         let hwnd_raw = hwnd as usize;
         let worker = thread::spawn(move || {
@@ -1710,14 +1587,12 @@ fn main() {
                 let (lock, cv) = &*shared;
                 if let Ok(mut ctrl) = lock.lock() {
                     let blocked = ctrl.paused_devices.keys().map(String::as_str).collect();
-                    if !ctrl.stop
-                        && !providers::paused_hid(&blocked, hid.physical_key())
-                        && ctrl
-                            .last_wake_refresh
-                            .is_none_or(|last| last.elapsed() >= Duration::from_secs(2))
-                    {
-                        ctrl.last_wake_refresh = Some(Instant::now());
-                        ctrl.refresh_now = true;
+                    if !ctrl.stop && !providers::paused_hid(&blocked, hid.physical_key()) {
+                        ctrl.wake_due = Some(next_wake_deadline(
+                            ctrl.last_wake_refresh,
+                            ctrl.wake_due,
+                            Instant::now(),
+                        ));
                         cv.notify_all();
                     }
                 }
@@ -1730,6 +1605,9 @@ fn main() {
                         break;
                     }
                     ctrl.refresh_now = false;
+                    if ctrl.wake_due.take().is_some() {
+                        ctrl.last_wake_refresh = Some(Instant::now());
+                    }
                     (
                         ctrl.show_system_battery,
                         ctrl.paused_devices.clone(),
@@ -1790,8 +1668,9 @@ fn main() {
                 let Ok(mut ctrl) = lock.lock() else { break };
                 let started_waiting = Instant::now();
                 while !ctrl.stop && !ctrl.refresh_now {
-                    let deadline =
+                    let periodic =
                         started_waiting + Duration::from_secs(ctrl.interval_secs.max(10));
+                    let deadline = ctrl.wake_due.map_or(periodic, |wake| wake.min(periodic));
                     let now = Instant::now();
                     if now >= deadline {
                         break;
@@ -1819,6 +1698,7 @@ fn main() {
             DispatchMessageW(&msg);
         }
 
+        update_status_export(&[], "", false);
         sync_global_hotkey(hwnd, false);
         KillTimer(hwnd, TIMER_BAR_ANCHOR);
         KillTimer(hwnd, TIMER_BAR_SETTLE);
@@ -1881,7 +1761,6 @@ unsafe extern "system" fn host_wnd_proc(
                 msg,
                 WM_APP_POLL_DONE
                     | WM_APP_UPDATE_RESULT
-                    | WM_APP_SELF_UPDATE_DONE
                     | WM_APP_DEVICE_REPORT
                     | WM_APP_POPUP_DEVICE_ACTION
                     | WM_APP_BAR_ZORDER
@@ -1957,13 +1836,11 @@ fn dispatch_host_message(
             app.last_poll_completed = Instant::now();
             app.apply_latest_to_ui();
             app.acknowledge_update_ready();
-            app.maybe_start_silent_auto_update(hwnd);
             if app.config.auto_check_updates
                 && app
                     .update_retry_at
                     .is_none_or(|retry| Instant::now() >= retry)
                 && !app.update_checking
-                && !app.update_installing
                 && is_update_check_due(
                     unix_now_secs(),
                     app.config.last_update_check_unix,
@@ -1975,11 +1852,7 @@ fn dispatch_host_message(
             0
         }
         WM_APP_UPDATE_RESULT => {
-            app.handle_update_result(hwnd);
-            0
-        }
-        WM_APP_SELF_UPDATE_DONE => {
-            app.handle_self_update_done();
+            app.handle_update_result();
             0
         }
         WM_APP_BAR_ZORDER => {
@@ -2004,11 +1877,6 @@ fn dispatch_host_message(
                 }
                 WM_RBUTTONUP | WM_CONTEXTMENU => app.show_tray_menu(hwnd),
                 WM_MBUTTONUP => app.trigger_refresh(),
-                NIN_BALLOONUSERCLICK
-                    if app.last_balloon_was_update && app.available_update.is_some() =>
-                {
-                    app.start_self_update(hwnd, false);
-                }
                 NIN_BALLOONUSERCLICK => {
                     if let Some(url) = app.last_balloon_release_url.take() {
                         open_url_in_browser(&url);
@@ -2145,6 +2013,18 @@ fn dispatch_host_message(
 mod tests {
     use super::*;
     use crate::model::{ChargeStatus, ConnectionType, DeviceKind};
+
+    #[test]
+    fn wake_during_cooldown_schedules_a_followup_poll() {
+        let first = Instant::now();
+        let second = first + Duration::from_millis(500);
+        let due = next_wake_deadline(Some(first), None, second);
+        assert_eq!(due, first + Duration::from_secs(2));
+        assert_eq!(
+            next_wake_deadline(Some(first), Some(due), second + Duration::from_millis(500)),
+            due
+        );
+    }
 
     #[test]
     fn bar_filters_only_the_requested_connection_states() {

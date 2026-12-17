@@ -67,23 +67,38 @@ fn device_priority(d: &DeviceBattery) -> (u8, u8, u8, u8) {
     (awake, active_charge, has_pct, wired)
 }
 
-fn merge_readings(mut first: DeviceBattery, mut second: DeviceBattery) -> DeviceBattery {
-    let id = first.id.clone();
-    if device_priority(&second) > device_priority(&first) {
-        std::mem::swap(&mut first, &mut second);
+fn merge_readings(first: DeviceBattery, second: DeviceBattery) -> DeviceBattery {
+    let detail = |dev: &DeviceBattery| {
+        !dev.is_inactive()
+            && dev
+                .battery_parts
+                .and_then(|parts| parts.lowest_earbud())
+                .is_some()
+    };
+    let mut chosen = if (detail(&second), device_priority(&second))
+        > (detail(&first), device_priority(&first))
+    {
+        second
+    } else {
+        first
+    };
+    if detail(&chosen)
+        && let Some((percent, charging)) =
+            chosen.battery_parts.and_then(|parts| parts.lowest_earbud())
+    {
+        chosen.percent = Some(percent);
+        chosen.status = match (charging, percent, chosen.status) {
+            (true, 100, _) => ChargeStatus::Full,
+            (true, _, _) => ChargeStatus::Charging,
+            (false, _, ChargeStatus::Unknown) => ChargeStatus::Unknown,
+            _ => ChargeStatus::Discharging,
+        };
     }
-    first.id = id;
-    first.percent = first.percent.or(second.percent);
-    first.battery_parts = first.battery_parts.or(second.battery_parts);
-    first
+    chosen
 }
 
-fn deduplicate_physical_devices(
-    devices: Vec<DeviceBattery>,
-    aliases: &mut HashMap<String, String>,
-) -> Vec<DeviceBattery> {
-    let mut by_model: HashMap<(DeviceKind, String), Vec<DeviceBattery>> = HashMap::new();
-    let mut by_id: HashMap<String, DeviceBattery> = HashMap::new();
+fn deduplicate_physical_devices(devices: Vec<DeviceBattery>) -> Vec<DeviceBattery> {
+    let mut by_id = HashMap::<String, DeviceBattery>::new();
     for dev in devices {
         if let Some(same) = by_id.get_mut(&dev.id) {
             *same = merge_readings(same.clone(), dev);
@@ -91,62 +106,7 @@ fn deduplicate_physical_devices(
             by_id.insert(dev.id.clone(), dev);
         }
     }
-    for dev in by_id.into_values() {
-        let group = by_model
-            .entry((dev.kind, normalize_device_name(&dev.name)))
-            .or_default();
-        if let Some(same) = group.iter_mut().find(|known| {
-            known.id == dev.id
-                || (known.container_id.is_some()
-                    && known.container_id == dev.container_id
-                    && known.connection != dev.connection
-                    && !known.id.starts_with("logitech:")
-                    && !dev.id.starts_with("logitech:"))
-        }) {
-            *same = merge_readings(same.clone(), dev);
-        } else {
-            group.push(dev);
-        }
-    }
-
-    let present: HashSet<_> = by_model.values().flatten().map(|d| d.id.clone()).collect();
-    let mut result = Vec::new();
-    for group in by_model.into_values() {
-        if group.len() == 2 {
-            let radio = group
-                .iter()
-                .position(|dev| dev.connection == ConnectionType::Wireless24G && dev.is_sleeping());
-            let usb = group.iter().position(|dev| {
-                dev.connection == ConnectionType::Usb
-                    && matches!(dev.status, ChargeStatus::Charging | ChargeStatus::Full)
-            });
-            if let (Some(radio), Some(usb)) = (radio, usb) {
-                let (radio, usb) = (group[radio].clone(), group[usb].clone());
-                // Different Windows containers identify separate peripherals.
-                // Older providers without a container can still report one dormant receiver
-                // alongside its same-model charging interface.
-                if radio.container_id.is_none() && usb.container_id.is_none() {
-                    // Each remembered receiver can represent at most one wired device.
-                    aliases.retain(|wired, receiver| wired == &usb.id || receiver != &radio.id);
-                    aliases.insert(usb.id.clone(), radio.id.clone());
-                    result.push(merge_readings(radio, usb));
-                    continue;
-                }
-            }
-        }
-        // If both transports report active devices separately, their identities remain distinct.
-        for mut dev in group {
-            if let Some(alias) = aliases.get(&dev.id) {
-                if present.contains(alias) {
-                    aliases.remove(&dev.id);
-                } else {
-                    dev.id.clone_from(alias);
-                }
-            }
-            result.push(dev);
-        }
-    }
-    result
+    by_id.into_values().collect()
 }
 
 fn apply_sleep_cache(
@@ -159,7 +119,7 @@ fn apply_sleep_cache(
     let key = dev.id.clone();
     if dev.percent.is_some() {
         last_known.insert(key, dev.clone());
-    } else if matches!(dev.status, ChargeStatus::Sleeping | ChargeStatus::Unknown) {
+    } else if dev.status == ChargeStatus::Sleeping {
         if let Some(prev) = last_known.get(&key)
             && prev.last_seen.elapsed() < Duration::from_secs(24 * 3600)
             && prev.percent.is_some()
@@ -175,12 +135,13 @@ fn assign_physical_ids(devices: &mut [DeviceBattery]) -> Vec<(String, String)> {
     let mut legacy_ids = Vec::new();
     for dev in devices {
         let id = if let Some((legacy, instance)) = dev.id.split_once('@') {
-            let id = if legacy.starts_with("logitech:") {
-                let slot = legacy.rsplit(':').next().unwrap_or(legacy);
-                format!("hid:{instance}:{slot}")
-            } else {
-                format!("hid:{instance}")
-            };
+            let id =
+                if legacy.starts_with("logitech:") && dev.connection != ConnectionType::Bluetooth {
+                    let slot = legacy.rsplit(':').next().unwrap_or(legacy);
+                    format!("hid:{instance}:{slot}")
+                } else {
+                    format!("hid:{instance}")
+                };
             legacy_ids.push((legacy.to_string(), id.clone()));
             id
         } else if let Some(container) = &dev.container_id
@@ -233,7 +194,6 @@ pub struct DevicePoller {
     last_observed: HashMap<String, DeviceBattery>,
     wake_inventory: Vec<crate::hid_util::HidDeviceEntry>,
     last_stats: HashMap<String, DeviceStats>,
-    transport_aliases: HashMap<String, String>,
     legacy_ids: Vec<(String, String)>,
     history: BatteryHistory,
 }
@@ -245,7 +205,6 @@ impl DevicePoller {
             last_observed: HashMap::new(),
             wake_inventory: Vec::new(),
             last_stats: HashMap::new(),
-            transport_aliases: HashMap::new(),
             legacy_ids: Vec::new(),
             history: BatteryHistory::load(),
         }
@@ -257,7 +216,6 @@ impl DevicePoller {
             last_observed: HashMap::new(),
             wake_inventory: Vec::new(),
             last_stats: HashMap::new(),
-            transport_aliases: HashMap::new(),
             legacy_ids: Vec::new(),
             history: BatteryHistory::ephemeral(),
         }
@@ -299,13 +257,8 @@ impl DevicePoller {
             .keys()
             .map(|id| bluetooth_slots.get(id.as_str()).copied().unwrap_or(id))
             .collect();
-        let mut blocked: HashSet<&str> = paused_canonical.clone();
-        for (transport, alias) in &self.transport_aliases {
-            if paused.contains_key(alias) {
-                blocked.insert(transport);
-            }
-        }
-        hid_devices.retain(|device| !paused_hid(&blocked, device.physical_key()));
+        let blocked = &paused_canonical;
+        hid_devices.retain(|device| !paused_hid(blocked, device.physical_key()));
         self.wake_inventory = hid_devices
             .iter()
             .filter(|dev| wake_events::supported(dev))
@@ -333,7 +286,7 @@ impl DevicePoller {
         }));
         devices.extend(diagnostics::probe("Sony", || sony::poll_sony(&hid_devices)));
         devices.extend(diagnostics::probe("Logitech", || {
-            logitech::poll_logitech(&hid_devices, &blocked)
+            logitech::poll_logitech(&hid_devices, blocked)
         }));
         devices.extend(diagnostics::probe("Meetion", || {
             meetion::poll_meetion(&hid_devices)
@@ -351,14 +304,10 @@ impl DevicePoller {
             vendor_gamepads::poll(&hid_devices)
         }));
 
-        let hid_containers: HashSet<String> = devices
-            .iter()
-            .filter_map(|d| d.container_id.as_ref().map(|c| c.to_ascii_lowercase()))
-            .collect();
-
-        // General Bluetooth PnP + BLE GATT devices, skipping duplicates already handled by HID (e.g. DualSense)
-        let mut bluetooth_aliases = Vec::new();
-        for bt in bluetooth::poll_bluetooth(&blocked) {
+        devices.extend(diagnostics::probe("Controllers", || {
+            controllers::poll_controllers(&hid_devices, blocked)
+        }));
+        for bt in bluetooth::poll_bluetooth(blocked) {
             if bt.status == ChargeStatus::Disconnected
                 && bt.container_id.as_deref().is_none_or(|id| {
                     !self
@@ -368,49 +317,21 @@ impl DevicePoller {
             {
                 continue;
             }
-            let dup_container = bt
-                .container_id
-                .as_ref()
-                .map(|c| hid_containers.contains(&c.to_ascii_lowercase()))
-                .unwrap_or(false);
-            if dup_container {
-                if let Some(container) = &bt.container_id {
-                    bluetooth_aliases.push((
-                        bt.id.clone(),
-                        format!("hid:{:016x}", physical_id_hash(container)),
-                    ));
-                }
-                if let Some(bt_pct) = bt.percent
-                    && let Some(existing) = devices.iter_mut().find(|d| {
-                        d.container_id.as_deref().map(|x| x.to_ascii_lowercase())
-                            == bt.container_id.as_deref().map(|x| x.to_ascii_lowercase())
-                    })
-                    && existing.percent.is_none()
-                {
-                    existing.percent = Some(bt_pct);
-                    existing.battery_parts = existing.battery_parts.or(bt.battery_parts);
-                }
-                continue;
-            }
             devices.push(bt);
         }
 
-        devices.extend(diagnostics::probe("Controllers", || {
-            controllers::poll_controllers(&hid_devices, &blocked)
-        }));
         let standard = diagnostics::probe("Standard HID", || {
             standard_hid::poll(&hid_devices, &devices)
         });
         devices.extend(standard);
         devices.extend(phone_link::poll().filter(|dev| !blocked.contains(dev.id.as_str())));
         self.legacy_ids = assign_physical_ids(&mut devices);
-        self.legacy_ids.extend(bluetooth_aliases);
         for (old, new) in &bluetooth_migrations {
             self.history
                 .migrate_device_key(&format!("device:{old}"), &format!("device:{new}"));
         }
         self.legacy_ids.extend(bluetooth_migrations.iter().cloned());
-        devices = deduplicate_physical_devices(devices, &mut self.transport_aliases);
+        devices = deduplicate_physical_devices(devices);
 
         devices.retain(|dev| !paused_canonical.contains(dev.id.as_str()));
         let mut emitted_paused = HashSet::new();
@@ -452,6 +373,7 @@ impl DevicePoller {
                 let old_key = format!("{:?}:{}", key.0, key.1);
                 self.history.migrate_device_key(&old_key, &history_key);
             }
+            let fresh_percent = dev.percent;
             apply_sleep_cache(
                 dev,
                 &mut self.last_known,
@@ -465,7 +387,7 @@ impl DevicePoller {
                 dev.kind,
                 &dev.name,
                 now_unix,
-                dev.percent,
+                fresh_percent,
                 dev.status,
             );
             dev.eta_minutes = eta;
@@ -500,43 +422,6 @@ impl DevicePoller {
 mod tests {
     use super::*;
     use std::time::Instant;
-
-    #[test]
-    fn deduplicates_wired_charging_and_sleeping_dongle() {
-        let dongle = DeviceBattery {
-            id: "razer:00c1".into(),
-            name: "Razer Viper V3 Pro".into(),
-            kind: DeviceKind::Mouse,
-            connection: ConnectionType::Wireless24G,
-            percent: None,
-            status: ChargeStatus::Sleeping,
-            container_id: None,
-            eta_minutes: None,
-            since_charge_mins: None,
-            battery_parts: None,
-            history_points: Vec::new(),
-            last_seen: Instant::now(),
-        };
-        let usb = DeviceBattery {
-            id: "razer:00c0".into(),
-            name: "Razer Viper V3 Pro".into(),
-            kind: DeviceKind::Mouse,
-            connection: ConnectionType::Usb,
-            percent: Some(6),
-            status: ChargeStatus::Charging,
-            container_id: None,
-            eta_minutes: None,
-            since_charge_mins: None,
-            battery_parts: None,
-            history_points: Vec::new(),
-            last_seen: Instant::now(),
-        };
-        let merged = deduplicate_physical_devices(vec![dongle, usb], &mut HashMap::new());
-        assert_eq!(merged.len(), 1);
-        assert_eq!(merged[0].connection, ConnectionType::Usb);
-        assert_eq!(merged[0].status, ChargeStatus::Charging);
-        assert_eq!(merged[0].percent, Some(6));
-    }
 
     #[test]
     fn normalizes_dongle_suffixes() {
@@ -639,10 +524,7 @@ mod tests {
             ),
         ];
         let _ = assign_physical_ids(&mut observed);
-        assert_eq!(
-            deduplicate_physical_devices(observed, &mut HashMap::new()).len(),
-            3
-        );
+        assert_eq!(deduplicate_physical_devices(observed).len(), 3);
     }
 
     #[test]
@@ -669,40 +551,68 @@ mod tests {
         );
         assert_eq!(wireless[0].id, wired[0].id);
         wireless.extend(wired);
-        let observed = deduplicate_physical_devices(wireless, &mut HashMap::new());
+        let observed = deduplicate_physical_devices(wireless);
         assert_eq!(observed.len(), 1);
         assert_eq!(observed[0].status, ChargeStatus::Charging);
     }
 
     #[test]
-    fn aliases_never_return_two_cards_with_same_identity() {
-        let mk = |id: &str, connection, status| DeviceBattery {
-            id: id.into(),
-            name: "Same model".into(),
-            kind: DeviceKind::Mouse,
-            connection,
-            status,
-            percent: Some(60),
-            container_id: None,
-            eta_minutes: None,
-            since_charge_mins: None,
-            battery_parts: None,
-            history_points: vec![],
-            last_seen: Instant::now(),
-        };
-        let mut aliases = HashMap::new();
-        let radio = mk("radio", ConnectionType::Wireless24G, ChargeStatus::Sleeping);
-        let a = mk("wired-a", ConnectionType::Usb, ChargeStatus::Charging);
-        let b = mk("wired-b", ConnectionType::Usb, ChargeStatus::Charging);
-        deduplicate_physical_devices(vec![radio.clone(), a.clone()], &mut aliases);
-        deduplicate_physical_devices(vec![radio, b.clone()], &mut aliases);
-        let actual = deduplicate_physical_devices(vec![a, b], &mut aliases);
-        let unique: HashSet<_> = actual.iter().map(|device| &device.id).collect();
-        assert_eq!(
-            unique.len(),
-            actual.len(),
-            "both remaining wired devices now share one id"
+    fn same_model_without_container_ids_stays_separate() {
+        let mut radio = test_device(
+            "radio",
+            "unknown",
+            ConnectionType::Wireless24G,
+            ChargeStatus::Sleeping,
         );
+        let mut wired = test_device(
+            "wired",
+            "unknown",
+            ConnectionType::Usb,
+            ChargeStatus::Charging,
+        );
+        radio.container_id = None;
+        wired.container_id = None;
+        assert_eq!(deduplicate_physical_devices(vec![radio, wired]).len(), 2);
+    }
+
+    #[test]
+    fn logitech_bluetooth_uses_the_same_identity_as_windows_battery_data() {
+        let key = "test-container";
+        let direct = test_device(
+            &format!("logitech:b378:255@{:016x}", physical_id_hash(key)),
+            key,
+            ConnectionType::Bluetooth,
+            ChargeStatus::Discharging,
+        );
+        let generic = test_device(
+            "bt:test-container",
+            key,
+            ConnectionType::Bluetooth,
+            ChargeStatus::Discharging,
+        );
+        let mut devices = vec![direct, generic];
+        assign_physical_ids(&mut devices);
+        assert_eq!(deduplicate_physical_devices(devices).len(), 1);
+    }
+
+    #[test]
+    fn detailed_battery_source_supplies_both_parts_and_summary() {
+        let mut detailed = test_device(
+            "one",
+            "shared",
+            ConnectionType::Bluetooth,
+            ChargeStatus::Unknown,
+        );
+        detailed.percent = Some(80);
+        detailed.battery_parts = Some(crate::model::BatteryParts {
+            left: Some((30, false)),
+            right: Some((70, false)),
+            case: None,
+        });
+        let generic = test_device("one", "shared", ConnectionType::Usb, ChargeStatus::Charging);
+        let merged = merge_readings(generic, detailed);
+        assert_eq!(merged.percent, Some(30));
+        assert!(merged.battery_parts.is_some());
     }
 
     #[test]

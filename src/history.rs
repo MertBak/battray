@@ -251,18 +251,7 @@ impl BatteryHistory {
         let Some(path) = history_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let tmp = path.with_extension("ini.tmp");
-        if fs::write(&tmp, self.to_ini()).is_ok()
-            && fs::rename(&tmp, &path)
-                .or_else(|_| {
-                    let _ = fs::remove_file(&path);
-                    fs::rename(&tmp, &path)
-                })
-                .is_ok()
-        {
+        if crate::config::write_atomic(&path, self.to_ini().as_bytes()).is_ok() {
             self.last_saved_unix = now_unix;
             self.dirty = false;
             self.force_save = false;
@@ -539,10 +528,18 @@ impl BatteryHistory {
                     return (eta, since_charge, spark);
                 }
             }
-            ChargeStatus::Sleeping
-            | ChargeStatus::Unknown
-            | ChargeStatus::Paused
-            | ChargeStatus::Disconnected => {}
+            ChargeStatus::Unknown => {
+                if let Some(p) = pct
+                    && entry
+                        .samples
+                        .last()
+                        .is_none_or(|&(ts, last)| last != p || now_unix.saturating_sub(ts) >= 900)
+                {
+                    entry.samples.push((now_unix, p));
+                    self.dirty = true;
+                }
+            }
+            ChargeStatus::Sleeping | ChargeStatus::Paused | ChargeStatus::Disconnected => {}
         }
 
         let since_charge = if entry.last_charged_unix > 0
@@ -806,6 +803,21 @@ fn compute_live_charge_rate(samples: &[(u64, u8)]) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fresh_percent_is_recorded_without_assuming_a_charging_direction() {
+        let mut history = BatteryHistory::ephemeral();
+        let (eta, _, _) = history.record_and_compute(
+            "device",
+            DeviceKind::Mouse,
+            "Mouse",
+            1000,
+            Some(35),
+            ChargeStatus::Unknown,
+        );
+        assert!(eta.is_none());
+        assert_eq!(history.last_known_percent("device", 1000, 600), Some(35));
+    }
+
     use super::*;
 
     #[test]

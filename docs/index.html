@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BatTray — Ultra-Lightweight Windows Taskbar Battery Widget</title>
-  <meta name="description" content="Pure Rust + Win32 Windows taskbar battery widget (~698 KB, ~2 MB RAM, 0% Idle CPU) for wireless mice, headsets, keyboards, controllers & Bluetooth devices." />
+  <meta name="description" content="Pure Rust + Win32 Windows taskbar battery widget for wireless mice, headsets, keyboards, controllers & Bluetooth devices." />
   <link rel="icon" type="image/png" href="./icon.png" />
   <style>
     :root {
@@ -169,16 +169,16 @@
       <section class="hero">
         <div class="pill">
           <span class="dot"></span>
-          <span id="version-badge">Latest Release: v2.10.0 · Pure Rust + Win32</span>
+          <span id="version-badge">Latest Release: v2.11.0 · Pure Rust + Win32</span>
         </div>
         <h1>Wireless Battery Telemetry.<br />Zero Vendor Bloat.</h1>
         <p class="subtitle">
-          Monitor your wireless mice, headsets, keyboards, controllers, and Bluetooth devices right in the Windows 10/11 taskbar or <strong>rustyfiles</strong> dock — in a single ~698 KB native executable using ~2 MB RAM and 0.0% idle CPU.
+          Monitor your wireless mice, headsets, keyboards, controllers, and Bluetooth devices right in the Windows 10/11 taskbar or <strong>rustyfiles</strong> dock — in a standalone native executable.
         </p>
         <div class="cta-row">
           <a id="dl-setup" class="btn btn-primary" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download Installer (.exe)</a>
           <a id="dl-portable" class="btn" href="https://github.com/MertBak/battray/releases/latest/download/battray.exe">Portable battray.exe</a>
-          <a id="dl-zip" class="btn" href="https://github.com/MertBak/battray/releases/download/v2.10.0/battray-2.10.0-x64.zip">rustyfiles Add-on (.zip)</a>
+          <a id="dl-zip" class="btn" href="https://github.com/MertBak/battray/releases/download/v2.11.0/battray-2.11.0-x64.zip">rustyfiles Add-on (.zip)</a>
         </div>
         <div class="sub-links">
           <a id="dl-release" href="https://github.com/MertBak/battray/releases/latest">Release Notes &amp; SHA-256 Checksums</a>
@@ -192,9 +192,6 @@
 
       <div class="metrics">
         <div class="metric"><strong>~697.5 KB</strong><span>Standalone Binary</span></div>
-        <div class="metric"><strong>~1.8–2.2 MB</strong><span>Private RAM</span></div>
-        <div class="metric"><strong>0.0%</strong><span>Idle CPU Usage</span></div>
-        <div class="metric"><strong>0%</strong><span>GPU / VRAM Usage</span></div>
         <div class="metric"><strong>8 Languages</strong><span>EN · TR · DE · ES · RU · JA · ZH</span></div>
       </div>
 
@@ -249,7 +246,7 @@ battray.exe --dump-hid</pre>
           <div>
             <h3>Missing a wireless mouse, headset, or keyboard?</h3>
             <p style="color: var(--muted); margin-top: 4px;">
-              Open <strong>Settings (⚙) → Report Device</strong> in BatTray to open a GitHub issue draft with your device information and HID diagnostics filled in.
+              Open <strong>Settings (⚙) → Report Device</strong> in BatTray to prepare a GitHub draft with basic device information. Review the HID report from your clipboard before sharing it.
             </p>
           </div>
           <div style="display: flex; gap: 10px; flex-wrap: wrap;">
