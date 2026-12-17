@@ -1693,7 +1693,9 @@ unsafe fn paint_devices_view(
                     None
                 };
                 draw_round_box(mem_dc, &icon_box, s(8), badge_bg, icon_border);
-                state.card_icon_rects.push(Some(icon_box));
+                state
+                    .card_icon_rects
+                    .push(dev.has_stable_identity().then_some(icon_box));
                 draw_device_glyph(
                     mem_dc,
                     (icon_box.left + icon_box.right) / 2,
@@ -1907,9 +1909,11 @@ unsafe fn paint_devices_view(
                     theme.text_muted,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                 );
-                state.card_rename_rects.push(Some(ren_rc));
+                state
+                    .card_rename_rects
+                    .push(dev.has_stable_identity().then_some(ren_rc));
 
-                if idx + 1 < dev_count {
+                if dev.has_stable_identity() && idx + 1 < dev_count {
                     let dn_rc = RECT {
                         left: ren_rc.left - s(2) - btn_sz,
                         top: ren_rc.top,
@@ -1997,7 +2001,9 @@ unsafe fn paint_devices_view(
                     th_fg,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                 );
-                state.card_thresh_rects.push(Some(th_rc));
+                state
+                    .card_thresh_rects
+                    .push(dev.has_stable_identity().then_some(th_rc));
 
                 let exp_rc = RECT {
                     left: th_rc.left - s(4) - btn_sz,
@@ -2043,7 +2049,9 @@ unsafe fn paint_devices_view(
                     },
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                 );
-                state.card_hide_rects.push(Some(hide_rc));
+                state
+                    .card_hide_rects
+                    .push(dev.has_stable_identity().then_some(hide_rc));
 
                 // Meta row spans up to the leftmost quick action so long localized
                 // strings get the whole remaining width instead of a fixed guess.
@@ -2303,6 +2311,9 @@ unsafe fn paint_devices_view(
                             top: button_top,
                             bottom: button_top + s(22),
                         };
+                        if command == CMD_PAUSE_DEVICE_POLL && !dev.has_stable_identity() {
+                            continue;
+                        }
                         state.detail_hits.push((rect, idx, command));
                         draw_pill_btn(
                             mem_dc,

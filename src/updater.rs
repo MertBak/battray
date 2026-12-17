@@ -10,7 +10,7 @@ use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS,
     WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER,
@@ -26,6 +26,7 @@ use windows_sys::Win32::Security::Cryptography::{
 use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateEventW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess,
     PROCESS_SYNCHRONIZE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
@@ -82,15 +83,19 @@ pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Parse a semantic version string such as "v1.2.0" or "1.2.0-beta.1" into `(major, minor, patch)`.
+/// Parse a stable three-component release version, optionally prefixed by v.
 pub fn parse_semver(s: &str) -> Option<(u32, u32, u32)> {
-    let trimmed = s.trim().trim_start_matches(['v', 'V']);
-    let core = trimmed.split(['-', '+']).next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse::<u32>().ok()?;
-    let minor = parts.next()?.parse::<u32>().ok()?;
-    let patch = parts.next().unwrap_or("0").parse::<u32>().ok()?;
-    Some((major, minor, patch))
+    let s = s.trim();
+    let mut parts = s.strip_prefix(['v', 'V']).unwrap_or(s).split('.');
+    let mut number = || {
+        let part = parts.next()?;
+        if (part.len() > 1 && part.starts_with('0')) || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse::<u32>().ok()
+    };
+    let version = (number()?, number()?, number()?);
+    parts.next().is_none().then_some(version)
 }
 
 /// Returns true only when `candidate` is strictly newer than `current` (e.g. `1.1.0` -> `v1.2.0`).
@@ -536,9 +541,8 @@ fn download_https_bytes(session: &WinHttpHandle, url: &str, max_bytes: usize) ->
     None
 }
 
-#[derive(Clone, Copy)]
 pub enum InstallResult {
-    Restarting,
+    Restarting(UpdateHandoff),
     Failed,
 }
 
@@ -667,11 +671,44 @@ fn verified_asset(
 }
 
 fn has_setup_receipt(exe: &Path) -> bool {
-    exe.parent().is_some_and(|dir| {
-        ["unins000.dat", "unins000.exe"]
-            .iter()
-            .all(|name| dir.join(name).is_file())
-    })
+    const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E2B6B7C-4F1D-4C2B-9A3E-7D5F2B1A0E91}_is1";
+    let key = to_wide(UNINSTALL_KEY);
+    let value = to_wide("Inno Setup: App Path");
+    let mut buffer = vec![0u16; 32_768];
+    let mut size = (buffer.len() * size_of::<u16>()) as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if result != ERROR_SUCCESS {
+        return false;
+    }
+    let path = &buffer[..size as usize / size_of::<u16>()];
+    let Some(end) = path
+        .iter()
+        .position(|&unit| unit == 0)
+        .filter(|&end| end > 0)
+    else {
+        return false;
+    };
+    setup_path_matches(exe, Path::new(&OsString::from_wide(&path[..end])))
+}
+
+fn setup_path_matches(exe: &Path, registered: &Path) -> bool {
+    let Some(parent) = exe.parent() else {
+        return false;
+    };
+    fs::canonicalize(parent)
+        .ok()
+        .zip(fs::canonicalize(registered).ok())
+        .is_some_and(|(parent, registered)| parent == registered)
 }
 
 fn write_stage(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -695,25 +732,33 @@ fn unique_update_token() -> Option<String> {
     Some(format!("{}-{time}", std::process::id()))
 }
 
-pub fn install_update(info: &UpdateInfo) -> InstallResult {
-    if install_update_inner(info).is_some() {
-        InstallResult::Restarting
-    } else {
-        InstallResult::Failed
+pub struct UpdateHandoff {
+    child: Child,
+    commit: UpdateHandle,
+}
+
+impl UpdateHandoff {
+    pub fn commit(mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None)) && unsafe { SetEvent(self.commit.0) != 0 }
     }
 }
 
-fn install_update_inner(info: &UpdateInfo) -> Option<()> {
+pub fn install_update(info: &UpdateInfo) -> InstallResult {
+    install_update_inner(info).map_or(InstallResult::Failed, InstallResult::Restarting)
+}
+
+fn install_update_inner(info: &UpdateInfo) -> Option<UpdateHandoff> {
     let exe = std::env::current_exe().ok()?;
     if crate::config::is_dev_build_path(&exe.to_string_lossy()) {
         return None;
     }
-    if let Some(scoop) = scoop_home(&exe) {
-        return start_managed_scoop_update(&exe, scoop);
-    }
-    let with_setup = store_addon_dir(&exe).is_none() && has_setup_receipt(&exe);
-    let (bytes, setup) = trusted_download(info, with_setup)?;
     let token = unique_update_token()?;
+    let commit = UpdateHandle::event(&token, "commit")?;
+    if let Some(scoop) = scoop_home(&exe) {
+        return start_managed_scoop_update(&exe, scoop, info, &token, commit);
+    }
+    let with_setup = managed_store_dir(&exe).is_none() && has_setup_receipt(&exe);
+    let (bytes, setup) = trusted_download(info, with_setup)?;
     let stage = update_path(&exe, &token, STAGE_SUFFIX);
     let ready = UpdateHandle::event(&token, "staged")?;
     let installer = update_path(&exe, &token, "setup.exe");
@@ -729,7 +774,7 @@ fn install_update_inner(info: &UpdateInfo) -> Option<()> {
         .spawn()
     {
         if ready.wait_for_child(&child, 15_000) {
-            return Some(());
+            return Some(UpdateHandoff { child, commit });
         }
         let _ = child.kill();
         let _ = child.wait();
@@ -748,7 +793,7 @@ pub fn cleanup_old_binary() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    cleanup_update_stages(&exe);
+    cleanup_update_artifacts(&exe);
     let mut old_os = exe.into_os_string();
     old_os.push(".old");
     let old_path = std::path::PathBuf::from(old_os);
@@ -777,6 +822,9 @@ fn update_event_name(token: &str, phase: &str) -> Vec<u16> {
 }
 
 struct UpdateHandle(HANDLE);
+
+// Windows kernel handles are process-wide and this wrapper owns its handle.
+unsafe impl Send for UpdateHandle {}
 
 impl UpdateHandle {
     fn new(handle: HANDLE) -> Option<Self> {
@@ -845,8 +893,27 @@ pub fn signal_update_ready(token: &str) {
     let _ = signal_update_event(token, "installed");
 }
 
-fn restart_installed(exe: &Path) {
-    let _ = Command::new(exe).arg("--wait-update").spawn();
+fn restart_installed(exe: &Path, failed: bool) {
+    let mut command = Command::new(exe);
+    command.arg("--wait-update");
+    if failed {
+        command.arg("--update-failed");
+    }
+    let _ = command.spawn();
+}
+
+fn await_parent_exit(parent: &UpdateHandle, token: &str) -> bool {
+    let name = update_event_name(token, "commit");
+    // Older BatTray builds only signal readiness. They exit directly after it.
+    if let Some(commit) =
+        UpdateHandle::new(unsafe { OpenEventW(PROCESS_SYNCHRONIZE, 0, name.as_ptr()) })
+    {
+        let handles = [commit.0, parent.0];
+        if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 300_000) } != WAIT_OBJECT_0 {
+            return false;
+        }
+    }
+    unsafe { WaitForSingleObject(parent.0, 30_000) == WAIT_OBJECT_0 }
 }
 
 fn path_name_is(path: &Path, name: &str) -> bool {
@@ -866,21 +933,46 @@ fn store_addon_dir(exe: &Path) -> Option<&Path> {
     .then_some(addon)
 }
 
-fn json_string_field<'a>(json: &'a str, field: &str) -> Option<&'a str> {
-    let (_, field) = json.split_once(&format!("\"{field}\""))?;
-    let value = field
-        .trim_start()
-        .strip_prefix(':')?
-        .trim_start()
-        .strip_prefix('"')?;
-    let (value, _) = value.split_once('"')?;
-    Some(value)
+fn managed_store_dir(exe: &Path) -> Option<&Path> {
+    store_addon_dir(exe).filter(|dir| dir.join("installed.json").exists())
 }
 
 fn installed_store_version<'a>(json: &'a str, exe: &Path) -> Option<&'a str> {
-    let version = json_string_field(json, "version")?;
-    let name = json_string_field(json, "exe")?;
-    (path_name_is(exe, name) && path_name_is(exe.parent()?, version)).then_some(version)
+    // rustyfiles writes a flat object with these two plain ASCII string fields.
+    let mut rest = json
+        .trim()
+        .strip_prefix('{')?
+        .trim_end()
+        .strip_suffix('}')?;
+    let mut version = None;
+    let mut name = None;
+    loop {
+        let (key, after_key) = rest.trim_start().strip_prefix('"')?.split_once('"')?;
+        let field = match key {
+            "version" => &mut version,
+            "exe" => &mut name,
+            _ => return None,
+        };
+        let (value, tail) = after_key
+            .trim_start()
+            .strip_prefix(':')?
+            .trim_start()
+            .strip_prefix('"')?
+            .split_once('"')?;
+        if value.contains(['\\', '\r', '\n']) || field.replace(value).is_some() {
+            return None;
+        }
+        if tail.trim().is_empty() {
+            break;
+        }
+        rest = tail.trim_start().strip_prefix(',')?;
+    }
+    let version = version?;
+    let name = name?;
+    (parse_semver(version).is_some()
+        && path_name_is(exe, name)
+        && path_name_is(exe.parent()?, version))
+    .then_some(version)
 }
 
 fn apply_store_update(
@@ -910,7 +1002,7 @@ fn apply_store_update(
     }
 
     let handoff = signal_update_event(token, "staged");
-    if !handoff || unsafe { WaitForSingleObject(parent.0, 30_000) } != WAIT_OBJECT_0 {
+    if !handoff || !await_parent_exit(parent, token) {
         if !target_preexisted
             && fs::read_to_string(&manifest).ok().as_deref() == Some(before.as_str())
         {
@@ -938,7 +1030,7 @@ fn apply_store_update(
         if !target_preexisted {
             let _ = fs::remove_file(target);
         }
-        restart_installed(old_exe);
+        restart_installed(old_exe, true);
     }
     None
 }
@@ -955,52 +1047,96 @@ fn scoop_home(exe: &Path) -> Option<&Path> {
     .flatten()
 }
 
-fn start_managed_scoop_update(exe: &Path, root: &Path) -> Option<()> {
-    let local_scoop = std::env::var_os("SCOOP")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("USERPROFILE").map(|user| PathBuf::from(user).join("scoop")));
-    let relative = Path::new("apps/scoop/current/bin/scoop.ps1");
-    let direct = root.join(relative);
-    let global = !direct.is_file();
-    let script = if global {
-        local_scoop?.join(relative)
-    } else {
-        direct
-    };
-    if !script.is_file() {
-        return None;
-    }
+fn start_managed_scoop_update(
+    exe: &Path,
+    root: &Path,
+    info: &UpdateInfo,
+    token: &str,
+    commit: UpdateHandle,
+) -> Option<UpdateHandoff> {
+    let ready = UpdateHandle::event(token, "staged")?;
     let powershell = PathBuf::from(std::env::var_os("SystemRoot")?)
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let current = root.join("apps/battray/current/battray.exe");
     let run = r"
-        try {
-            $owner = Get-Process -Id ([int]$env:BATTRAY_UPDATE_PARENT) -ErrorAction SilentlyContinue
-            if ($owner -and -not $owner.WaitForExit(30000)) { exit 1 }
-            & $env:BATTRAY_UPDATE_SCOOP update
-            if ($env:BATTRAY_UPDATE_GLOBAL -eq '1') {
-                & $env:BATTRAY_UPDATE_SCOOP update battray --global
-            } else {
-                & $env:BATTRAY_UPDATE_SCOOP update battray
+        $ErrorActionPreference = 'Stop'
+        function Find-Scoop {
+            $relative = 'apps/scoop/current/bin/scoop.ps1'
+            $direct = Join-Path $env:BATTRAY_UPDATE_ROOT $relative
+            if (Test-Path -LiteralPath $direct -PathType Leaf) { return $direct }
+            $configHome = $env:XDG_CONFIG_HOME
+            if (-not $configHome) { $configHome = Join-Path $env:USERPROFILE '.config' }
+            $configFile = Join-Path $configHome 'scoop/config.json'
+            $configuredRoot = if (Test-Path -LiteralPath $configFile -PathType Leaf) {
+                (Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json).root_path
             }
-        } catch {} finally {
-            $exe = $env:BATTRAY_UPDATE_CURRENT
-            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { $exe = $env:BATTRAY_UPDATE_ORIGINAL }
-            if (Test-Path -LiteralPath $exe -PathType Leaf) { Start-Process -FilePath $exe }
+            $defaultRoot = Join-Path $env:USERPROFILE 'scoop'
+            foreach ($candidate in @($env:SCOOP, $configuredRoot, $defaultRoot)) {
+                if (-not $candidate) { continue }
+                $script = Join-Path $candidate $relative
+                if (Test-Path -LiteralPath $script -PathType Leaf) { return $script }
+            }
         }
+        $scriptPath = Find-Scoop
+        if (-not $scriptPath) { exit 1 }
+        $globalApp = $scriptPath -ine (Join-Path $env:BATTRAY_UPDATE_ROOT 'apps/scoop/current/bin/scoop.ps1')
+        $owner = Get-Process -Id ([int]$env:BATTRAY_UPDATE_PARENT)
+        [void]$owner.Handle
+        $commit = [Threading.EventWaitHandle]::OpenExisting($env:BATTRAY_UPDATE_COMMIT)
+        $ready = [Threading.EventWaitHandle]::OpenExisting($env:BATTRAY_UPDATE_READY)
+        [void]$ready.Set()
+        $ready.Dispose()
+        if (-not $commit.WaitOne(300000)) { exit 1 }
+        $commit.Dispose()
+        if (-not $owner.WaitForExit(30000)) { exit 1 }
+
+        $current = Join-Path $env:BATTRAY_UPDATE_ROOT 'apps/battray/current'
+        $exe = Join-Path $current 'battray.exe'
+        $manifest = Join-Path $current 'manifest.json'
+        $ok = $false
+        try {
+            $ps = Join-Path $PSHOME 'powershell.exe'
+            $env:BATTRAY_SCOOP_SCRIPT = $scriptPath
+            & $ps -NoProfile -NonInteractive -Command '& $env:BATTRAY_SCOOP_SCRIPT update'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not refresh Scoop' }
+            if ($globalApp) {
+                & $ps -NoProfile -NonInteractive -Command '& $env:BATTRAY_SCOOP_SCRIPT update battray --global'
+            } else {
+                & $ps -NoProfile -NonInteractive -Command '& $env:BATTRAY_SCOOP_SCRIPT update battray'
+            }
+            if ($LASTEXITCODE -ne 0) { throw 'Could not update BatTray' }
+            $actual = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).version
+            $ok = $actual -eq $env:BATTRAY_UPDATE_VERSION
+        } catch {
+            $ok = $false
+        } finally {
+            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { $exe = $env:BATTRAY_UPDATE_ORIGINAL }
+            if (Test-Path -LiteralPath $exe -PathType Leaf) {
+                if ($ok) { Start-Process -FilePath $exe -ArgumentList '--wait-update' }
+                else { Start-Process -FilePath $exe -ArgumentList '--wait-update','--update-failed' }
+            }
+        }
+        if (-not $ok) { exit 1 }
     ";
-    Command::new(powershell)
+    let event = |phase| format!("Local\\BatTray.Update.{token}.{phase}");
+    let mut child = Command::new(powershell)
         .current_dir(root)
         .args(["-NoProfile", "-NonInteractive", "-Command", run])
         .env("BATTRAY_UPDATE_PARENT", std::process::id().to_string())
-        .env("BATTRAY_UPDATE_SCOOP", script)
-        .env("BATTRAY_UPDATE_CURRENT", current)
+        .env("BATTRAY_UPDATE_ROOT", root)
         .env("BATTRAY_UPDATE_ORIGINAL", exe)
-        .env("BATTRAY_UPDATE_GLOBAL", if global { "1" } else { "0" })
+        .env("BATTRAY_UPDATE_VERSION", &info.version)
+        .env("BATTRAY_UPDATE_READY", event("staged"))
+        .env("BATTRAY_UPDATE_COMMIT", event("commit"))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .ok()
-        .map(|_| ())
+        .ok()?;
+    if ready.wait_for_child(&child, 15_000) {
+        Some(UpdateHandoff { child, commit })
+    } else {
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    }
 }
 
 fn apply_setup_update(exe: &Path, token: &str, parent: &UpdateHandle) -> bool {
@@ -1011,7 +1147,7 @@ fn apply_setup_update(exe: &Path, token: &str, parent: &UpdateHandle) -> bool {
     if !installer.is_file() || !signal_update_event(token, "staged") {
         return false;
     }
-    if unsafe { WaitForSingleObject(parent.0, 30_000) } != WAIT_OBJECT_0 {
+    if !await_parent_exit(parent, token) {
         let _ = fs::remove_file(installer);
         return false;
     }
@@ -1029,7 +1165,7 @@ fn apply_setup_update(exe: &Path, token: &str, parent: &UpdateHandle) -> bool {
         .status()
         .is_ok_and(|status| status.success());
     let _ = fs::remove_file(installer);
-    restart_installed(exe);
+    restart_installed(exe, !result);
     result
 }
 
@@ -1056,12 +1192,15 @@ pub fn apply_staged_update(token: &str) -> bool {
     let Some(ready) = UpdateHandle::event(token, "installed") else {
         return false;
     };
-    if let Some(addon) = store_addon_dir(&exe) {
+    if let Some(addon) = managed_store_dir(&exe) {
         return apply_store_update(&stage, &exe, addon, token, &parent, &ready).is_some();
     }
-    if has_setup_receipt(&exe) {
+    let setup = update_path(&exe, token, "setup.exe");
+    if setup.is_file() && has_setup_receipt(&exe) {
         return apply_setup_update(&exe, token, &parent);
     }
+    // Older versions could stage Setup for a portable copy in a shared folder.
+    let _ = fs::remove_file(setup);
     let backup = update_path(&exe, token, "backup");
     let replacement = update_path(&exe, token, "replacement");
     // Prepare both complete files before letting the running instance exit.
@@ -1073,14 +1212,16 @@ pub fn apply_staged_update(token: &str) -> bool {
         let _ = fs::remove_file(&replacement);
         return false;
     }
-    if unsafe { WaitForSingleObject(parent.0, 30_000) } != WAIT_OBJECT_0 {
+    if !await_parent_exit(&parent, token) {
+        let _ = fs::remove_file(&backup);
+        let _ = fs::remove_file(&replacement);
         return false;
     }
 
     if !move_over(&replacement, &exe) {
         let _ = fs::remove_file(&replacement);
         let _ = fs::remove_file(&backup);
-        restart_installed(&exe);
+        restart_installed(&exe, true);
         return false;
     }
 
@@ -1098,13 +1239,35 @@ pub fn apply_staged_update(token: &str) -> bool {
 
     for _ in 0..10 {
         if move_over(&backup, &exe) {
-            restart_installed(&exe);
+            restart_installed(&exe, true);
             return false;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
     // Preserve the complete backup when an external file lock prevents rollback.
     false
+}
+
+pub fn cleanup_current_update_artifacts() {
+    if let Ok(exe) = std::env::current_exe() {
+        cleanup_update_artifacts(&exe);
+    }
+}
+
+fn cleanup_update_artifacts(exe: &Path) {
+    cleanup_update_stages(exe);
+    if let Some(addon) = store_addon_dir(exe)
+        && let Ok(entries) = fs::read_dir(addon)
+    {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && entry.file_name().to_str().and_then(parse_semver).is_some()
+                && Some(entry.path().as_path()) != exe.parent()
+            {
+                cleanup_update_stages(&entry.path().join("battray.exe"));
+            }
+        }
+    }
 }
 
 fn cleanup_update_stages(exe: &Path) {
@@ -1269,5 +1432,73 @@ mod tests {
         assert_eq!(fs::read(&exe).unwrap(), b"old");
         fs::remove_file(&exe).unwrap();
         fs::remove_dir(&root).unwrap();
+    }
+    #[test]
+    fn audit_store_success_leaves_old_stager_outside_cleanups_scope() {
+        let root = std::env::temp_dir().join(format!(
+            "battray-audit-stage-{}",
+            unique_update_token().unwrap()
+        ));
+        let store = root.join("rustyfiles-addons").join("battray");
+        let old = store.join("2.12.0").join("battray.exe");
+        let new = store.join("2.12.1").join("battray.exe");
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::create_dir_all(new.parent().unwrap()).unwrap();
+        let stage = update_path(&old, "12-34", STAGE_SUFFIX);
+        fs::write(&stage, b"fixture").unwrap();
+        cleanup_update_artifacts(&new);
+        let stage_exists = stage.exists();
+        fs::remove_dir_all(&root).unwrap();
+        assert!(
+            !stage_exists,
+            "startup cleanup only checks the new version directory"
+        );
+    }
+
+    #[test]
+    fn audit_store_receipt_corrupt_document_should_not_be_accepted() {
+        let file = Path::new(r"C:\local\rustyfiles-addons\battray\2.12.0\battray.exe");
+        assert_eq!(
+            installed_store_version(r#"{"version":"2.12.0","exe":"battray.exe""#, file),
+            None
+        );
+    }
+
+    #[test]
+    fn audit_stable_update_requires_exact_version_shape() {
+        assert!(!is_newer_version("2.12.1", "v2.13.0.99"));
+        assert!(!is_newer_version("2.12.1", "v2.13.0-beta.1"));
+    }
+
+    #[test]
+    fn setup_channel_requires_the_registered_installation_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "battray-receipt-{}",
+            unique_update_token().unwrap()
+        ));
+        let portable = root.join("tools");
+        let installed = root.join("installed");
+        let addon = portable.join("addons").join("battray");
+        let version = addon.join("2.12.3");
+        for dir in [&portable, &installed, &version] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(portable.join("unins000.exe"), b"unrelated").unwrap();
+        fs::write(portable.join("unins000.dat"), b"unrelated").unwrap();
+        let portable_exe = portable.join("battray.exe");
+        let add_on_exe = version.join("battray.exe");
+        assert!(!setup_path_matches(&portable_exe, &installed));
+        assert!(setup_path_matches(
+            &installed.join("BatTray.exe"),
+            &installed
+        ));
+        assert!(managed_store_dir(&add_on_exe).is_none());
+        fs::write(
+            addon.join("installed.json"),
+            br#"{"version":"2.12.3","exe":"battray.exe"}"#,
+        )
+        .unwrap();
+        assert_eq!(managed_store_dir(&add_on_exe), Some(addon.as_path()));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

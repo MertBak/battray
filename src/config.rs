@@ -370,6 +370,43 @@ impl AppConfig {
         Self::parse_ini(&text)
     }
 
+    pub fn parse_backup(text: &str) -> Option<Self> {
+        let text = text.trim_start_matches('\u{feff}');
+        let header = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+        if header != "# BatTray configuration" {
+            return None;
+        }
+        let mut interval = None;
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (key, value) = line.split_once('=')?;
+            if key.trim().is_empty() {
+                return None;
+            }
+            if key.trim() == "poll_interval_secs" {
+                if interval.is_some() {
+                    return None;
+                }
+                interval = Some(value.trim().parse::<u64>().ok()?);
+            }
+        }
+        (10..=3600)
+            .contains(&interval?)
+            .then(|| Self::parse_ini(text))
+    }
+
+    pub fn import_backup(&self, text: &str) -> Option<Self> {
+        let mut imported = Self::parse_backup(text)?;
+        imported.autostart_initialized = self.autostart_initialized;
+        imported
+            .last_seen_version
+            .clone_from(&self.last_seen_version);
+        imported.last_update_check_unix = self.last_update_check_unix;
+        Some(imported)
+    }
+
     pub fn parse_ini(text: &str) -> Self {
         let mut cfg = Self::default();
         let mut saw_taskbar_style = false;
@@ -554,6 +591,14 @@ impl AppConfig {
                 }
             }
         }
+        let persistent = crate::model::is_persistent_device_id;
+        cfg.hidden_devices.retain(|id| persistent(id));
+        cfg.device_aliases.retain(|id, _| persistent(id));
+        cfg.device_icons.retain(|id, _| persistent(id));
+        cfg.device_thresholds.retain(|id, _| persistent(id));
+        cfg.paused_devices.retain(|id, _| persistent(id));
+        cfg.device_order.retain(|id| persistent(id));
+        cfg.pinned_device_id = cfg.pinned_device_id.filter(|id| persistent(id));
         if !saw_taskbar_style && cfg.compact_bar {
             cfg.taskbar_style = TaskbarStyle::Compact;
         }
@@ -756,7 +801,7 @@ impl AppConfig {
         let _ = self.try_save();
     }
 
-    fn try_save(&self) -> std::io::Result<()> {
+    pub fn try_save(&self) -> std::io::Result<()> {
         self.try_save_at(&required_config_path()?)
     }
 
@@ -1381,5 +1426,66 @@ mod tests {
         );
         assert!(!saved.hidden_devices.contains("hid:f00d"));
         assert!(!saved.paused_devices.contains_key("hid:beef"));
+    }
+
+    #[test]
+    fn backup_validation_keeps_empty_and_unrelated_files_out_of_import() {
+        for invalid in [
+            "",
+            r#"{"name":"not a BatTray profile"}"#,
+            "poll_interval_secs=20000",
+            "poll_interval_secs=30\npoll_interval_secs=60",
+        ] {
+            assert!(AppConfig::parse_backup(invalid).is_none());
+        }
+        let backup =
+            "\u{feff}# BatTray configuration\npoll_interval_secs=30\npinned_device_id=hid:device\n";
+        let cfg = AppConfig::parse_backup(backup).unwrap();
+        assert_eq!(cfg.poll_interval_secs, 30);
+        assert_eq!(cfg.pinned_device_id.as_deref(), Some("hid:device"));
+    }
+
+    #[test]
+    fn legacy_xinput_slot_preferences_do_not_transfer_to_another_controller() {
+        let cfg = AppConfig::parse_ini(concat!(
+            "pinned_device_id=xinput:0\nhidden_devices=xinput:0,hid:keep\n",
+            "paused_device.xinput:0=Old controller\n",
+            "device_aliases=xinput:0=Old controller|hid:keep=Mouse\n",
+            "device_order=xinput:0,hid:keep\n",
+            "device_threshold.xinput:0=30\ndevice_icons=xinput:0=Gamepad\n",
+        ));
+        assert!(cfg.pinned_device_id.is_none());
+        assert!(cfg.paused_devices.is_empty());
+        assert!(cfg.device_thresholds.is_empty());
+        assert!(cfg.device_icons.is_empty());
+        assert_eq!(cfg.hidden_devices, ["hid:keep".into()].into());
+        assert_eq!(cfg.device_order, vec!["hid:keep"]);
+        assert_eq!(
+            cfg.device_aliases.get("hid:keep").map(String::as_str),
+            Some("Mouse")
+        );
+    }
+
+    #[test]
+    fn importing_a_backup_preserves_machine_local_startup_and_update_state() {
+        let current = AppConfig {
+            autostart_initialized: true,
+            last_seen_version: "2.12.4".into(),
+            last_update_check_unix: 1234,
+            ..AppConfig::default()
+        };
+        assert!(current.import_backup("poll_interval_secs=30").is_none());
+        let imported = current
+            .import_backup(concat!(
+                "# BatTray configuration\n",
+                "poll_interval_secs=30\n",
+                "last_seen_version=2.10.0\n",
+                "last_update_check_unix=9999\n",
+            ))
+            .unwrap();
+        assert_eq!(imported.poll_interval_secs, 30);
+        assert!(imported.autostart_initialized);
+        assert_eq!(imported.last_seen_version, "2.12.4");
+        assert_eq!(imported.last_update_check_unix, 1234);
     }
 }

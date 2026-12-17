@@ -10,11 +10,11 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, Arc, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
-    BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, CreatePen, CreateSolidBrush,
-    DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DeleteDC, DeleteObject, DrawTextW, Ellipse, EnumDisplayMonitors, FW_SEMIBOLD, GetDC,
-    GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, GetWindowRgnBox, HDC, HMONITOR,
-    HOLLOW_BRUSH, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
+    BLENDFUNCTION, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreatePen,
+    CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, Ellipse, EnumDisplayMonitors,
+    FW_SEMIBOLD, GetDC, GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, GetWindowRgnBox,
+    HDC, HMONITOR, HOLLOW_BRUSH, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect,
     MonitorFromWindow, MoveToEx, PS_SOLID, ReleaseDC, RoundRect, SelectObject, SetBkMode,
     SetTextColor, TRANSPARENT,
 };
@@ -32,14 +32,14 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, FindWindowExW, GA_PARENT,
     GW_CHILD, GW_HWNDNEXT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetAncestor,
-    GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowLongW,
-    GetWindowRect, GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IDC_HAND, IsWindow,
-    IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCursor, SetParent,
-    SetTimer, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow, ULW_ALPHA,
-    UpdateLayeredWindow, WINDOWPOS, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP,
-    WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetClassNameW, GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IDC_HAND,
+    IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
+    ULW_ALPHA, UpdateLayeredWindow, WINDOWPOS, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
+    WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::config::{
@@ -1685,96 +1685,95 @@ fn dock_window_lies_in_band(
     work: &RECT,
     dpi: u32,
 ) -> bool {
-    let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
+    let scale = |value: i32| ((value as f32) * (dpi as f32) / 96.0).round() as i32;
     let tolerance = scale(12);
-    let fallback_band = scale(80);
-    let offscreen_extent = scale(220);
-    let overlaps = |start: i32, end: i32, rect_start: i32, rect_end: i32| {
-        rect_end > start - tolerance && rect_start < end + tolerance
-    };
+    let fallback = scale(80);
 
+    // The caller bounds the outer edge and checks overlap along the monitor.
+    // With no reserved work area, the dock can still be visible or auto-hidden.
     match edge {
         DockEdge::Bottom => {
-            let start = if work.bottom < monitor.bottom {
+            let inner = if work.bottom < monitor.bottom {
                 work.bottom
             } else {
-                monitor.bottom - fallback_band
+                monitor.bottom - fallback
             };
-            overlaps(
-                start,
-                monitor.bottom + offscreen_extent,
-                glass.top,
-                glass.bottom,
-            )
+            glass.bottom > inner - tolerance
         }
         DockEdge::Top => {
-            let end = if work.top > monitor.top {
+            let inner = if work.top > monitor.top {
                 work.top
             } else {
-                monitor.top + fallback_band
+                monitor.top + fallback
             };
-            overlaps(monitor.top - offscreen_extent, end, glass.top, glass.bottom)
+            glass.top < inner + tolerance
         }
         DockEdge::Right => {
-            let start = if work.right < monitor.right {
+            let inner = if work.right < monitor.right {
                 work.right
             } else {
-                monitor.right - fallback_band
+                monitor.right - fallback
             };
-            overlaps(
-                start,
-                monitor.right + offscreen_extent,
-                glass.left,
-                glass.right,
-            )
+            glass.right > inner - tolerance
         }
         DockEdge::Left => {
-            let end = if work.left > monitor.left {
+            let inner = if work.left > monitor.left {
                 work.left
             } else {
-                monitor.left + fallback_band
+                monitor.left + fallback
             };
-            overlaps(
-                monitor.left - offscreen_extent,
-                end,
-                glass.left,
-                glass.right,
-            )
+            glass.left < inner + tolerance
         }
     }
 }
 
-fn rustyfiles_dock_edge(monitor: &RECT, work: &RECT, glass: &RECT, dpi: u32) -> Option<DockEdge> {
+fn rustyfiles_dock_edge(
+    monitor: &RECT,
+    work: &RECT,
+    glass: &RECT,
+    dpi: u32,
+    dock_frame: bool,
+) -> Option<DockEdge> {
+    if !dock_frame {
+        return None;
+    }
     let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
     let glass_h = glass.bottom - glass.top;
     let glass_w = glass.right - glass.left;
-    let is_bottom = glass_w >= scale(24)
-        && glass_h >= scale(18)
-        && glass_h <= scale(180)
+    let overlaps_x = glass.left.max(monitor.left) < glass.right.min(monitor.right);
+    let overlaps_y = glass.top.max(monitor.top) < glass.bottom.min(monitor.bottom);
+    let overshoot = scale(180);
+    let is_bottom = overlaps_x
         && dock_window_lies_in_band(DockEdge::Bottom, glass, monitor, work, dpi)
-        && (glass.bottom <= monitor.bottom + scale(12) || glass.top >= monitor.bottom - 4)
-        && glass.top >= monitor.bottom - scale(220);
-    let is_top = glass_w >= scale(24)
+        && glass_w >= scale(24)
         && glass_h >= scale(18)
         && glass_h <= scale(180)
+        && (glass.bottom <= monitor.bottom + scale(12) || glass.top >= monitor.bottom - 4)
+        && (monitor.bottom - scale(220)..=monitor.bottom + overshoot).contains(&glass.top);
+    let is_top = overlaps_x
         && dock_window_lies_in_band(DockEdge::Top, glass, monitor, work, dpi)
+        && glass_w >= scale(24)
+        && glass_h >= scale(18)
+        && glass_h <= scale(180)
         && (glass.top >= monitor.top - scale(12) || glass.bottom <= monitor.top + 4)
-        && glass.bottom <= monitor.top + scale(220);
-    let is_right = glass_w >= scale(24)
+        && (monitor.top - overshoot..=monitor.top + scale(220)).contains(&glass.bottom);
+    let is_right = overlaps_y
+        && dock_window_lies_in_band(DockEdge::Right, glass, monitor, work, dpi)
+        && glass_w >= scale(24)
         && glass_w <= scale(180)
         && glass_h >= scale(24)
-        && dock_window_lies_in_band(DockEdge::Right, glass, monitor, work, dpi)
         && (glass.right <= monitor.right + scale(12) || glass.left >= monitor.right - 4)
-        && glass.left >= monitor.right - scale(220)
+        && (monitor.right - scale(220)..=monitor.right + overshoot).contains(&glass.left)
         && (glass_h > glass_w
             || (glass.bottom < monitor.bottom - scale(180)
                 && glass.top > monitor.top + scale(180)));
-    let is_left = glass_w >= scale(24)
+    let is_left = overlaps_y
+        && dock_window_lies_in_band(DockEdge::Left, glass, monitor, work, dpi)
+        && glass_w >= scale(24)
         && glass_w <= scale(180)
         && glass_h >= scale(24)
-        && dock_window_lies_in_band(DockEdge::Left, glass, monitor, work, dpi)
         && (glass.left >= monitor.left - scale(12) || glass.right <= monitor.left + 4)
-        && glass.right <= monitor.left + scale(220)
+        && (monitor.left - overshoot..=monitor.left + scale(220)).contains(&glass.right)
         && (glass_h > glass_w
             || (glass.bottom < monitor.bottom - scale(180)
                 && glass.top > monitor.top + scale(180)));
@@ -1897,7 +1896,18 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, HashSet<isize>) {
         let glass = visible_window_rect(hwnd, &win_rc);
         let glass_h = glass.bottom - glass.top;
         let glass_w = glass.right - glass.left;
-        let edge = rustyfiles_dock_edge(&mi.rcMonitor, &mi.rcWork, &glass, dpi);
+        // rustyfiles' island retains the invisible resize frame. Its flyouts
+        // explicitly remove that frame, despite sharing the same window styles.
+        let mut client: RECT = unsafe { zeroed() };
+        let mut origin: POINT = unsafe { zeroed() };
+        let dock_frame = is_backdrop
+            || (unsafe {
+                GetClientRect(hwnd, &mut client) != 0 && ClientToScreen(hwnd, &mut origin) != 0
+            } && (origin.x != win_rc.left
+                || origin.y != win_rc.top
+                || origin.x + client.right != win_rc.right
+                || origin.y + client.bottom != win_rc.bottom));
+        let edge = rustyfiles_dock_edge(&mi.rcMonitor, &mi.rcWork, &glass, dpi, dock_frame);
         let hidden = unsafe { IsWindowVisible(hwnd) } == 0
             || glass.top >= mi.rcMonitor.bottom - 4
             || glass.bottom <= mi.rcMonitor.top + 4
@@ -1905,7 +1915,7 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, HashSet<isize>) {
             || glass.right <= mi.rcMonitor.left + 4;
         if hidden {
             // Hidden rustyfiles flyouts can share the dock islands' Win32 styles.
-            if is_backdrop || edge.is_some() {
+            if edge.is_some() {
                 state.hidden_monitors.insert(hmon as isize);
             }
             return 1;
@@ -2063,7 +2073,7 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
             &mut raw as *mut _ as LPARAM,
         );
     }
-    raw.sort_by_key(|(is_primary, mon, _)| (!*is_primary, mon.left));
+    raw.sort_by_key(|(is_primary, mon, _)| (!*is_primary, mon.left, mon.top));
 
     let dpi = unsafe { GetDpiForSystem().max(96) };
     let band_h = ((48.0 * dpi as f32) / 96.0).round() as i32;
@@ -3689,7 +3699,7 @@ mod tests {
             ..disch
         };
         let (_, s2) = format_tooltip_lines(&sleepy);
-        assert!(s2.contains("~54%"));
+        assert!(s2.contains(&format!("~{}", format_percent(54))));
         assert!(s2.contains(&format_duration_short(150)));
     }
 
@@ -4043,7 +4053,10 @@ mod tests {
             right: 950,
             bottom: 700,
         };
-        assert_eq!(rustyfiles_dock_edge(&monitor, &monitor, &flyout, 96), None);
+        assert_eq!(
+            rustyfiles_dock_edge(&monitor, &monitor, &flyout, 96, false),
+            None
+        );
 
         let offscreen_islands = [
             (
@@ -4085,7 +4098,7 @@ mod tests {
         ];
         for (geometry, edge) in offscreen_islands {
             assert_eq!(
-                rustyfiles_dock_edge(&monitor, &monitor, &geometry, 96),
+                rustyfiles_dock_edge(&monitor, &monitor, &geometry, 96, true),
                 Some(edge)
             );
         }
@@ -4148,7 +4161,7 @@ mod tests {
         let items = geometries
             .into_iter()
             .filter_map(|(hwnd, glass)| {
-                rustyfiles_dock_edge(&mon, &work, &glass, 96).map(|edge| RustyDockWin {
+                rustyfiles_dock_edge(&mon, &work, &glass, 96, true).map(|edge| RustyDockWin {
                     hwnd,
                     glass,
                     is_backdrop: false,
@@ -4160,6 +4173,104 @@ mod tests {
         let anchor = build_rustyfiles_anchor(mon, work, 96, &items).expect("dock anchor");
         assert_eq!(anchor.tray_rc.left, 1710);
         assert_eq!(anchor.hwnd, 3 as HWND);
+    }
+
+    #[test]
+    fn dock_band_accepts_four_edges_and_offscreen_islands_at_high_dpi() {
+        let monitor = RECT {
+            left: -1920,
+            top: -1080,
+            right: 0,
+            bottom: 0,
+        };
+        let work = RECT {
+            left: -1848,
+            top: -1008,
+            right: -72,
+            bottom: -72,
+        };
+        let windows = [
+            (
+                DockEdge::Bottom,
+                RECT {
+                    left: -700,
+                    top: -72,
+                    right: -300,
+                    bottom: -4,
+                },
+                RECT {
+                    left: -700,
+                    top: -240,
+                    right: -300,
+                    bottom: -160,
+                },
+            ),
+            (
+                DockEdge::Top,
+                RECT {
+                    left: -700,
+                    top: -1076,
+                    right: -300,
+                    bottom: -1008,
+                },
+                RECT {
+                    left: -700,
+                    top: -880,
+                    right: -300,
+                    bottom: -800,
+                },
+            ),
+            (
+                DockEdge::Right,
+                RECT {
+                    left: -72,
+                    top: -700,
+                    right: -4,
+                    bottom: -300,
+                },
+                RECT {
+                    left: -240,
+                    top: -700,
+                    right: -160,
+                    bottom: -300,
+                },
+            ),
+            (
+                DockEdge::Left,
+                RECT {
+                    left: -1916,
+                    top: -700,
+                    right: -1848,
+                    bottom: -300,
+                },
+                RECT {
+                    left: -1760,
+                    top: -700,
+                    right: -1680,
+                    bottom: -300,
+                },
+            ),
+        ];
+        for (edge, island, floating) in windows {
+            assert_eq!(
+                rustyfiles_dock_edge(&monitor, &work, &island, 144, true),
+                Some(edge)
+            );
+            assert_eq!(
+                rustyfiles_dock_edge(&monitor, &work, &floating, 144, true),
+                None
+            );
+        }
+        let hidden_bottom = RECT {
+            left: -700,
+            top: 4,
+            right: -300,
+            bottom: 72,
+        };
+        assert_eq!(
+            rustyfiles_dock_edge(&monitor, &monitor, &hidden_bottom, 144, true),
+            Some(DockEdge::Bottom)
+        );
     }
 
     #[test]
@@ -4221,5 +4332,45 @@ mod tests {
                 "empty text mask for {face}"
             );
         }
+    }
+    #[test]
+    fn audit_rustyfiles_flyout_near_taskbar_is_not_a_dock() {
+        let monitor = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        // Same dimensions as the observed 310x158 flyout, now near the bottom edge.
+        let flyout = RECT {
+            left: 640,
+            top: 1240,
+            right: 950,
+            bottom: 1398,
+        };
+        assert_eq!(
+            rustyfiles_dock_edge(&monitor, &monitor, &flyout, 96, false),
+            None
+        );
+    }
+
+    #[test]
+    fn audit_offscreen_dock_does_not_match_a_different_monitors_perpendicular_edge() {
+        let monitor = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let offscreen = RECT {
+            left: 2000,
+            top: 1100,
+            right: 2080,
+            bottom: 1140,
+        };
+        assert_eq!(
+            rustyfiles_dock_edge(&monitor, &monitor, &offscreen, 96, true),
+            None
+        );
     }
 }

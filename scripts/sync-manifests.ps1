@@ -22,7 +22,12 @@ $tmpDir = Join-Path ([IO.Path]::GetTempPath()) "battray-sync-$([guid]::NewGuid()
 New-Item -ItemType Directory -Path $tmpDir | Out-Null
 try {
     $assets = @{}
-    foreach ($name in @('SHA256SUMS.txt', 'battray.exe', 'BatTray-Setup.exe', $zipName)) {
+    $names = @('SHA256SUMS.txt', 'battray.exe', 'BatTray-Setup.exe', $zipName)
+    $requiresSignature = [version]$ver -ge [version]'2.12.0'
+    if ($requiresSignature) {
+        $names += 'SHA256SUMS.txt.sig'
+    }
+    foreach ($name in $names) {
         $matchesForName = @($release.assets | Where-Object { $_.name -ceq $name -and $_.state -eq 'uploaded' })
         if ($matchesForName.Count -ne 1) {
             throw "Missing or duplicate release asset $name in $Tag"
@@ -37,7 +42,11 @@ try {
         $assets[$name] = $asset
     }
 
-    $sums = Get-Content -LiteralPath (Join-Path $tmpDir 'SHA256SUMS.txt')
+    $manifestPath = Join-Path $tmpDir 'SHA256SUMS.txt'
+    if ($requiresSignature) {
+        & (Join-Path $PSScriptRoot 'sign-update.ps1') -Tag $Tag -ManifestPath $manifestPath -Verify | Out-Null
+    }
+    $sums = Get-Content -LiteralPath $manifestPath
     $hashes = @{}
     foreach ($name in @('battray.exe', 'BatTray-Setup.exe', $zipName)) {
         $pattern = '^([0-9a-fA-F]{64})\s+' + [regex]::Escape($name) + '$'

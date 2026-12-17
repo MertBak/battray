@@ -84,10 +84,12 @@ fn merge_readings(first: DeviceBattery, second: DeviceBattery) -> DeviceBattery 
     };
     if !chosen.is_inactive()
         && !alternative.is_inactive()
-        && let Some(case) = alternative.battery_parts.and_then(|parts| parts.case)
+        && let Some(other) = alternative.battery_parts
     {
         let parts = chosen.battery_parts.get_or_insert_with(Default::default);
-        parts.case.get_or_insert(case);
+        parts.left = parts.left.or(other.left);
+        parts.right = parts.right.or(other.right);
+        parts.case = parts.case.or(other.case);
     }
     if detail(&chosen)
         && let Some((percent, charging)) =
@@ -199,6 +201,7 @@ fn paused_placeholder(id: &str, name: &str) -> DeviceBattery {
 pub struct DevicePoller {
     last_known: HashMap<String, DeviceBattery>,
     last_observed: HashMap<String, DeviceBattery>,
+    viper_v3_pro: razer::ViperV3ProIdentity,
     wake_inventory: Vec<crate::hid_util::HidDeviceEntry>,
     last_stats: HashMap<String, DeviceStats>,
     legacy_ids: Vec<(String, String)>,
@@ -210,6 +213,7 @@ impl DevicePoller {
         Self {
             last_known: HashMap::new(),
             last_observed: HashMap::new(),
+            viper_v3_pro: razer::ViperV3ProIdentity::default(),
             wake_inventory: Vec::new(),
             last_stats: HashMap::new(),
             legacy_ids: Vec::new(),
@@ -221,6 +225,7 @@ impl DevicePoller {
         Self {
             last_known: HashMap::new(),
             last_observed: HashMap::new(),
+            viper_v3_pro: razer::ViperV3ProIdentity::default(),
             wake_inventory: Vec::new(),
             last_stats: HashMap::new(),
             legacy_ids: Vec::new(),
@@ -265,7 +270,11 @@ impl DevicePoller {
             .map(|id| bluetooth_slots.get(id.as_str()).copied().unwrap_or(id))
             .collect();
         let blocked = &paused_canonical;
-        hid_devices.retain(|device| !paused_hid(blocked, device.physical_key()));
+        self.viper_v3_pro.retain_connected(&hid_devices);
+        hid_devices.retain(|device| {
+            !paused_hid(blocked, device.physical_key())
+                && !self.viper_v3_pro.paused_usb(device, blocked)
+        });
         self.wake_inventory = hid_devices
             .iter()
             .filter(|dev| wake_events::supported(dev))
@@ -274,7 +283,7 @@ impl DevicePoller {
         let mut devices = Vec::new();
         // Specific HID hardware providers first (richer telemetry: charging state, DualSense BT report, etc.)
         devices.extend(diagnostics::probe("Razer", || {
-            razer::poll_razer(&hid_devices)
+            razer::poll_razer(&hid_devices, &mut self.viper_v3_pro)
         }));
         devices.extend(diagnostics::probe("ASUS", || asus::poll_asus(&hid_devices)));
         devices.extend(diagnostics::probe("OEM", || oem::poll(&hid_devices)));
@@ -312,7 +321,7 @@ impl DevicePoller {
         }));
 
         devices.extend(diagnostics::probe("Controllers", || {
-            controllers::poll_controllers(&hid_devices, blocked)
+            controllers::poll_controllers(&hid_devices)
         }));
         for bt in bluetooth::poll_bluetooth(blocked) {
             if bt.status == ChargeStatus::Disconnected
@@ -332,19 +341,23 @@ impl DevicePoller {
         });
         devices.extend(standard);
         devices.extend(phone_link::poll().filter(|dev| !blocked.contains(dev.id.as_str())));
+        let viper_migrations = self.viper_v3_pro.reconcile(&mut devices);
         self.legacy_ids = assign_physical_ids(&mut devices);
-        for (old, new) in &bluetooth_migrations {
+        for (old, new) in bluetooth_migrations.iter().chain(&viper_migrations) {
             self.history
                 .merge_device_history(&format!("device:{old}"), &format!("device:{new}"));
         }
         self.legacy_ids.extend(bluetooth_migrations.iter().cloned());
+        self.legacy_ids.extend(viper_migrations);
         devices = deduplicate_physical_devices(devices);
 
-        devices.retain(|dev| !paused_canonical.contains(dev.id.as_str()));
+        devices.retain(|dev| {
+            !dev.has_stable_identity() || !paused_canonical.contains(dev.id.as_str())
+        });
         let mut emitted_paused = HashSet::new();
         for (id, name) in paused {
             let id = bluetooth_slots.get(id.as_str()).copied().unwrap_or(id);
-            if !emitted_paused.insert(id) {
+            if !crate::model::is_persistent_device_id(id) || !emitted_paused.insert(id) {
                 continue;
             }
             let name = paused.get(id).unwrap_or(name);
@@ -371,7 +384,7 @@ impl DevicePoller {
                 .or_insert(0) += 1;
         }
         for dev in &mut devices {
-            if dev.status == ChargeStatus::Paused {
+            if dev.status == ChargeStatus::Paused || !dev.has_stable_identity() {
                 continue;
             }
             let key = (dev.kind, normalize_device_name(&dev.name));
@@ -654,5 +667,30 @@ mod tests {
         assert!(!paused_hid(&HashSet::from([slot.as_str()]), key));
         let direct = format!("{receiver}:255");
         assert!(paused_hid(&HashSet::from([direct.as_str()]), key));
+    }
+    use crate::model::BatteryParts;
+
+    #[test]
+    fn audit_complementary_earbud_reports_keep_both_sides() {
+        let mut left = paused_placeholder("hid:buds", "Earbuds");
+        left.status = ChargeStatus::Discharging;
+        left.battery_parts = Some(BatteryParts {
+            left: Some((80, false)),
+            ..Default::default()
+        });
+        left.percent = Some(80);
+        let mut right = left.clone();
+        right.battery_parts = Some(BatteryParts {
+            right: Some((12, false)),
+            ..Default::default()
+        });
+        right.percent = Some(12);
+        let merged = merge_readings(left, right);
+        assert_eq!(
+            merged.battery_parts.and_then(|parts| parts.right),
+            Some((12, false)),
+            "the weaker earbud and its low-battery condition are lost"
+        );
+        assert_eq!(merged.percent, Some(12));
     }
 }

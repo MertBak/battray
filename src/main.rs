@@ -97,8 +97,8 @@ use tray::{
 };
 use updater::{
     InstallResult, UpdateCheckResult, UpdateInfo, apply_staged_update, check_for_update,
-    cleanup_old_binary, install_update, is_update_check_due, open_url_in_browser,
-    signal_update_ready,
+    cleanup_current_update_artifacts, cleanup_old_binary, install_update, is_update_check_due,
+    open_url_in_browser, signal_update_ready,
 };
 
 const WM_APP_POLL_DONE: u32 = 0x8000 + 2;
@@ -192,6 +192,7 @@ struct AppState {
     report_pending: bool,
     hotkey_registered: bool,
     update_ready_token: Option<String>,
+    update_cleanup_ticks: u8,
     last_balloon_release_url: Option<String>,
     last_poll_completed: Instant,
 }
@@ -320,7 +321,9 @@ impl AppState {
             .lock()
             .ok()
             .and_then(|mut guard| guard.take());
-        if matches!(result, Some(InstallResult::Restarting)) {
+        if let Some(InstallResult::Restarting(handoff)) = result
+            && handoff.commit()
+        {
             self.handle_command(hwnd, CMD_EXIT, None);
         } else {
             let s = tr();
@@ -362,6 +365,9 @@ impl AppState {
     }
 
     fn toggle_device_polling(&mut self, id: &str) {
+        if !crate::model::is_persistent_device_id(id) {
+            return;
+        }
         let (devices, _) = self.latest_all_devices();
         let Some(device) = devices.iter().find(|dev| dev.id == id) else {
             return;
@@ -418,8 +424,9 @@ impl AppState {
     }
 
     fn acknowledge_update_ready(&mut self) {
-        let has_entry_point =
-            self.tray.has_icons() || self.bar.as_ref().is_some_and(TaskbarWidget::is_visible);
+        let has_entry_point = self.tray.has_icons()
+            || self.hotkey_registered
+            || self.bar.as_ref().is_some_and(TaskbarWidget::is_visible);
         if self.popup.is_some()
             && has_entry_point
             && let Some(token) = self.update_ready_token.take()
@@ -738,40 +745,58 @@ impl AppState {
                     s.backup_label,
                     "battray-config.ini",
                     &[(s.filter_ini, "*.ini"), (s.filter_all, "*.*")],
-                ) && std::fs::write(&path, self.config.to_ini()).is_ok()
-                {
+                ) {
                     self.last_balloon_release_url = None;
-                    self.tray.show_info_balloon(s.backup_label, s.export_done);
+                    let result = config::write_atomic(&path, self.config.to_ini().as_bytes());
+                    let message = if result.is_ok() {
+                        s.export_done
+                    } else {
+                        s.backup_io_failed
+                    };
+                    self.tray.show_info_balloon(s.backup_label, message);
                 }
             }
             CMD_IMPORT_CONFIG => {
                 let s = tr();
-                if let Some(path) = file_dialog::pick_open_file(
+                let Some(path) = file_dialog::pick_open_file(
                     hwnd,
                     s.backup_label,
                     &[(s.filter_ini, "*.ini"), (s.filter_all, "*.*")],
-                ) && let Ok(text) = std::fs::read_to_string(&path)
-                {
-                    self.config = AppConfig::parse_ini(&text);
-                    self.config.save();
-                    set_lang_pref(self.config.language);
-                    self.set_hotkey_registration(hwnd, self.config.global_hotkey_enabled);
-                    {
-                        let (lock, cv) = &*self.shared;
-                        if let Ok(mut ctrl) = lock.lock() {
-                            ctrl.interval_secs = self.config.poll_interval_secs;
-                            ctrl.show_system_battery = self.config.show_system_battery;
-                            ctrl.paused_devices.clone_from(&self.config.paused_devices);
-                            ctrl.refresh_now = true;
-                            cv.notify_all();
-                        }
-                    }
-                    self.apply_latest_to_ui();
-                    let s_new = tr();
-                    self.last_balloon_release_url = None;
+                ) else {
+                    return;
+                };
+                self.last_balloon_release_url = None;
+                let Ok(text) = std::fs::read_to_string(path) else {
                     self.tray
-                        .show_info_balloon(s_new.backup_label, s_new.import_done);
+                        .show_info_balloon(s.backup_label, s.backup_io_failed);
+                    return;
+                };
+                let Some(imported) = self.config.import_backup(&text) else {
+                    self.tray
+                        .show_info_balloon(s.backup_label, s.backup_invalid);
+                    return;
+                };
+                if imported.try_save().is_err() {
+                    self.tray
+                        .show_info_balloon(s.backup_label, s.backup_io_failed);
+                    return;
                 }
+                self.config = imported;
+                set_lang_pref(self.config.language);
+                self.set_hotkey_registration(hwnd, self.config.global_hotkey_enabled);
+                {
+                    let (lock, cv) = &*self.shared;
+                    if let Ok(mut ctrl) = lock.lock() {
+                        ctrl.interval_secs = self.config.poll_interval_secs;
+                        ctrl.show_system_battery = self.config.show_system_battery;
+                        ctrl.paused_devices.clone_from(&self.config.paused_devices);
+                        ctrl.refresh_now = true;
+                        cv.notify_all();
+                    }
+                }
+                self.apply_latest_to_ui();
+                let s = tr();
+                self.tray.show_info_balloon(s.backup_label, s.import_done);
             }
             CMD_TOGGLE_SYS_BATTERY => {
                 self.config.show_system_battery = !self.config.show_system_battery;
@@ -923,7 +948,7 @@ impl AppState {
                     Some(id) => all_devs.iter().find(|dev| dev.id == id),
                     None => all_devs.get(idx),
                 };
-                if let Some(dev) = dev {
+                if let Some(dev) = dev.filter(|dev| dev.has_stable_identity()) {
                     if !self.config.hidden_devices.remove(&dev.id) {
                         self.config.hidden_devices.insert(dev.id.clone());
                     }
@@ -959,7 +984,14 @@ impl AppState {
                 let Some(other) = target.and_then(|i| visible.get(i)) else {
                     return;
                 };
-                let mut order: Vec<String> = all_devs.iter().map(|d| d.id.clone()).collect();
+                if !visible[idx].has_stable_identity() || !other.has_stable_identity() {
+                    return;
+                }
+                let mut order: Vec<String> = all_devs
+                    .iter()
+                    .filter(|d| d.has_stable_identity())
+                    .map(|d| d.id.clone())
+                    .collect();
                 for id in &self.config.device_order {
                     if !order.contains(id) {
                         order.push(id.clone());
@@ -986,7 +1018,7 @@ impl AppState {
                     Some(id) => visible.iter().find(|dev| dev.id == id),
                     None => visible.get(idx),
                 };
-                if let Some(dev) = device {
+                if let Some(dev) = device.filter(|dev| dev.has_stable_identity()) {
                     let s = tr();
                     if let Some(new_name) = rename_dialog::prompt_device_rename(
                         hwnd,
@@ -1023,7 +1055,7 @@ impl AppState {
                     Some(id) => visible.iter().find(|dev| dev.id == id),
                     None => visible.get(idx),
                 };
-                if let Some(dev) = device {
+                if let Some(dev) = device.filter(|dev| dev.has_stable_identity()) {
                     let next = match self.config.device_thresholds.get(&dev.id).copied() {
                         None => Some(10),
                         Some(10) => Some(15),
@@ -1054,7 +1086,7 @@ impl AppState {
                     Some(id) => visible.iter().find(|dev| dev.id == id),
                     None => visible.get(idx),
                 };
-                if let Some(dev) = device {
+                if let Some(dev) = device.filter(|dev| dev.has_stable_identity()) {
                     let next_kind = dev.kind.cycle_user_kind();
                     self.config.device_icons.insert(dev.id.clone(), next_kind);
                     self.config.save();
@@ -1072,7 +1104,7 @@ impl AppState {
                     Some(id) => visible.iter().find(|dev| dev.id == id),
                     None => visible.get(idx),
                 };
-                if let Some(dev) = device {
+                if let Some(dev) = device.filter(|dev| dev.has_stable_identity()) {
                     self.config.hidden_devices.insert(dev.id.clone());
                     self.config.save();
                     self.apply_latest_to_ui();
@@ -1565,6 +1597,12 @@ fn main() {
             config.save();
         }
 
+        if args.iter().any(|arg| arg == "--update-failed") {
+            let s = tr();
+            startup_release_url = None;
+            tray.show_info_balloon(s.update_install_failed_title, s.update_install_failed_body);
+        }
+
         let mut app = AppState {
             config,
             tray,
@@ -1580,6 +1618,7 @@ fn main() {
             report_pending: false,
             hotkey_registered,
             update_ready_token: ready_token.map(str::to_owned),
+            update_cleanup_ticks: if wait_update { 12 } else { 0 },
             last_balloon_release_url: startup_release_url,
             last_poll_completed: Instant::now() - Duration::from_secs(60),
         };
@@ -1601,6 +1640,7 @@ fn main() {
             taskbar_created: wm_taskbar_created,
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&host) as isize);
+        host.app.borrow_mut().acknowledge_update_ready();
         HOST_HWND_GLOBAL.store(hwnd as usize, Ordering::Relaxed);
 
         // Keep a lightweight WinEvent hook active so Z-order reasserts even if rustyfiles starts after BatTray
@@ -1843,7 +1883,7 @@ fn dispatch_host_message(
     taskbar_created: bool,
 ) -> LRESULT {
     if taskbar_created {
-        let (all_devices, updated) = app.latest_all_devices();
+        let (all_devices, _) = app.latest_all_devices();
         let visible: Vec<DeviceBattery> = all_devices
             .into_iter()
             .filter(|d| !app.config.hidden_devices.contains(&d.id))
@@ -1855,9 +1895,7 @@ fn dispatch_host_message(
             let bar_devs = bar_devices_for(&visible, &app.config);
             bar.update_devices(&bar_devs);
         }
-        if updated != "--:--:--" {
-            app.acknowledge_update_ready();
-        }
+        app.acknowledge_update_ready();
         return 0;
     }
 
@@ -1971,6 +2009,7 @@ fn dispatch_host_message(
         WM_APP_POPUP_PIN_DEVICE => {
             if let Some(ref mut popup) = app.popup
                 && let Some(dev_id) = popup.take_clicked_pin_device_id()
+                && crate::model::is_persistent_device_id(&dev_id)
             {
                 if app.config.pinned_device_id.as_deref() == Some(dev_id.as_str()) {
                     app.config.pinned_device_id = None;
@@ -2028,6 +2067,18 @@ fn dispatch_host_message(
                     bar.reassert_zorder();
                 }
             } else if wparam == TIMER_BAR_ANCHOR {
+                if app.update_cleanup_ticks > 0 {
+                    cleanup_current_update_artifacts();
+                    app.update_cleanup_ticks -= 1;
+                }
+                if app.update_ready_token.is_some() && !app.tray.has_icons() {
+                    let (all, _) = app.latest_all_devices();
+                    let visible = all
+                        .into_iter()
+                        .filter(|d| !app.config.hidden_devices.contains(&d.id))
+                        .collect::<Vec<_>>();
+                    app.tray.sync(&visible, &app.config, false);
+                }
                 let alive = app.bar.as_ref().is_some_and(|b| b.is_alive());
                 if !alive && app.config.show_taskbar_bar {
                     app.bar = TaskbarWidget::new(hwnd, true);
@@ -2035,6 +2086,7 @@ fn dispatch_host_message(
                 } else if let Some(ref mut bar) = app.bar {
                     bar.tick_anchor();
                 }
+                app.acknowledge_update_ready();
             }
             0
         }

@@ -355,7 +355,6 @@ impl TrayManager {
             if dev.is_charging() {
                 charging.insert(dev.id.clone());
             }
-            let Some(pct) = dev.percent else { continue };
 
             if self.initialized_presence && cfg.connect_notify && !quiet {
                 let newly_charging = dev.is_charging() && !self.prev_charging_ids.contains(&dev.id);
@@ -367,7 +366,10 @@ impl TrayManager {
                         s.dev_connected_title
                     };
                     let title = format!("{heading}: {}", dev.name);
-                    let body = format!("{} — {}", dev.name, format_percent(pct));
+                    let body = dev.percent.map_or_else(
+                        || dev.name.clone(),
+                        |pct| format!("{} — {}", dev.name, format_percent(pct)),
+                    );
                     if send(&title, &body, NIIF_INFO) {
                         fired = true;
                     } else {
@@ -381,7 +383,7 @@ impl TrayManager {
                 }
             }
 
-            if cfg.low_battery_notify {
+            if let Some(pct) = dev.percent {
                 let threshold = cfg.low_threshold_for(&dev.id);
                 let alertable = matches!(
                     dev.status,
@@ -396,7 +398,7 @@ impl TrayManager {
                         .last_critical_notify
                         .get(&dev.id)
                         .is_none_or(|t| now.duration_since(*t) >= Duration::from_secs(300));
-                if !quiet && (first_low || repeat_critical) {
+                if cfg.low_battery_notify && !quiet && (first_low || repeat_critical) {
                     let heading = if first_low {
                         s.low_batt_title
                     } else {
@@ -431,25 +433,27 @@ impl TrayManager {
                 }
             }
 
-            if cfg.full_battery_notify {
-                if dev.is_charging() && pct < 100 {
-                    self.seen_charging.insert(dev.id.clone());
-                    self.notified_full.remove(&dev.id);
-                } else if (dev.status == ChargeStatus::Full || (dev.is_charging() && pct >= 100))
-                    && self.seen_charging.contains(&dev.id)
-                {
-                    if !quiet && !self.notified_full.contains(&dev.id) {
-                        let title = format!("{}: {}", s.full_batt_title, dev.name);
-                        if send(&title, s.full_batt_body, NIIF_INFO) {
-                            self.notified_full.insert(dev.id.clone());
-                            self.seen_charging.remove(&dev.id);
-                            fired = true;
-                        }
-                    }
-                } else if dev.status == ChargeStatus::Discharging && pct <= 95 {
+            let full =
+                dev.status == ChargeStatus::Full || (dev.is_charging() && dev.percent == Some(100));
+            if dev.is_charging() && !full {
+                self.seen_charging.insert(dev.id.clone());
+                self.notified_full.remove(&dev.id);
+            } else if full && self.seen_charging.contains(&dev.id) {
+                if !cfg.full_battery_notify {
                     self.seen_charging.remove(&dev.id);
-                    self.notified_full.remove(&dev.id);
+                } else if !quiet && !self.notified_full.contains(&dev.id) {
+                    let title = format!("{}: {}", s.full_batt_title, dev.name);
+                    if send(&title, s.full_batt_body, NIIF_INFO) {
+                        self.notified_full.insert(dev.id.clone());
+                        self.seen_charging.remove(&dev.id);
+                        fired = true;
+                    }
                 }
+            } else if dev.status == ChargeStatus::Discharging
+                && dev.percent.is_none_or(|pct| pct <= 95)
+            {
+                self.seen_charging.remove(&dev.id);
+                self.notified_full.remove(&dev.id);
             }
         }
         self.initialized_presence = true;
@@ -524,6 +528,11 @@ impl TrayManager {
                     AppendMenuW(dev_sub, MF_STRING | MF_GRAYED, 0, w.as_ptr());
                 } else {
                     for (idx, d) in all_devices.iter().take(16).enumerate() {
+                        if !d.has_stable_identity() {
+                            let label = to_wide(&d.name);
+                            AppendMenuW(dev_sub, MF_STRING | MF_GRAYED, 0, label.as_ptr());
+                            continue;
+                        }
                         let visible = !cfg.hidden_devices.contains(&d.id);
                         add_item(
                             dev_sub,
@@ -737,5 +746,41 @@ mod tests {
         copy_wide_into(&mut dst, "AB🎧");
         let end = dst.iter().position(|&c| c == 0).unwrap();
         assert!(String::from_utf16(&dst[..end]).is_ok());
+    }
+
+    #[test]
+    fn a_connection_without_battery_percentage_still_notifies() {
+        let mut mgr = TrayManager::new(null_mut());
+        let cfg = AppConfig {
+            connect_notify: true,
+            quiet_in_games: false,
+            low_battery_sound: false,
+            ..AppConfig::default()
+        };
+        assert!(!mgr.observe_batteries(&[], &cfg, |_, _, _| true));
+        let mut device = battery(50);
+        device.percent = None;
+        device.status = ChargeStatus::Unknown;
+        assert!(mgr.observe_batteries(&[device.clone()], &cfg, |_, _, _| true));
+        assert!(!mgr.observe_batteries(&[device], &cfg, |_, _, _| true));
+    }
+
+    #[test]
+    fn low_alert_rearms_when_charging_even_if_the_option_is_temporarily_off() {
+        let mut mgr = TrayManager::new(null_mut());
+        let mut cfg = AppConfig {
+            low_battery_notify: true,
+            repeat_critical_notify: false,
+            low_battery_sound: false,
+            quiet_in_games: false,
+            ..AppConfig::default()
+        };
+        assert!(mgr.observe_batteries(&[battery(9)], &cfg, |_, _, _| true));
+        cfg.low_battery_notify = false;
+        let mut charging = battery(10);
+        charging.status = ChargeStatus::Charging;
+        mgr.observe_batteries(&[charging], &cfg, |_, _, _| true);
+        cfg.low_battery_notify = true;
+        assert!(mgr.observe_batteries(&[battery(9)], &cfg, |_, _, _| true));
     }
 }

@@ -4,7 +4,8 @@ param(
     [string]$Tag,
     [Parameter(Mandatory = $true)]
     [string]$ManifestPath,
-    [string]$SignaturePath
+    [string]$SignaturePath,
+    [switch]$Verify
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,11 +25,15 @@ $prefix = [Text.Encoding]::ASCII.GetBytes("BatTray-Update $Tag" + [char]10)
 [byte[]]$payload = $prefix + $published
 
 $publicKey = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot '..\assets\update-key.bin'))
-$provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
-$key = [Security.Cryptography.CngKey]::Open('BatTray.ReleaseManifest.RSA.v1', $provider)
+$blobFormat = [Security.Cryptography.CngKeyBlobFormat]::GenericPublicBlob
+if ($Verify) {
+    $key = [Security.Cryptography.CngKey]::Import($publicKey, $blobFormat)
+} else {
+    $provider = [Security.Cryptography.CngProvider]::MicrosoftSoftwareKeyStorageProvider
+    $key = [Security.Cryptography.CngKey]::Open('BatTray.ReleaseManifest.RSA.v1', $provider)
+}
 try {
-    $exported = $key.Export([Security.Cryptography.CngKeyBlobFormat]::GenericPublicBlob)
-    if ([Convert]::ToBase64String($publicKey) -cne [Convert]::ToBase64String($exported)) {
+    if (-not $Verify -and [Convert]::ToBase64String($publicKey) -cne [Convert]::ToBase64String($key.Export($blobFormat))) {
         throw 'The release signing key does not match the public key pinned in BatTray.'
     }
 
@@ -36,11 +41,13 @@ try {
     try {
         $algorithm = [Security.Cryptography.HashAlgorithmName]::SHA256
         $padding = [Security.Cryptography.RSASignaturePadding]::Pkcs1
-        $signature = $rsa.SignData($payload, $algorithm, $padding)
+        $signature = if ($Verify) { [IO.File]::ReadAllBytes($signatureFile) } else { $rsa.SignData($payload, $algorithm, $padding) }
         if (-not $rsa.VerifyData($payload, $signature, $algorithm, $padding)) {
-            throw 'The generated signature did not verify.'
+            throw 'The release manifest signature did not verify.'
         }
-        [IO.File]::WriteAllBytes($signatureFile, $signature)
+        if (-not $Verify) {
+            [IO.File]::WriteAllBytes($signatureFile, $signature)
+        }
     } finally {
         $rsa.Dispose()
     }

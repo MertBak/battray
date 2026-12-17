@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -329,6 +329,19 @@ fn cloud3s_value(resp: &[u8], opcode: u8) -> Option<u8> {
     }
 }
 
+fn cloud3s_read_value(opcode: u8, mut next: impl FnMut() -> Option<u8>) -> Option<u8> {
+    let mut offline = None;
+    while let Some(value) = next() {
+        match opcode {
+            CLOUD3S_BATTERY if value <= 100 => return Some(value),
+            CLOUD3S_BATTERY if value == 0xFF => offline = Some(value),
+            CLOUD3S_CHARGE_STATE if value <= 1 => return Some(value),
+            _ => {}
+        }
+    }
+    offline
+}
+
 fn cloud3s_query(handle: &HidHandle, out_len: usize, in_len: usize, opcode: u8) -> Option<u8> {
     let mut req = vec![0u8; out_len];
     req[..6].copy_from_slice(&[0x0C, 0x02, 0x03, 0x01, 0x00, opcode]);
@@ -337,20 +350,24 @@ fn cloud3s_query(handle: &HidHandle, out_len: usize, in_len: usize, opcode: u8) 
     }
     let deadline = Instant::now() + Duration::from_millis(1500);
     let mut resp = vec![0u8; in_len];
-    loop {
-        let remaining = deadline.checked_duration_since(Instant::now())?;
-        let n = handle.read_overlapped(&mut resp, remaining.as_millis().max(1) as u32)?;
-        if let Some(value) = cloud3s_value(&resp[..n], opcode) {
-            return Some(value);
+    cloud3s_read_value(opcode, || {
+        loop {
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            let n = handle.read_overlapped(&mut resp, remaining.as_millis().max(1) as u32)?;
+            if let Some(value) = cloud3s_value(&resp[..n], opcode) {
+                return Some(value);
+            }
         }
-    }
+    })
 }
 
 fn read_cloud3s_battery(
     mut query: impl FnMut(u8) -> Option<u8>,
 ) -> Option<(Option<u8>, ChargeStatus)> {
     // A battery reply is sufficient. The optional dongle link query can fail independently.
-    let pct = query(CLOUD3S_BATTERY)?;
+    let Some(pct) = query(CLOUD3S_BATTERY) else {
+        return Some((None, ChargeStatus::Unknown));
+    };
     if pct > 100 {
         return Some((None, ChargeStatus::Sleeping));
     }
@@ -527,6 +544,7 @@ fn poll_cloud_flight(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)>
 
 pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
+    let mut cloud3s_pending = HashMap::<&str, DeviceBattery>::new();
     let mut seen = HashSet::new();
 
     for dev in hid_devices {
@@ -584,13 +602,12 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         };
 
         if let Some((percent, status)) = res {
-            seen.insert(dev.physical_key());
             let name = if !dev.product.is_empty() {
                 dev.product.clone()
             } else {
                 spec.name.to_string()
             };
-            out.push(DeviceBattery {
+            let device = DeviceBattery {
                 id: dev.stable_id(format!("hyperx:{:04x}:{:04x}", dev.vid, dev.pid)),
                 name,
                 kind: DeviceKind::Headset,
@@ -603,9 +620,24 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 battery_parts: None,
                 history_points: Vec::new(),
                 last_seen: Instant::now(),
-            });
+            };
+            if matches!(spec.proto, HyperXProto::Cloud3SWireless) && percent.is_none() {
+                cloud3s_pending
+                    .entry(dev.physical_key())
+                    .and_modify(|old| {
+                        if old.status == ChargeStatus::Unknown && status == ChargeStatus::Sleeping {
+                            old.status = status;
+                        }
+                    })
+                    .or_insert(device);
+            } else {
+                seen.insert(dev.physical_key());
+                cloud3s_pending.remove(dev.physical_key());
+                out.push(device);
+            }
         }
     }
+    out.extend(cloud3s_pending.into_values());
 
     out
 }
@@ -729,5 +761,28 @@ mod tests {
     fn unavailable_charge_telemetry_does_not_imply_discharging() {
         let reading = read_cloud3s_battery(|op| (op == CLOUD3S_BATTERY).then_some(8));
         assert_eq!(reading, Some((Some(8), ChargeStatus::Unknown)));
+    }
+
+    #[test]
+    fn cloud3s_prefers_current_percentage_over_an_earlier_offline_report() {
+        let mut incoming = [0xFF, 232, 69].into_iter();
+        assert_eq!(
+            cloud3s_read_value(CLOUD3S_BATTERY, || incoming.next()),
+            Some(69)
+        );
+        let mut offline = [0xFF].into_iter();
+        assert_eq!(
+            cloud3s_read_value(CLOUD3S_BATTERY, || offline.next()),
+            Some(0xFF)
+        );
+        let mut charging_events = [0xFF, 1].into_iter();
+        assert_eq!(
+            cloud3s_read_value(CLOUD3S_CHARGE_STATE, || charging_events.next()),
+            Some(1)
+        );
+        assert_eq!(
+            read_cloud3s_battery(|_| None),
+            Some((None, ChargeStatus::Unknown))
+        );
     }
 }

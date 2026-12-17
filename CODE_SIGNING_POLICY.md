@@ -32,7 +32,7 @@ Every release also publishes `SHA256SUMS.txt` containing SHA-256 digests for all
 
 ## Signing a release manifest
 
-After the release workflow succeeds, download the final SHA256SUMS.txt, verify the published artifacts against it, and run the following on the maintainer machine with the non-exportable Windows CNG signing key. Publish the resulting SHA256SUMS.txt.sig on the same release.
+After the tag workflow succeeds, download the draft assets and verify their checksums. Run the following on the maintainer machine with the non-exportable Windows CNG signing key. Attach SHA256SUMS.txt.sig to the draft, verify it with the pinned public key, then publish the release. Publication triggers manifest synchronization.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\sign-update.ps1 -Tag v2.12.0 -ManifestPath .\SHA256SUMS.txt
