@@ -290,7 +290,16 @@ impl DevicePoller {
     ) -> Vec<DeviceBattery> {
         let mut hid_devices = enumerate_hid_devices();
         diagnostics::inventory(&hid_devices);
-        let mut blocked: HashSet<&str> = paused.keys().map(String::as_str).collect();
+        let bluetooth_migrations = logitech::bluetooth_slot_migrations(&hid_devices);
+        let bluetooth_slots: HashMap<_, _> = bluetooth_migrations
+            .iter()
+            .map(|(old, new)| (old.as_str(), new.as_str()))
+            .collect();
+        let paused_canonical: HashSet<&str> = paused
+            .keys()
+            .map(|id| bluetooth_slots.get(id.as_str()).copied().unwrap_or(id))
+            .collect();
+        let mut blocked: HashSet<&str> = paused_canonical.clone();
         for (transport, alias) in &self.transport_aliases {
             if paused.contains_key(alias) {
                 blocked.insert(transport);
@@ -396,10 +405,21 @@ impl DevicePoller {
         devices.extend(phone_link::poll().filter(|dev| !blocked.contains(dev.id.as_str())));
         self.legacy_ids = assign_physical_ids(&mut devices);
         self.legacy_ids.extend(bluetooth_aliases);
+        for (old, new) in &bluetooth_migrations {
+            self.history
+                .migrate_device_key(&format!("device:{old}"), &format!("device:{new}"));
+        }
+        self.legacy_ids.extend(bluetooth_migrations.iter().cloned());
         devices = deduplicate_physical_devices(devices, &mut self.transport_aliases);
 
-        devices.retain(|dev| !paused.contains_key(&dev.id));
+        devices.retain(|dev| !paused_canonical.contains(dev.id.as_str()));
+        let mut emitted_paused = HashSet::new();
         for (id, name) in paused {
+            let id = bluetooth_slots.get(id.as_str()).copied().unwrap_or(id);
+            if !emitted_paused.insert(id) {
+                continue;
+            }
+            let name = paused.get(id).unwrap_or(name);
             let mut dev = self
                 .last_observed
                 .get(id)

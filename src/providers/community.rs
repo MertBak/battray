@@ -123,6 +123,32 @@ pub(crate) fn parse_keychron_mouse_reply(buf: &[u8]) -> Option<(u8, ChargeStatus
     Some((pct, status))
 }
 
+fn parse_keychron_8k_mouse_reply(report: &[u8]) -> Option<u8> {
+    let payload = report.strip_prefix(&[0]).unwrap_or(report);
+    if !payload.starts_with(&[0xB4, 0x06]) {
+        return None;
+    }
+    payload.get(20).copied().filter(|percent| *percent <= 100)
+}
+
+fn keychron_8k_connection(pid: u16) -> Option<ConnectionType> {
+    match pid {
+        0xD048 | 0xD049 => Some(ConnectionType::Usb),
+        0xD028 => Some(ConnectionType::Wireless24G),
+        _ => None,
+    }
+}
+
+fn is_keychron_8k_collection(entry: &HidDeviceEntry) -> bool {
+    entry.usage_page == 0xFFC1
+        && entry.usage == 1
+        && entry.input_len == 64
+        && entry.output_len == 64
+        && crate::diagnostics::interface_name(&entry.path_str)
+            .split('&')
+            .any(|component| component == "mi_04")
+}
+
 /// Parse Apple Magic Mouse / Keyboard / Trackpad HID feature report (`0x90` or `0x47`).
 pub(crate) fn parse_apple_magic_reply(buf: &[u8]) -> Option<u8> {
     if buf.len() >= 3 && buf[0] == 0x90 && buf[2] <= 100 {
@@ -309,21 +335,40 @@ fn poll_yichip_3151(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
     None
 }
 
-fn poll_keychron_mouse(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
+fn poll_keychron_mouse(
+    entry: &HidDeviceEntry,
+    eight_k: Option<ConnectionType>,
+) -> Option<DeviceBattery> {
     let handle = HidHandle::open_rw_overlapped(&entry.path)?;
-    handle.flush_queue();
-    let out_len = (entry.output_len as usize).max(64);
-    let mut req = vec![0u8; out_len];
-    req[0] = 0xB3;
-    req[1] = 0x06;
-    if !handle.write_overlapped(&req, 150) {
-        return None;
-    }
-    let mut resp = vec![0u8; (entry.input_len as usize).max(64)];
-    let n = handle.read_overlapped(&mut resp, 180)?;
-    let (pct, status) = parse_keychron_mouse_reply(&resp[..n])?;
+    let mut req = vec![0; usize::from(entry.output_len).max(64)];
+    req[..2].copy_from_slice(&[0xB3, 0x06]);
+    let mut resp = vec![0; usize::from(entry.input_len).max(64)];
+    let (pct, status) = if eight_k.is_some() {
+        let pct = super::oem::interrupt_query(
+            &handle,
+            &req,
+            &mut resp,
+            500,
+            parse_keychron_8k_mouse_reply,
+        )?;
+        // The 8K battery reply has no verified charging field.
+        (pct, ChargeStatus::Unknown)
+    } else {
+        handle.flush_queue();
+        if !handle.write_overlapped(&req, 150) {
+            return None;
+        }
+        let n = handle.read_overlapped(&mut resp, 180)?;
+        parse_keychron_mouse_reply(&resp[..n])?
+    };
     let name = if entry.product.trim().is_empty() {
-        "Keychron Wireless Mouse".to_string()
+        match entry.pid {
+            0xD048 => "Keychron M5 8K",
+            0xD049 => "Keychron M6 8K",
+            0xD028 => "Keychron Ultra-Link 8K",
+            _ => "Keychron Wireless Mouse",
+        }
+        .to_owned()
     } else {
         entry.product.trim().to_string()
     };
@@ -331,7 +376,7 @@ fn poll_keychron_mouse(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
         id: entry.stable_id(format!("keychron:{:04x}", entry.pid)),
         name,
         kind: DeviceKind::Mouse,
-        connection: ConnectionType::Wireless24G,
+        connection: eight_k.unwrap_or(ConnectionType::Wireless24G),
         percent: Some(pct),
         status,
         container_id: entry.container_id.clone(),
@@ -476,13 +521,20 @@ pub fn poll_community(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 poll_finalmouse(entry)
             }
             VID_YICHIP_AKKO if entry.usage_page == 0xFFFF => poll_yichip_3151(entry),
-            VID_KEYCHRON if entry.usage_page >= 0xFF00 => {
-                if is_keychron_mouse_name(&entry.product) {
-                    poll_keychron_mouse(entry)
-                } else {
-                    poll_keychron_kb(entry)
+            VID_KEYCHRON => match keychron_8k_connection(entry.pid) {
+                Some(connection) if is_keychron_8k_collection(entry) => {
+                    poll_keychron_mouse(entry, Some(connection))
                 }
-            }
+                Some(_) => None,
+                None if entry.usage_page >= 0xFF00 => {
+                    if is_keychron_mouse_name(&entry.product) {
+                        poll_keychron_mouse(entry, None)
+                    } else {
+                        poll_keychron_kb(entry)
+                    }
+                }
+                None => None,
+            },
             VID_APPLE_USB | VID_APPLE_BT
                 if entry.usage_page >= 0xFF00 || entry.feature_len >= 2 =>
             {
@@ -534,6 +586,51 @@ mod tests {
         pkt[4] = bytes_mid[0];
         pkt[5] = bytes_mid[1];
         assert_eq!(parse_finalmouse_voltage_reply(&pkt), Some(52));
+    }
+
+    #[test]
+    fn keychron_8k_reads_the_battery_byte_instead_of_the_command_echo() {
+        let mut packet = [0; 21];
+        packet[..2].copy_from_slice(&[0xB4, 0x06]);
+        packet[20] = 100;
+        assert_eq!(parse_keychron_8k_mouse_reply(&packet), Some(100));
+        assert_eq!(parse_keychron_8k_mouse_reply(&packet[..20]), None);
+        assert_eq!(
+            parse_keychron_8k_mouse_reply(&[&[0], &packet[..]].concat()),
+            Some(100)
+        );
+        packet[20] = 101;
+        assert_eq!(parse_keychron_8k_mouse_reply(&packet), None);
+        packet[20] = 50;
+        packet[1] = 0x07;
+        assert_eq!(parse_keychron_8k_mouse_reply(&packet), None);
+    }
+
+    #[test]
+    fn keychron_8k_uses_only_the_status_interface_and_distinguishes_usb() {
+        let mut entry = HidDeviceEntry {
+            path: vec![0],
+            path_str: r"\\?\hid#vid_3434&pid_d049&mi_04#synthetic".into(),
+            vid: VID_KEYCHRON,
+            pid: 0xD049,
+            usage_page: 0xFFC1,
+            usage: 1,
+            input_len: 64,
+            output_len: 64,
+            feature_len: 0,
+            product: "Keychron M6 8K".into(),
+            container_id: None,
+        };
+        assert!(is_keychron_8k_collection(&entry));
+        assert_eq!(keychron_8k_connection(entry.pid), Some(ConnectionType::Usb));
+        assert_eq!(keychron_8k_connection(0xD048), Some(ConnectionType::Usb));
+        assert_eq!(
+            keychron_8k_connection(0xD028),
+            Some(ConnectionType::Wireless24G)
+        );
+        assert_eq!(keychron_8k_connection(0xD047), None);
+        entry.path_str = entry.path_str.replace("mi_04", "mi_02");
+        assert!(!is_keychron_8k_collection(&entry));
     }
 
     #[test]

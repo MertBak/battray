@@ -8,7 +8,9 @@ const STEELSERIES_VID: u16 = 0x1038;
 
 #[derive(Clone, Copy)]
 enum SsProtocol {
-    /// Nova 7 Gen 2 / Jan 2026+ firmware / Nova 5: MI_03 (UP 0xFFC0), cmd [0x00, 0xB0], direct 0..=100% at r[3], status at r[4]
+    /// Nova 5 / 5X reports have an extra state byte before the percentage.
+    Nova5,
+    /// Nova 7 Gen 2 / Jan 2026+ firmware: MI_03 (UP 0xFFC0), cmd [0x00, 0xB0], direct 0..=100% at r[3], status at r[4]
     NovaPercentage,
     /// Original Nova 7 / 7X / 7P: MI_03 (UP 0xFFC0), cmd [0x00, 0xB0], discrete 0..=4 at r[3], status at r[4]
     NovaDiscrete,
@@ -83,12 +85,12 @@ const KNOWN_STEELSERIES: &[SsSpec] = &[
     SsSpec {
         pid: 0x2232,
         name: "Arctis Nova 5",
-        proto: SsProtocol::NovaPercentage,
+        proto: SsProtocol::Nova5,
     },
     SsSpec {
         pid: 0x2253,
         name: "Arctis Nova 5X",
-        proto: SsProtocol::NovaPercentage,
+        proto: SsProtocol::Nova5,
     },
     SsSpec {
         pid: 0x22A3,
@@ -190,7 +192,28 @@ fn parse_nova_status_packet(resp: &[u8], discrete: bool) -> Option<(Option<u8>, 
     Some((Some(pct), status))
 }
 
-fn poll_nova(dev: &HidDeviceEntry, discrete: bool) -> Option<(Option<u8>, ChargeStatus)> {
+fn parse_nova5_status_packet(report: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
+    // Windows returns the unnumbered HID report with its leading zero.
+    let payload = report.strip_prefix(&[0]).unwrap_or(report);
+    if payload.len() < 16 || payload[0] != 0xB0 {
+        return None;
+    }
+    if payload[1] == 0x02 {
+        return Some((None, ChargeStatus::Disconnected));
+    }
+    let percent = payload[3];
+    if percent > 100 {
+        return None;
+    }
+    let status = match (payload[4], percent) {
+        (1, 100) => ChargeStatus::Full,
+        (1, _) => ChargeStatus::Charging,
+        _ => ChargeStatus::Discharging,
+    };
+    Some((Some(percent), status))
+}
+
+fn poll_nova(dev: &HidDeviceEntry, proto: SsProtocol) -> Option<(Option<u8>, ChargeStatus)> {
     let handle = HidHandle::open_rw_overlapped(&dev.path)?;
     let out_len = (dev.output_len as usize).max(65);
     let in_len = (dev.input_len as usize).max(65);
@@ -215,7 +238,12 @@ fn poll_nova(dev: &HidDeviceEntry, discrete: bool) -> Option<(Option<u8>, Charge
         let Some(n) = handle.read_overlapped(&mut resp, 350) else {
             break;
         };
-        if let Some(parsed) = parse_nova_status_packet(&resp[..n], discrete) {
+        let packet = &resp[..n];
+        let parsed = match proto {
+            SsProtocol::Nova5 => parse_nova5_status_packet(packet),
+            _ => parse_nova_status_packet(packet, matches!(proto, SsProtocol::NovaDiscrete)),
+        };
+        if let Some(parsed) = parsed {
             return Some(parsed);
         }
     }
@@ -608,8 +636,14 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         // Match interface by usage page
         let proto = match spec {
             Some(s) => match s.proto {
-                SsProtocol::NovaPercentage | SsProtocol::NovaDiscrete => {
-                    if dev.usage_page != 0xFFC0 || dev.usage != 0x0001 {
+                SsProtocol::Nova5 | SsProtocol::NovaPercentage | SsProtocol::NovaDiscrete => {
+                    if dev.usage_page != 0xFFC0
+                        || dev.usage != 0x0001
+                        || (matches!(s.proto, SsProtocol::Nova5)
+                            && !crate::diagnostics::interface_name(&dev.path_str)
+                                .split('&')
+                                .any(|component| component == "mi_03"))
+                    {
                         continue;
                     }
                     s.proto
@@ -644,8 +678,9 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         };
 
         let result = match proto {
-            SsProtocol::NovaPercentage => poll_nova(dev, false),
-            SsProtocol::NovaDiscrete => poll_nova(dev, true),
+            SsProtocol::Nova5 | SsProtocol::NovaPercentage | SsProtocol::NovaDiscrete => {
+                poll_nova(dev, proto)
+            }
             SsProtocol::LegacyArctis => poll_legacy(dev),
         };
 
@@ -680,6 +715,40 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nova5_reads_the_percent_after_the_raw_report_prefix() {
+        let mut raw = [0; 17];
+        raw[..6].copy_from_slice(&[0, 0xB0, 3, 2, 99, 3]);
+        assert_eq!(
+            parse_nova5_status_packet(&raw),
+            Some((Some(99), ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            parse_nova5_status_packet(&raw[1..]),
+            Some((Some(99), ChargeStatus::Discharging))
+        );
+        raw[5] = 1;
+        assert_eq!(
+            parse_nova5_status_packet(&raw),
+            Some((Some(99), ChargeStatus::Charging))
+        );
+        raw[4] = 100;
+        assert_eq!(
+            parse_nova5_status_packet(&raw),
+            Some((Some(100), ChargeStatus::Full))
+        );
+        raw[4] = 101;
+        assert_eq!(parse_nova5_status_packet(&raw), None);
+        raw[2] = 2;
+        assert_eq!(
+            parse_nova5_status_packet(&raw),
+            Some((None, ChargeStatus::Disconnected))
+        );
+        assert_eq!(parse_nova5_status_packet(&raw[..16]), None);
+        raw[1] = 0xB7;
+        assert_eq!(parse_nova5_status_packet(&raw), None);
+    }
 
     #[test]
     fn parse_nova7_gen2_percentage_report() {

@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::hid_util::{HidDeviceEntry, HidHandle};
 use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
@@ -14,9 +14,11 @@ const SW_ID_MASK: u8 = 0x0F;
 static NEXT_SW_ID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 
 fn next_sw_id() -> u8 {
-    let id = NEXT_SW_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    // Keep it in 1..=15 and advance the counter past 0 on wraparound.
-    (id % 15) + 1
+    use std::sync::atomic::Ordering::Relaxed;
+
+    NEXT_SW_ID
+        .fetch_update(Relaxed, Relaxed, |id| Some(id % 15 + 1))
+        .expect("software ID update always succeeds")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +45,9 @@ fn classify_reply(
     feat_idx: u8,
     func_sw: u8,
 ) -> ReplyMatch {
-    if n < 6 || resp.len() < 6 || resp[0] != report_id {
+    // A long HID++ request can receive a short reply, including HID++ 1.0 errors.
+    if n < 7 || n > resp.len() || (resp[0] != report_id && !(report_id == 0x11 && resp[0] == 0x10))
+    {
         return ReplyMatch::Other;
     }
     // Some Bluetooth devices answer a request addressed to 0xFF with device
@@ -55,8 +59,7 @@ fn classify_reply(
     if resp[2] == 0x8F || resp[2] == 0xFF {
         // HID++ 2.0 error: byte 3 = requested feature index, byte 4 = requested function/sw.
         // HID++ 1.0 error: byte 3 = requested sub ID, byte 4 = requested address.
-        let expected_third = if resp[2] == 0xFF { feat_idx } else { func_sw };
-        return if resp[3] == expected_third && resp[4] == func_sw {
+        return if resp[3] == feat_idx && resp[4] == func_sw {
             ReplyMatch::Error
         } else {
             ReplyMatch::Other
@@ -78,8 +81,7 @@ fn hidpp_exchange(
     func_sw: u8,
     params: &[u8],
 ) -> Option<Vec<u8>> {
-    // Give every request its own software ID so a late reply to an earlier
-    // request can never be mistaken for this request's reply.
+    // Rotate the software ID to distinguish recent requests and notifications.
     let func_sw = (func_sw & !SW_ID_MASK) | next_sw_id();
     let mut req = vec![0u8; report_len];
     req[0] = report_id;
@@ -98,10 +100,16 @@ fn hidpp_exchange(
     }
 
     let mut resp = vec![0u8; report_len.max(20)];
+    let deadline = Instant::now() + Duration::from_millis(150);
     for _ in 0..8 {
-        let n = handle.read_overlapped(&mut resp, 150)?;
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let n = handle.read_overlapped(&mut resp, remaining.as_millis().max(1) as u32)?;
         match classify_reply(&resp, n, report_id, dev_idx, feat_idx, func_sw) {
-            ReplyMatch::Reply => return Some(resp),
+            ReplyMatch::Reply => {
+                // Windows pads short reports on collections with a larger input size.
+                resp.truncate(if resp[0] == 0x10 { 7 } else { n });
+                return Some(resp);
+            }
             ReplyMatch::Error => return None,
             ReplyMatch::Other => continue,
         }
@@ -360,6 +368,26 @@ fn is_direct_bluetooth_device(dev: &HidDeviceEntry) -> bool {
         || matches!(dev.pid, 0xB012..=0xB0FF | 0xB317..=0xB3FF)
 }
 
+pub(super) fn bluetooth_slot_migrations(hid_devices: &[HidDeviceEntry]) -> Vec<(String, String)> {
+    let physical_ids: HashSet<_> = select_logitech_collections(hid_devices)
+        .into_iter()
+        .map(|(dev, _, _)| dev)
+        .filter(|dev| is_direct_bluetooth_device(dev))
+        .map(|dev| crate::hid_util::physical_id_hash(dev.physical_key()))
+        .collect();
+    physical_ids
+        .into_iter()
+        .flat_map(|id| {
+            (1..=6).map(move |slot| {
+                (
+                    format!("hid:{id:016x}:{slot}"),
+                    format!("hid:{id:016x}:255"),
+                )
+            })
+        })
+        .collect()
+}
+
 fn resolve_slot_name(base_name: &str, feat_name: Option<String>, dev_idx: u8) -> String {
     if let Some(n) = feat_name {
         return n;
@@ -518,8 +546,8 @@ mod tests {
             classify_reply(&event, 20, 0x11, 0xFF, 0x08, 0x15),
             ReplyMatch::Other
         );
-        // Different report ID or too short.
-        let short_id = reply(&[0x10, 0xFF, 0x08, 0x15, 45]);
+        // Unrelated report ID or too short.
+        let short_id = reply(&[0x20, 0xFF, 0x08, 0x15, 45]);
         assert_eq!(
             classify_reply(&short_id, 7, 0x11, 0xFF, 0x08, 0x15),
             ReplyMatch::Other
@@ -561,6 +589,20 @@ mod tests {
         assert_eq!(
             classify_reply(&err, 20, 0x11, 0xFF, 0x08, 0x15),
             ReplyMatch::Error
+        );
+        let short = reply(&[0x10, 0xFF, 0x08, 0x15, 45, 4, 0]);
+        assert_eq!(
+            classify_reply(&short, 7, 0x11, 0xFF, 0x08, 0x15),
+            ReplyMatch::Reply
+        );
+        let legacy = reply(&[0x10, 0xFF, 0x8F, 0x08, 0x15, 0x05]);
+        assert_eq!(
+            classify_reply(&legacy, 7, 0x11, 0xFF, 0x08, 0x15),
+            ReplyMatch::Error
+        );
+        assert_eq!(
+            classify_reply(&legacy, 7, 0x11, 0xFF, 0x07, 0x15),
+            ReplyMatch::Other
         );
         // HID++ 2.0 error for an earlier request (sw 4) is ignored.
         let old = reply(&[0x11, 0xFF, 0xFF, 0x08, 0x14, 0x05]);
@@ -675,6 +717,16 @@ mod tests {
         );
         assert!(!is_direct_bluetooth_device(&bolt));
         assert!(!is_direct_bluetooth_device(&unifying));
+        assert!(bluetooth_slot_migrations(&[bolt, unifying]).is_empty());
+
+        let keys = entry(0xB378, "");
+        let id = crate::hid_util::physical_id_hash(keys.physical_key());
+        let migrations = bluetooth_slot_migrations(&[keys]);
+        assert_eq!(migrations.len(), 6);
+        assert_eq!(
+            migrations[0],
+            (format!("hid:{id:016x}:1"), format!("hid:{id:016x}:255"))
+        );
     }
 
     #[test]

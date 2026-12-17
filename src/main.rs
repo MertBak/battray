@@ -541,6 +541,10 @@ impl AppState {
         };
         if self.config.migrate_device_ids(&legacy_ids) {
             self.config.save();
+            let (lock, _) = &*self.shared;
+            if let Ok(mut ctrl) = lock.lock() {
+                ctrl.paused_devices.clone_from(&self.config.paused_devices);
+            }
         }
         apply_user_device_prefs(&mut all_devices, &self.config);
         let visible: Vec<DeviceBattery> = all_devices

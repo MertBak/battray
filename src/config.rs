@@ -342,6 +342,10 @@ impl AppConfig {
                     changed = true;
                 }
             }
+            if let Some(value) = self.paused_devices.remove(old) {
+                self.paused_devices.entry(new.clone()).or_insert(value);
+                changed = true;
+            }
             if let Some(value) = self.device_aliases.remove(old) {
                 self.device_aliases.entry(new.clone()).or_insert(value);
                 changed = true;

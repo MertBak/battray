@@ -80,6 +80,8 @@ The BatTray test suite uses protocol examples to exercise report decoding and de
 | Nothing Ear / CMF Buds | NT Link RFCOMM battery command on connected earbuds. The lower available earbud is displayed. [Device support][batteryhub] |
 | Android via Phone Link | Reads a recent, connected Start menu card locally. English and Japanese card formats are recognized. [Phone Link coverage][batteryhub] |
 
+For the Keychron M5/M6 8K wired interfaces (`3434:D048/D049`) and the documented Ultra-Link 8K receiver (`3434:D028`), BatTray validates the battery percentage in the 8K status report. Charging status on these interfaces is currently unknown. The SteelSeries Arctis Nova 5 and 5X receivers (`1038:2232/2253`) use a separate status layout.
+
 ### BatteryHub coverage still pending
 
 Dedicated Bluetooth protocols for AirPods/Beats and Soundcore remain separate from BatTray's standard Windows Bluetooth battery support. Other outstanding examples include Sony INZONE over USB serial, GameSir Cyclone Pro over its vendor BLE service, Turtle Beach Stealth 700 Gen 3, Jabra GN, additional Logitech and SteelSeries receiver revisions, and other model-specific keyboard and mouse protocols in BatteryHub's table. [Reference device list][batteryhub]
