@@ -6,6 +6,69 @@ use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 
 const LOGITECH_VID: u16 = 0x046D;
 
+/// HID++ software IDs are 1..=15. Replies echo the request's software ID,
+/// while device notifications use 0, and a reply to an earlier request carries
+/// that earlier request's software ID.
+const SW_ID_MASK: u8 = 0x0F;
+
+static NEXT_SW_ID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
+
+fn next_sw_id() -> u8 {
+    let id = NEXT_SW_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // Keep it in 1..=15 and advance the counter past 0 on wraparound.
+    (id % 15) + 1
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyMatch {
+    /// Reply to this request.
+    Reply,
+    /// Error reply (HID++ 1.0 0x8F or HID++ 2.0 0xFF) to this request.
+    Error,
+    /// Unrelated report: notification, or a late reply to another request.
+    Other,
+}
+
+/// Classifies an input report against the request that was just sent.
+///
+/// A reply echoes the device index, feature index and the full
+/// function/software-ID byte of its request. Matching only the function nibble
+/// would also accept notifications (software ID 0) and late replies to earlier
+/// requests, which can carry unrelated payload bytes.
+fn classify_reply(
+    resp: &[u8],
+    n: usize,
+    report_id: u8,
+    dev_idx: u8,
+    feat_idx: u8,
+    func_sw: u8,
+) -> ReplyMatch {
+    if n < 6 || resp.len() < 6 || resp[0] != report_id {
+        return ReplyMatch::Other;
+    }
+    // Some Bluetooth devices answer a request addressed to 0xFF with device
+    // index 0x00 (and the other way round), as Solaar also accounts for.
+    let same_device = resp[1] == dev_idx || (dev_idx == 0xFF && resp[1] == 0x00);
+    if !same_device {
+        return ReplyMatch::Other;
+    }
+    if resp[2] == 0x8F || resp[2] == 0xFF {
+        // HID++ 2.0 error: byte 3 = requested feature index, byte 4 = requested function/sw.
+        // HID++ 1.0 error: byte 3 = requested sub ID, byte 4 = requested address.
+        let expected_third = if resp[2] == 0xFF { feat_idx } else { func_sw };
+        return if resp[3] == expected_third && resp[4] == func_sw {
+            ReplyMatch::Error
+        } else {
+            ReplyMatch::Other
+        };
+    }
+    if resp[2] == feat_idx && resp[3] == func_sw {
+        ReplyMatch::Reply
+    } else {
+        ReplyMatch::Other
+    }
+}
+
 fn hidpp_exchange(
     handle: &HidHandle,
     report_id: u8,
@@ -15,6 +78,9 @@ fn hidpp_exchange(
     func_sw: u8,
     params: &[u8],
 ) -> Option<Vec<u8>> {
+    // Give every request its own software ID so a late reply to an earlier
+    // request can never be mistaken for this request's reply.
+    let func_sw = (func_sw & !SW_ID_MASK) | next_sw_id();
     let mut req = vec![0u8; report_len];
     req[0] = report_id;
     req[1] = dev_idx;
@@ -25,24 +91,19 @@ fn hidpp_exchange(
             req[4 + i] = p;
         }
     }
+    // Drop reports left over from earlier requests or notifications.
+    handle.flush_queue();
     if !handle.write_overlapped(&req, 150) {
         return None;
     }
 
     let mut resp = vec![0u8; report_len.max(20)];
-    for _ in 0..4 {
+    for _ in 0..8 {
         let n = handle.read_overlapped(&mut resp, 150)?;
-        if n < 6 {
-            continue;
-        }
-        // Ignore error packets (0x8F / 0xFF) unless it's for our dev_idx
-        if resp[1] == dev_idx {
-            if resp[2] == 0x8F || resp[2] == 0xFF {
-                return None;
-            }
-            if resp[2] == feat_idx && (resp[3] & 0xF0) == (func_sw & 0xF0) {
-                return Some(resp);
-            }
+        match classify_reply(&resp, n, report_id, dev_idx, feat_idx, func_sw) {
+            ReplyMatch::Reply => return Some(resp),
+            ReplyMatch::Error => return None,
+            ReplyMatch::Other => continue,
         }
     }
     None
@@ -418,6 +479,105 @@ pub fn poll_logitech(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reply(bytes: &[u8]) -> Vec<u8> {
+        let mut v = bytes.to_vec();
+        v.resize(20, 0);
+        v
+    }
+
+    #[test]
+    fn accepts_only_the_reply_to_this_request() {
+        // Unified battery getStatus on feature index 8, function 1, sw 5.
+        let ok = reply(&[0x11, 0xFF, 0x08, 0x15, 45, 4, 0]);
+        assert_eq!(
+            classify_reply(&ok, 20, 0x11, 0xFF, 0x08, 0x15),
+            ReplyMatch::Reply
+        );
+        // Bluetooth device answering 0xFF with device index 0x00.
+        let bt = reply(&[0x11, 0x00, 0x08, 0x15, 45, 4, 0]);
+        assert_eq!(
+            classify_reply(&bt, 20, 0x11, 0xFF, 0x08, 0x15),
+            ReplyMatch::Reply
+        );
+    }
+
+    #[test]
+    fn rejects_late_replies_and_notifications() {
+        // Late reply to an earlier request with software ID 4: same feature and
+        // function, different software ID. Previously accepted, and its payload
+        // (e.g. 0x0F) was shown as the battery percentage.
+        let stale = reply(&[0x11, 0xFF, 0x08, 0x14, 0x0F, 0x13, 0]);
+        assert_eq!(
+            classify_reply(&stale, 20, 0x11, 0xFF, 0x08, 0x15),
+            ReplyMatch::Other
+        );
+        // Notification (software ID 0).
+        let event = reply(&[0x11, 0xFF, 0x08, 0x10, 60, 4, 0]);
+        assert_eq!(
+            classify_reply(&event, 20, 0x11, 0xFF, 0x08, 0x15),
+            ReplyMatch::Other
+        );
+        // Different report ID or too short.
+        let short_id = reply(&[0x10, 0xFF, 0x08, 0x15, 45]);
+        assert_eq!(
+            classify_reply(&short_id, 7, 0x11, 0xFF, 0x08, 0x15),
+            ReplyMatch::Other
+        );
+        assert_eq!(
+            classify_reply(
+                &reply(&[0x11, 0xFF, 0x08, 0x15, 45, 4]),
+                5,
+                0x11,
+                0xFF,
+                0x08,
+                0x15
+            ),
+            ReplyMatch::Other
+        );
+        // Reply for another receiver slot.
+        let slot = reply(&[0x11, 0x02, 0x08, 0x15, 45, 4, 0]);
+        assert_eq!(
+            classify_reply(&slot, 20, 0x11, 0x01, 0x08, 0x15),
+            ReplyMatch::Other
+        );
+    }
+
+    #[test]
+    fn stale_root_lookup_is_not_taken_for_this_lookup() {
+        // Root getFeature reply for an earlier lookup (sw 3) must not be used
+        // as the feature index of the current lookup (sw 4).
+        let stale = reply(&[0x11, 0xFF, 0x00, 0x03, 0x07, 0, 0]);
+        assert_eq!(
+            classify_reply(&stale, 20, 0x11, 0xFF, 0x00, 0x04),
+            ReplyMatch::Other
+        );
+    }
+
+    #[test]
+    fn errors_only_count_for_this_request() {
+        // HID++ 2.0 error for this request: feature 8, function/sw 0x15.
+        let err = reply(&[0x11, 0xFF, 0xFF, 0x08, 0x15, 0x05]);
+        assert_eq!(
+            classify_reply(&err, 20, 0x11, 0xFF, 0x08, 0x15),
+            ReplyMatch::Error
+        );
+        // HID++ 2.0 error for an earlier request (sw 4) is ignored.
+        let old = reply(&[0x11, 0xFF, 0xFF, 0x08, 0x14, 0x05]);
+        assert_eq!(
+            classify_reply(&old, 20, 0x11, 0xFF, 0x08, 0x15),
+            ReplyMatch::Other
+        );
+    }
+
+    #[test]
+    fn software_ids_rotate_within_1_to_15() {
+        let ids: Vec<u8> = (0..40).map(|_| next_sw_id()).collect();
+        assert!(ids.iter().all(|id| (1..=15).contains(id)));
+        for w in ids.windows(2) {
+            assert_ne!(w[0], w[1]);
+        }
+    }
 
     #[test]
     fn voltage_curve_endpoints_and_midpoint() {
