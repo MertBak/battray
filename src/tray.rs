@@ -524,6 +524,11 @@ impl TrayManager {
                     AppendMenuW(dev_sub, MF_STRING | MF_GRAYED, 0, w.as_ptr());
                 } else {
                     for (idx, d) in all_devices.iter().take(16).enumerate() {
+                        if !d.has_stable_identity() {
+                            let label = to_wide(&d.name);
+                            AppendMenuW(dev_sub, MF_STRING | MF_GRAYED, 0, label.as_ptr());
+                            continue;
+                        }
                         let visible = !cfg.hidden_devices.contains(&d.id);
                         add_item(
                             dev_sub,

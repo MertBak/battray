@@ -84,10 +84,12 @@ fn merge_readings(first: DeviceBattery, second: DeviceBattery) -> DeviceBattery 
     };
     if !chosen.is_inactive()
         && !alternative.is_inactive()
-        && let Some(case) = alternative.battery_parts.and_then(|parts| parts.case)
+        && let Some(other) = alternative.battery_parts
     {
         let parts = chosen.battery_parts.get_or_insert_with(Default::default);
-        parts.case.get_or_insert(case);
+        parts.left = parts.left.or(other.left);
+        parts.right = parts.right.or(other.right);
+        parts.case = parts.case.or(other.case);
     }
     if detail(&chosen)
         && let Some((percent, charging)) =
@@ -312,7 +314,7 @@ impl DevicePoller {
         }));
 
         devices.extend(diagnostics::probe("Controllers", || {
-            controllers::poll_controllers(&hid_devices, blocked)
+            controllers::poll_controllers(&hid_devices)
         }));
         for bt in bluetooth::poll_bluetooth(blocked) {
             if bt.status == ChargeStatus::Disconnected
@@ -340,11 +342,13 @@ impl DevicePoller {
         self.legacy_ids.extend(bluetooth_migrations.iter().cloned());
         devices = deduplicate_physical_devices(devices);
 
-        devices.retain(|dev| !paused_canonical.contains(dev.id.as_str()));
+        devices.retain(|dev| {
+            !dev.has_stable_identity() || !paused_canonical.contains(dev.id.as_str())
+        });
         let mut emitted_paused = HashSet::new();
         for (id, name) in paused {
             let id = bluetooth_slots.get(id.as_str()).copied().unwrap_or(id);
-            if !emitted_paused.insert(id) {
+            if !crate::model::is_persistent_device_id(id) || !emitted_paused.insert(id) {
                 continue;
             }
             let name = paused.get(id).unwrap_or(name);
@@ -371,7 +375,7 @@ impl DevicePoller {
                 .or_insert(0) += 1;
         }
         for dev in &mut devices {
-            if dev.status == ChargeStatus::Paused {
+            if dev.status == ChargeStatus::Paused || !dev.has_stable_identity() {
                 continue;
             }
             let key = (dev.kind, normalize_device_name(&dev.name));
@@ -654,5 +658,30 @@ mod tests {
         assert!(!paused_hid(&HashSet::from([slot.as_str()]), key));
         let direct = format!("{receiver}:255");
         assert!(paused_hid(&HashSet::from([direct.as_str()]), key));
+    }
+    use crate::model::BatteryParts;
+
+    #[test]
+    fn audit_complementary_earbud_reports_keep_both_sides() {
+        let mut left = paused_placeholder("hid:buds", "Earbuds");
+        left.status = ChargeStatus::Discharging;
+        left.battery_parts = Some(BatteryParts {
+            left: Some((80, false)),
+            ..Default::default()
+        });
+        left.percent = Some(80);
+        let mut right = left.clone();
+        right.battery_parts = Some(BatteryParts {
+            right: Some((12, false)),
+            ..Default::default()
+        });
+        right.percent = Some(12);
+        let merged = merge_readings(left, right);
+        assert_eq!(
+            merged.battery_parts.and_then(|parts| parts.right),
+            Some((12, false)),
+            "the weaker earbud and its low-battery condition are lost"
+        );
+        assert_eq!(merged.percent, Some(12));
     }
 }

@@ -658,11 +658,12 @@ impl BatteryHistory {
             .copied()
             .filter(|&(t, _)| (cutoff_7d..=now_unix).contains(&t))
             .collect();
+        let cutoff_30d = now_unix.saturating_sub(THIRTY_DAYS_SECS);
         let events: Vec<_> = entry
             .charge_events
             .iter()
             .copied()
-            .filter(|&t| t <= now_unix)
+            .filter(|&t| (cutoff_30d..=now_unix).contains(&t))
             .collect();
         let weekly_charges = events
             .iter()
@@ -1462,5 +1463,43 @@ mod tests {
                 .samples_24h
         };
         assert_ne!(makestats(t + 3600), makestats(t + 12 * 3600));
+    }
+    #[test]
+    fn audit_average_expires_old_events_without_waiting_for_a_new_charge() {
+        let mut history = BatteryHistory::ephemeral();
+        let day = ONE_DAY_SECS;
+        let key = "device:example";
+        let kind = DeviceKind::Mouse;
+        history.record_and_compute(key, kind, "Mouse", day, Some(55), ChargeStatus::Charging);
+        history.record_and_compute(
+            key,
+            kind,
+            "Mouse",
+            day + 600,
+            Some(70),
+            ChargeStatus::Discharging,
+        );
+        history.record_and_compute(
+            key,
+            kind,
+            "Mouse",
+            4 * day,
+            Some(34),
+            ChargeStatus::Charging,
+        );
+        history.record_and_compute(
+            key,
+            kind,
+            "Mouse",
+            40 * day,
+            Some(25),
+            ChargeStatus::Discharging,
+        );
+        let stats = history.stats_for(key, kind, "Mouse", 40 * day);
+        assert_eq!(stats.weekly_charges, 0);
+        assert_eq!(
+            stats.avg_charge_days, None,
+            "39- and 36-day-old events still report an average"
+        );
     }
 }

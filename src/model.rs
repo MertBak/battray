@@ -135,6 +135,10 @@ pub struct DeviceBattery {
 }
 
 impl DeviceBattery {
+    pub fn has_stable_identity(&self) -> bool {
+        is_persistent_device_id(&self.id)
+    }
+
     pub fn is_charging(&self) -> bool {
         matches!(self.status, ChargeStatus::Charging)
     }
@@ -149,4 +153,9 @@ impl DeviceBattery {
     pub fn is_sleeping(&self) -> bool {
         matches!(self.status, ChargeStatus::Sleeping)
     }
+}
+
+// XInput only exposes a controller slot. Another controller can reuse it.
+pub fn is_persistent_device_id(id: &str) -> bool {
+    !id.starts_with("xinput:")
 }
