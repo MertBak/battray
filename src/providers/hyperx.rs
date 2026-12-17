@@ -345,12 +345,32 @@ fn cloud3s_read_value(opcode: u8, mut next: impl FnMut() -> Option<u8>) -> Optio
 fn cloud3s_query(handle: &HidHandle, out_len: usize, in_len: usize, opcode: u8) -> Option<u8> {
     let mut req = vec![0u8; out_len];
     req[..6].copy_from_slice(&[0x0C, 0x02, 0x03, 0x01, 0x00, opcode]);
-    if !handle.write_overlapped(&req, 250) {
-        return None;
+    // The 06BE dongle revision sometimes ignores output reports for GET
+    // commands; retrying the same bytes as a feature report matches
+    // HyperHeadset/HaloBattery (MertBak/battray#10).
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let wrote = if attempt > 1 {
+            handle.set_feature(&req)
+        } else {
+            handle.write_overlapped(&req, 250) || handle.set_feature(&req)
+        };
+        if !wrote {
+            return None;
+        }
+        let value = cloud3s_wait_reply(handle, in_len, opcode)?;
+        if value.is_some() || attempt >= 2 {
+            return value;
+        }
+        thread::sleep(Duration::from_millis(120));
     }
+}
+
+fn cloud3s_wait_reply(handle: &HidHandle, in_len: usize, opcode: u8) -> Option<Option<u8>> {
     let deadline = Instant::now() + Duration::from_millis(1500);
     let mut resp = vec![0u8; in_len];
-    cloud3s_read_value(opcode, || {
+    Some(cloud3s_read_value(opcode, || {
         loop {
             let remaining = deadline.checked_duration_since(Instant::now())?;
             let n = handle.read_overlapped(&mut resp, remaining.as_millis().max(1) as u32)?;
@@ -358,7 +378,7 @@ fn cloud3s_query(handle: &HidHandle, out_len: usize, in_len: usize, opcode: u8) 
                 return Some(value);
             }
         }
-    })
+    }))
 }
 
 fn read_cloud3s_battery(
