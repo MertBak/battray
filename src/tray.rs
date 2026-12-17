@@ -49,7 +49,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::config::{AppConfig, is_system_light_theme, promote_unconfigured_tray_icons};
 use crate::i18n::{connection_label, format_charge_eta, format_eta, format_percent, tr};
-use crate::icon::create_battery_icon;
+use crate::icon::{create_battery_icon, create_blank_icon};
 use crate::model::{ChargeStatus, DeviceBattery};
 use crate::taskbar_bar::is_fullscreen_game_active;
 use crate::updater::UpdateInfo;
@@ -109,6 +109,7 @@ pub const CMD_ACCENT_ROSE: u32 = 1089;
 pub const CMD_TOGGLE_GLASS: u32 = 1043;
 pub const CMD_TOGGLE_HIDE_SLEEPING: u32 = 1049;
 pub const CMD_TOGGLE_HIDE_DISCONNECTED: u32 = 1119;
+pub const CMD_TOGGLE_HIDE_TRAY: u32 = 1120;
 pub const CMD_SCALE_SMALL: u32 = 1090;
 pub const CMD_SCALE_NORMAL: u32 = 1091;
 pub const CMD_SCALE_LARGE: u32 = 1092;
@@ -234,7 +235,14 @@ impl TrayManager {
 
         let mut desired_uids: HashSet<u32> = HashSet::new();
 
-        if cfg.multi_icon_mode && !devices.is_empty() {
+        // Widget-only mode (issue #18): no notification-area icons at all. Balloons are
+        // still delivered through a permanently hidden placeholder icon, and the taskbar
+        // widget, its right-click menu, the hotkey and the settings flyout stay available.
+        if cfg.hide_tray_icons {
+            let placeholder = MULTI_UID_BASE + 31;
+            self.upsert_icon_hidden(placeholder);
+            desired_uids.insert(placeholder);
+        } else if cfg.multi_icon_mode && !devices.is_empty() {
             for (idx, dev) in devices.iter().take(6).enumerate() {
                 let uid = MULTI_UID_BASE + idx as u32;
                 desired_uids.insert(uid);
@@ -300,6 +308,43 @@ impl TrayManager {
                 return;
             }
             if let Some(old) = self.icons.insert(uid, ActiveIcon { hicon: new_hicon })
+                && !old.hicon.is_null()
+            {
+                DestroyIcon(old.hicon);
+            }
+        }
+    }
+
+    /// Adds a notification icon that Windows treats as hidden: a blank 1×1 icon with no
+    /// tooltip. Windows still accepts balloon notifications through it (issue #18), but
+    /// nothing is rendered in the notification area. Windows 11's "hidden icons" chevron
+    /// also stays empty because the icon has no visible content.
+    fn upsert_icon_hidden(&mut self, uid: u32) {
+        let hicon = create_blank_icon();
+        unsafe {
+            let mut nid: NOTIFYICONDATAW = zeroed();
+            nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = self.hwnd;
+            nid.uID = uid;
+            nid.uFlags = NIF_MESSAGE | NIF_ICON;
+            nid.uCallbackMessage = WM_APP_TRAY_CALLBACK;
+            nid.hIcon = hicon;
+
+            let first = if self.icons.contains_key(&uid) {
+                NIM_MODIFY
+            } else {
+                NIM_ADD
+            };
+            let second = if first == NIM_MODIFY {
+                NIM_ADD
+            } else {
+                NIM_MODIFY
+            };
+            if Shell_NotifyIconW(first, &nid) == 0 && Shell_NotifyIconW(second, &nid) == 0 {
+                DestroyIcon(hicon);
+                return;
+            }
+            if let Some(old) = self.icons.insert(uid, ActiveIcon { hicon })
                 && !old.hicon.is_null()
             {
                 DestroyIcon(old.hicon);

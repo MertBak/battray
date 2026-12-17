@@ -184,6 +184,7 @@ pub struct AppConfig {
     pub taskbar_offset_px: i32,
     pub taskbar_monitor: u8,
     pub multi_icon_mode: bool,
+    pub hide_tray_icons: bool,
     pub low_battery_notify: bool,
     pub low_battery_sound: bool,
     pub custom_sound_path: String,
@@ -229,6 +230,7 @@ impl Default for AppConfig {
             taskbar_offset_px: 0,
             taskbar_monitor: 0,
             multi_icon_mode: false,
+            hide_tray_icons: false,
             low_battery_notify: true,
             low_battery_sound: false,
             custom_sound_path: String::new(),
@@ -469,6 +471,9 @@ impl AppConfig {
                 "multi_icon_mode" => {
                     cfg.multi_icon_mode = v == "1" || v.eq_ignore_ascii_case("true")
                 }
+                "hide_tray_icons" => {
+                    cfg.hide_tray_icons = v == "1" || v.eq_ignore_ascii_case("true")
+                }
                 "low_battery_notify" => {
                     cfg.low_battery_notify = v == "1" || v.eq_ignore_ascii_case("true")
                 }
@@ -655,6 +660,10 @@ impl AppConfig {
         out.push_str(&format!(
             "multi_icon_mode={}\n",
             if self.multi_icon_mode { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
+            "hide_tray_icons={}\n",
+            if self.hide_tray_icons { 1 } else { 0 }
         ));
         out.push_str(&format!(
             "low_battery_notify={}\n",
@@ -1192,6 +1201,12 @@ mod tests {
         let fresh = AppConfig::parse_ini("poll_interval_secs=180\n");
         assert!(!fresh.autostart_initialized);
         assert!(fresh.auto_check_updates);
+        // Widget-only tray mode defaults off (issue #18) and round-trips.
+        assert!(!fresh.hide_tray_icons);
+        let mut hidden = fresh.clone();
+        hidden.hide_tray_icons = true;
+        let parsed = AppConfig::parse_ini(&hidden.to_ini());
+        assert!(parsed.hide_tray_icons);
 
         let mut initialized = fresh;
         initialized.autostart_initialized = true;

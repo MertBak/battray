@@ -187,7 +187,6 @@ pub fn create_battery_icon(
 ) -> HICON {
     let size = size.clamp(16, 64);
     let mut g = Grid16::new();
-
     let (bar_r, bar_g, bar_b) = battery_bar_rgb(percent, status);
     let bar_col = Rgba::new(bar_r, bar_g, bar_b, 255);
 
@@ -287,6 +286,12 @@ pub fn create_battery_icon(
     }
 
     build_hicon_from_grid(&g, size)
+}
+
+/// A fully transparent icon used as an invisible notification placeholder (issue #18):
+/// Windows shows nothing in the notification area but still accepts balloon notifications.
+pub fn create_blank_icon() -> HICON {
+    build_hicon_from_grid(&Grid16::new(), 16)
 }
 
 fn build_hicon_from_grid(grid: &Grid16, size: i32) -> HICON {
