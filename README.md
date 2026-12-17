@@ -56,7 +56,7 @@ Open a device card's details to pause or resume its battery queries, or open a G
 | **HyperX Headsets** | Cloud II Wireless (HP & Kingston), Cloud III S Wireless, Cloud Alpha Wireless, Cloud Alpha 2 Wireless, Cloud Flight Wireless | Direct HID (`0x06/0xFF/0xBB`, `0x0C`, `0x50`, `0x21`) |
 | **Logitech Wireless** | **Mice & Keyboards:** G Pro X Superlight / 2, G502 Lightspeed, G305, MX Master, MX Keys · **Headsets:** G535 (`0AC4`), G733, G435, PRO X 2 Lightspeed (Lightspeed / Bolt / Unifying) | HID++ 2.0 (`0x1004`, `0x1000`, `0x1001`) & Legacy Headset HID |
 | **Endgame Gear / Finalmouse / Apple / NuPhy / Akko / Keychron** | **Mice:** Endgame Gear (`OP1w 4k`, `XM2w 4k`, `XM2we`), Finalmouse (`UltralightX` 2.4 GHz & wired), Keychron (`M2`/`M3`/`M4`/`M6`/`M7` 2.4 GHz), Apple Magic Mouse / Trackpad · **Keyboards:** Apple Magic Keyboard, NuPhy (`0x19F5`), Keychron 2.4 GHz keyboards, Akko / MonsGeek / EPOMAKER (`VID 3151` 2.4 GHz) | Direct Vendor HID (`0x3367`, `0x361D`, `0x05AC`/`0x004C`, `0x19F5`, `0x3151`, `0x3434`) |
-| **Controllers (PlayStation / Xbox / Switch)** | Sony DualSense (`0CE6`), DualSense Edge (`0DF2`), DualShock 4 (`05C4`/`09CC`), Xbox Wireless Controller (2.4 GHz XInput & BLE GATT), Nintendo Switch Pro Controller (`057E:2009`) | Overlapped HID + XInput + BLE GATT |
+| **Controllers (PlayStation / Xbox / Switch)** | Sony DualSense (`0CE6`), DualSense Edge (`0DF2`), DualShock 4 (`05C4`/`09CC`), Xbox Wireless Controller (2.4 GHz XInput & BLE GATT), Nintendo Switch Pro Controller (`057E:2009`), GameSir G7 Pro 8K / Cyclone 2 (`3537` GameSir Connect) | Overlapped HID + XInput + BLE GATT |
 | **Bluetooth Classic (HFP)** | AirPods, Galaxy Buds, Sony WH/WF series, JBL, Bose, Sennheiser, and any HFP battery-reporting audio device | Windows PnP `DEVPKEY_Bluetooth_Battery` |
 | **Bluetooth LE (GATT)** | Xbox Wireless Controllers, BLE mice, Keychron & BLE keyboards, BLE earbuds | Native `bluetoothapis.dll` GATT Battery Service (`0x180F` / `0x2A19`) |
 
@@ -76,7 +76,7 @@ Open a device card's details to pause or resume its battery queries, or open a G
 > Check **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)** for the full brand & protocol matrix or open **Settings (`⚙`) → Report Device** in BatTray to prepare a support request.
 
 ### Download & Run
-1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.12.7-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
+1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.12.8-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
    - **Scoop:** `scoop bucket add battray https://github.com/MertBak/battray` then `scoop install battray`
    - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.

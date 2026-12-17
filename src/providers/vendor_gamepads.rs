@@ -92,6 +92,42 @@ fn read_g7_pro(device: &HidDeviceEntry) -> Option<Reading> {
     })
 }
 
+/// The GameSir Cyclone 2 on its 2.4 GHz dongle (issue #14, confirmed against BatteryDeck
+/// and GameSir Connect) shares the `FFF0:0040` Connect collection with the G7 Pro 8K family
+/// but streams its status after the heartbeat `0F F2` instead: charge state in byte 35
+/// (0 discharging, 2 full, other charging) and the level in byte 36.
+fn parse_cyclone2_report(report: &[u8]) -> Option<(u8, ChargeStatus)> {
+    if report.len() != 64 || report[0] != 0x12 || report[36] > 100 {
+        return None;
+    }
+    // The pad keeps streaming while idle: only reject a report whose stick block is empty,
+    // so an unpaired dongle's all-zero frame never reads as 0 %.
+    if report[1..5].iter().all(|&byte| byte == 0) {
+        return None;
+    }
+    let status = match report[35] {
+        0 => ChargeStatus::Discharging,
+        2 => ChargeStatus::Full,
+        _ => ChargeStatus::Charging,
+    };
+    Some((report[36], status))
+}
+
+fn read_cyclone2(device: &HidDeviceEntry) -> Option<Reading> {
+    if (device.usage_page, device.usage) != (0xFFF0, 0x0040)
+        || (device.input_len, device.output_len) != (64, 64)
+    {
+        return None;
+    }
+    let handle = HidHandle::open_rw_overlapped(&device.path)?;
+    let mut heartbeat = [0; 64];
+    heartbeat[..2].copy_from_slice(&[0x0F, 0xF2]);
+    interrupt_query(&handle, &heartbeat, &mut [0; 64], 400, |report| {
+        parse_cyclone2_report(report)
+            .map(|(percent, status)| (Some(percent), status, ConnectionType::Wireless24G))
+    })
+}
+
 fn vendor_8bitdo_value(report: &[u8], command: u8, count: u8) -> Option<u8> {
     let [2, 4, 4, 0, echo, 1, size, ..] = report else {
         return None;
@@ -227,6 +263,10 @@ pub(super) fn poll(entries: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut devices = Vec::new();
     for dev in entries {
         let (name, read) = match (dev.vid, dev.pid) {
+            (0x3537, 0x100B) => (
+                "GameSir Cyclone 2",
+                read_cyclone2 as fn(&HidDeviceEntry) -> Option<Reading>,
+            ),
             (0x3537, pid) => {
                 let Some(name) = gamesir_g7_pro_name(pid) else {
                     continue;
@@ -281,6 +321,39 @@ pub(super) fn poll(entries: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cyclone2_decodes_status_and_rejects_the_unpaired_frame() {
+        let mut report = [0; 64];
+        report[0] = 0x12;
+        report[1..5].fill(0x80);
+        report[35] = 0;
+        report[36] = 35;
+        assert_eq!(
+            parse_cyclone2_report(&report),
+            Some((35, ChargeStatus::Discharging))
+        );
+        report[35] = 2;
+        report[36] = 100;
+        assert_eq!(
+            parse_cyclone2_report(&report),
+            Some((100, ChargeStatus::Full))
+        );
+        report[35] = 1;
+        report[36] = 72;
+        assert_eq!(
+            parse_cyclone2_report(&report),
+            Some((72, ChargeStatus::Charging))
+        );
+        report[36] = 101;
+        assert_eq!(parse_cyclone2_report(&report), None);
+        report[36] = 50;
+        report[0] = 0;
+        assert_eq!(parse_cyclone2_report(&report), None);
+        report[0] = 0x12;
+        report[1..5].fill(0);
+        assert_eq!(parse_cyclone2_report(&report), None);
+    }
 
     #[test]
     fn ultimate_two_requires_new_firmware_length() {
