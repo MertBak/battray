@@ -16,9 +16,13 @@ static NEXT_SW_ID: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 fn next_sw_id() -> u8 {
     use std::sync::atomic::Ordering::Relaxed;
 
-    NEXT_SW_ID
-        .fetch_update(Relaxed, Relaxed, |id| Some(id % 15 + 1))
-        .expect("software ID update always succeeds")
+    let mut id = NEXT_SW_ID.load(Relaxed);
+    loop {
+        match NEXT_SW_ID.compare_exchange_weak(id, id % 15 + 1, Relaxed, Relaxed) {
+            Ok(_) => return id,
+            Err(current) => id = current,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
