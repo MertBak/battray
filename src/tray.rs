@@ -485,6 +485,7 @@ impl TrayManager {
         all_devices: &[DeviceBattery],
         available_update: Option<&UpdateInfo>,
         checking_updates: bool,
+        installing_update: bool,
     ) -> u32 {
         let s = tr();
         unsafe {
@@ -499,7 +500,11 @@ impl TrayManager {
                 AppendMenuW(menu, flags, id as usize, w.as_ptr());
             };
 
-            if let Some(info) = available_update {
+            if installing_update {
+                let label = to_wide(s.menu_installing_update);
+                AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, label.as_ptr());
+                AppendMenuW(hmenu, MF_SEPARATOR, 0, null_mut());
+            } else if let Some(info) = available_update.filter(|_| !checking_updates) {
                 let label = format!("{} ({})", s.menu_update_available, info.tag);
                 add_item(hmenu, CMD_OPEN_UPDATE, &label, false);
                 AppendMenuW(hmenu, MF_SEPARATOR, 0, null_mut());
@@ -532,7 +537,7 @@ impl TrayManager {
                 AppendMenuW(hmenu, MF_POPUP, dev_sub as usize, dev_label.as_ptr());
             }
 
-            if checking_updates {
+            if checking_updates || installing_update {
                 let w = to_wide(s.menu_checking_updates);
                 AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, w.as_ptr());
             } else {

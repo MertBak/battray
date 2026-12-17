@@ -1,5 +1,5 @@
 #define MyAppName "BatTray"
-#define MyAppVersion "2.11.1"
+#define MyAppVersion "2.12.0"
 #define MyAppPublisher "MertBak"
 #define MyAppURL "https://github.com/MertBak/battray"
 #define MyAppExeName "BatTray.exe"
@@ -44,23 +44,28 @@ Source: "..\target\release\battray.exe"; DestDir: "{app}"; DestName: "{#MyAppExe
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon; Check: not IsBatTrayUpdate
 
 [Registry]
 Root: HKCU; Subkey: "Software\BatTray"; ValueType: dword; ValueName: "InstallerAutostartConfigured"; ValueData: "1"; Flags: uninsdeletevalue
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "BatTray"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "BatTray"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart; Check: not IsBatTrayUpdate
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function IsBatTrayUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:BATTRAYUPDATE|0}') = '1';
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   RunValue: String;
   ExePath: String;
   RunKey: String;
 begin
-  if (CurStep = ssPostInstall) and not WizardIsTaskSelected('autostart') then
+  if (CurStep = ssPostInstall) and not IsBatTrayUpdate and not WizardIsTaskSelected('autostart') then
   begin
     RunKey := 'Software\Microsoft\Windows\CurrentVersion\Run';
     ExePath := ExpandConstant('{app}\{#MyAppExeName}');

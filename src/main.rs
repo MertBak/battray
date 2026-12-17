@@ -96,13 +96,15 @@ use tray::{
     CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
-    UpdateCheckResult, UpdateInfo, apply_staged_update, check_for_update, cleanup_old_binary,
-    is_update_check_due, open_url_in_browser, signal_update_ready,
+    InstallResult, UpdateCheckResult, UpdateInfo, apply_staged_update, check_for_update,
+    cleanup_old_binary, install_update, is_update_check_due, open_url_in_browser,
+    signal_update_ready,
 };
 
 const WM_APP_POLL_DONE: u32 = 0x8000 + 2;
 const WM_APP_BAR_ZORDER: u32 = 0x8000 + 3;
 const WM_APP_UPDATE_RESULT: u32 = 0x8000 + 4;
+const WM_APP_SELF_UPDATE_DONE: u32 = 0x8000 + 5;
 const WM_APP_DEVICE_REPORT: u32 = 0x8000 + 6;
 const NIN_SELECT: u32 = 0x0400;
 const NIN_KEYSELECT: u32 = 0x0401;
@@ -183,6 +185,8 @@ struct AppState {
     shared: Arc<(Mutex<PollControl>, Condvar)>,
     update_slot: Arc<Mutex<Option<(bool, UpdateCheckResult)>>>,
     available_update: Option<UpdateInfo>,
+    install_slot: Arc<Mutex<Option<InstallResult>>>,
+    update_installing: bool,
     update_retry_at: Option<Instant>,
     update_checking: bool,
     report_pending: bool,
@@ -217,7 +221,7 @@ fn bar_devices_for(visible: &[DeviceBattery], config: &AppConfig) -> Vec<DeviceB
 
 impl AppState {
     fn start_update_check(&mut self, hwnd: HWND, manual: bool, delay_secs: u64) {
-        if self.update_checking {
+        if self.update_checking || self.update_installing {
             return;
         }
         self.update_checking = true;
@@ -257,7 +261,9 @@ impl AppState {
                 let title = format!("{} ({})", s.update_avail_title, info.tag);
                 self.update_retry_at = None;
                 if manual {
-                    open_url_in_browser(&info.release_url);
+                    if let Some(popup) = &mut self.popup {
+                        popup.show_settings();
+                    }
                 } else if !(self.config.quiet_in_games && taskbar_bar::is_fullscreen_game_active())
                 {
                     self.last_balloon_release_url = Some(info.release_url.clone());
@@ -287,6 +293,44 @@ impl AppState {
         }
         self.apply_latest_to_ui();
     }
+    fn start_install_update(&mut self, hwnd: HWND) {
+        if self.update_checking || self.update_installing {
+            return;
+        }
+        let Some(info) = self.available_update.clone() else {
+            return;
+        };
+        self.update_installing = true;
+        self.apply_latest_to_ui();
+        let slot = Arc::clone(&self.install_slot);
+        let hwnd_raw = hwnd as usize;
+        thread::spawn(move || {
+            let result = install_update(&info);
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(result);
+            }
+            unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_SELF_UPDATE_DONE, 0, 0) };
+        });
+    }
+
+    fn finish_install_update(&mut self, hwnd: HWND) {
+        self.update_installing = false;
+        let result = self
+            .install_slot
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if matches!(result, Some(InstallResult::Restarting)) {
+            self.handle_command(hwnd, CMD_EXIT, None);
+        } else {
+            let s = tr();
+            self.last_balloon_release_url = None;
+            self.tray
+                .show_info_balloon(s.update_install_failed_title, s.update_install_failed_body);
+            self.apply_latest_to_ui();
+        }
+    }
+
     fn trigger_refresh(&self) {
         let (lock, cv) = &*self.shared;
         if let Ok(mut ctrl) = lock.lock() {
@@ -469,6 +513,7 @@ impl AppState {
                 self.hotkey_registered,
                 self.available_update.as_ref(),
                 self.update_checking,
+                self.update_installing,
                 taskbar_bar::taskbar_monitor_count(),
             );
         }
@@ -484,6 +529,7 @@ impl AppState {
             &devices,
             self.available_update.as_ref(),
             self.update_checking,
+            self.update_installing,
         );
         let device_id = (CMD_TOGGLE_DEVICE_BASE..=CMD_TOGGLE_DEVICE_MAX)
             .contains(&cmd)
@@ -501,11 +547,7 @@ impl AppState {
                     popup.show_settings();
                 }
             }
-            CMD_OPEN_UPDATE => {
-                if let Some(info) = &self.available_update {
-                    open_url_in_browser(&info.release_url);
-                }
-            }
+            CMD_OPEN_UPDATE => self.start_install_update(hwnd),
             CMD_REPORT_DEVICE => self.request_report(ReportTarget::All),
             CMD_REPORT_SELECTED_DEVICE => {
                 let (lock, _) = &*self.shared;
@@ -1531,6 +1573,8 @@ fn main() {
             shared: Arc::clone(&shared),
             update_slot: Arc::new(Mutex::new(None)),
             available_update: None,
+            install_slot: Arc::new(Mutex::new(None)),
+            update_installing: false,
             update_retry_at: None,
             update_checking: false,
             report_pending: false,
@@ -1761,6 +1805,7 @@ unsafe extern "system" fn host_wnd_proc(
                 msg,
                 WM_APP_POLL_DONE
                     | WM_APP_UPDATE_RESULT
+                    | WM_APP_SELF_UPDATE_DONE
                     | WM_APP_DEVICE_REPORT
                     | WM_APP_POPUP_DEVICE_ACTION
                     | WM_APP_BAR_ZORDER
@@ -1855,6 +1900,10 @@ fn dispatch_host_message(
             app.handle_update_result();
             0
         }
+        WM_APP_SELF_UPDATE_DONE => {
+            app.finish_install_update(hwnd);
+            0
+        }
         WM_APP_BAR_ZORDER => {
             if let Some(ref mut bar) = app.bar {
                 bar.reassert_zorder();
@@ -1879,7 +1928,17 @@ fn dispatch_host_message(
                 WM_MBUTTONUP => app.trigger_refresh(),
                 NIN_BALLOONUSERCLICK => {
                     if let Some(url) = app.last_balloon_release_url.take() {
-                        open_url_in_browser(&url);
+                        if app
+                            .available_update
+                            .as_ref()
+                            .is_some_and(|info| info.release_url == url)
+                        {
+                            if let Some(popup) = &mut app.popup {
+                                popup.show_settings();
+                            }
+                        } else {
+                            open_url_in_browser(&url);
+                        }
                     }
                 }
                 _ => {}

@@ -32,7 +32,7 @@ BatTray ships as a standalone native executable with one dependency, `windows-sy
 
 - **Native Full, Compact, Text-Only & Monochrome Taskbar Widget (Hover Tooltip + Scale + Pill Bg + Multi-Monitor + Left/Right + Critical Pulse + Hide Sleeping)**: Docked directly inside `Shell_TrayWnd` (`WS_CHILD | WS_EX_LAYERED` + `UpdateLayeredWindow`) with per-pixel transparency — hover any chip for an instant non-activating **device & ETA tooltip**, switch between **Full**, **Compact**, and **Text-Only** (`%`) styles, adjust **Widget Scale** (**Small / Normal / Large**), toggle **Taskbar Pill Background**, enable **Monochrome** mode, **hide sleeping devices from the taskbar**, pick **Left/Right** placement & monitor, and get a **pulsing critical alert** for active devices at `<= 10%`. On narrow docks, the widget displays as many complete entries as fit.
 - **Redesigned Tabbed Windows 11 Fluent Flyout, Expandable History Stats, Charging & Discharge ETA**: Press **`Ctrl + Alt + B`** (or left-click the widget) to view **discharge ETA**, **charging ETA**, **Since Last Charge**, **drain rate** (`~1.3%/h`), **mini sparklines**, and click **`▾`** on any card to expand a larger **24h / 7d battery chart**, **daily average drain** (`%/day`), and **weekly charge count** (`7d charges`). Switch to **`⚙`** for clean **Appearance / Notifications / System** tabs.
-- **Update checks, settings backup and diagnostics.** The optional background check opens the official release page through its notification. Use the same channel that installed BatTray to apply an update. Export or import `config.ini` from Settings → System, or run `--diagnostics` for troubleshooting.
+- **Update checks, settings backup and diagnostics.** The optional background check notifies you when an update is available. Install it from BatTray settings. Export or import `config.ini` from Settings → System, or run `--diagnostics` for troubleshooting.
 - **Optional Laptop & USB UPS Support**: Enable **Laptop / UPS Battery** in **Settings → System** (off by default) to monitor built-in laptop batteries (`GetSystemPowerStatus`) and USB HID Power (`0x84`) UPS units alongside your wireless gear.
 - **OBS / Stream Deck / Rainmeter JSON Export & Hybrid Polling**: Run `battray.exe --probe --json` or enable live `%APPDATA%\BatTray\status.json` export in Settings for overlays and automation. Defaults to a battery-friendly **180-second** interval paired with instant PnP/wake refreshes.
 - **Smart Notifications, Custom `.wav` Sound, Themes, Accent Colors & 8 Languages**: Customize thresholds per device, get **Device Connected / Charging Started** toasts, **repeating critical alerts (`<= 10%`, every 5m)**, pick a **custom `.wav` alert sound**, switch flyout theme (**Auto / Dark / Light / OLED**), pick an **Accent Color** (**Auto / Cyan / Purple / Green / Orange / Rose**), toggle **Acrylic Glass Effect**, toggle **Quiet Mode in Fullscreen Games**, switch language live (**Auto / English / Türkçe / Deutsch / Español / Русский / 日本語 / 简体中文**), or toggle **Start with Windows**.
@@ -76,7 +76,7 @@ Open a device card's details to pause or resume its battery queries, or open a G
 > Check **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)** for the full brand & protocol matrix or open **Settings (`⚙`) → Report Device** in BatTray to prepare a support request.
 
 ### Download & Run
-1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.11.1-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
+1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.12.0-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
    - **Scoop:** `scoop bucket add battray https://github.com/MertBak/battray` then `scoop install battray`
    - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.
@@ -84,9 +84,14 @@ Open a device card's details to pause or resume its battery queries, or open a G
 
 ### Updating BatTray
 
-- **rustyfiles Add-on Store** — Update BatTray from the Add-on Store.
-- **Scoop** — Run `scoop update battray`.
-- **Installer or portable ZIP** — Download the matching package from [GitHub Releases](https://github.com/MertBak/battray/releases), verify it against `SHA256SUMS.txt` and install or replace it manually.
+Open **Settings → System → Check for Updates**, then click **Download Update**. BatTray downloads and verifies the update, installs it and restarts. Background checks only notify you.
+
+- **rustyfiles Add-on Store** — BatTray installs the new version alongside the existing copy, then switches the add-on’s installed version after the new copy starts.
+- **Scoop** — BatTray hands the update to Scoop and relaunches from Scoop’s current installation.
+- **Windows installer** — BatTray runs the verified installer silently into the existing folder.
+- **Portable** — BatTray replaces the executable in place and restores the old copy if the new version fails to initialize.
+
+If you’re running v2.11.1 or an earlier build without this button behavior, install v2.12.0 once using your existing channel.
 
 ### Controls
 - **Left-click** or **`Ctrl + Alt + B`**: Open / close detailed battery flyout card (click any card to pin it to the tray icon; click the device icon badge to cycle its icon type; use `↑` `↓` `✎` `✕` for quick reorder/rename/hide; click `▾` for 24h/7d charts, average charge cycle, and battery wear trend; click `⚙` for in-app Settings)

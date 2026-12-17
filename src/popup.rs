@@ -295,6 +295,7 @@ struct PopupState {
     hotkey_active: bool,
     available_update: Option<UpdateInfo>,
     checking_updates: bool,
+    installing_update: bool,
     monitor_count: usize,
     last_updated: String,
     visible: bool,
@@ -387,6 +388,7 @@ impl PopupWindow {
                 hotkey_active,
                 available_update: None,
                 checking_updates: false,
+                installing_update: false,
                 monitor_count: monitor_count.max(1),
                 last_updated: String::from("--:--:--"),
                 visible: false,
@@ -438,6 +440,7 @@ impl PopupWindow {
         hotkey_active: bool,
         available_update: Option<&UpdateInfo>,
         checking_updates: bool,
+        installing_update: bool,
         monitor_count: usize,
     ) {
         let style = {
@@ -450,6 +453,7 @@ impl PopupWindow {
             state.hotkey_active = hotkey_active;
             state.available_update = available_update.cloned();
             state.checking_updates = checking_updates;
+            state.installing_update = installing_update;
             state.monitor_count = monitor_count.max(1);
             state.visible.then(|| {
                 (
@@ -3680,9 +3684,16 @@ unsafe fn paint_settings_view(
             theme,
             s,
         );
-        if let Some(ref info) = state.available_update {
+        if state.installing_update || state.checking_updates {
+            let label = if state.installing_update {
+                s_tr.menu_installing_update
+            } else {
+                s_tr.menu_checking_updates
+            };
+            draw_pill_btn(mem_dc, &upd_btn, label, false, false, theme, s);
+        } else if let Some(ref info) = state.available_update {
             let lbl = format!("{} ({})", s_tr.menu_update_available, info.tag);
-            let idx = push_hit(&mut state.setting_hits, upd_btn, CMD_OPEN_UPDATE, true);
+            let idx = push_hit(&mut state.setting_hits, upd_btn, CMD_OPEN_UPDATE, false);
             draw_pill_btn(
                 mem_dc,
                 &upd_btn,
@@ -3693,11 +3704,7 @@ unsafe fn paint_settings_view(
                 s,
             );
         } else {
-            let lbl = if state.checking_updates {
-                s_tr.menu_checking_updates
-            } else {
-                s_tr.menu_check_updates
-            };
+            let lbl = s_tr.menu_check_updates;
             let idx = push_hit(&mut state.setting_hits, upd_btn, CMD_CHECK_UPDATES, false);
             draw_pill_btn(
                 mem_dc,
@@ -3764,6 +3771,7 @@ mod tests {
             hotkey_active: false,
             available_update: None,
             checking_updates: false,
+            installing_update: false,
             monitor_count: 1,
             last_updated: String::new(),
             visible: false,

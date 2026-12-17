@@ -1,12 +1,14 @@
 use std::ffi::{OsString, c_void};
 use std::fs;
+use std::io::Write;
 use std::mem::size_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Networking::WinHttp::{
@@ -16,12 +18,17 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
     WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
+use windows_sys::Win32::Security::Cryptography::{
+    BCRYPT_PAD_PKCS1, BCRYPT_PKCS1_PADDING_INFO, BCRYPT_RSA_ALGORITHM, BCRYPT_RSAPUBLIC_BLOB,
+    BCRYPT_SHA256_ALGORITHM, BCryptCloseAlgorithmProvider, BCryptDestroyKey, BCryptHash,
+    BCryptImportKeyPair, BCryptOpenAlgorithmProvider, BCryptVerifySignature,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, OpenProcess, PROCESS_SYNCHRONIZE,
-    SetEvent, WaitForMultipleObjects, WaitForSingleObject,
+    CREATE_NO_WINDOW, CreateEventW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess,
+    PROCESS_SYNCHRONIZE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -369,6 +376,373 @@ pub fn open_url_in_browser(url: &str) -> bool {
     }
 }
 
+fn parse_sha256sums(text: &str, asset: &str) -> Option<String> {
+    let mut result = None;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        let Some(file) = parts.next() else {
+            continue;
+        };
+        if file.eq_ignore_ascii_case(asset)
+            && parts.next().is_none()
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && result.replace(hash.to_ascii_lowercase()).is_some()
+        {
+            return None;
+        }
+    }
+    result
+}
+
+fn parse_https_url(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if !matches!(
+        host,
+        "github.com"
+            | "release-assets.githubusercontent.com"
+            | "objects.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+    ) {
+        return None;
+    }
+    Some((host, path))
+}
+
+fn download_https_bytes(session: &WinHttpHandle, url: &str, max_bytes: usize) -> Option<Vec<u8>> {
+    let mut current_url = url.to_string();
+    for _ in 0..5 {
+        let (host, path) = parse_https_url(&current_url)?;
+        let host_w = to_wide(host);
+        let method_w = to_wide("GET");
+        let path_w = to_wide(path);
+
+        let connect = WinHttpHandle::new(unsafe {
+            WinHttpConnect(
+                session.as_raw(),
+                host_w.as_ptr(),
+                INTERNET_DEFAULT_HTTPS_PORT,
+                0,
+            )
+        })?;
+        let request = WinHttpHandle::new(unsafe {
+            WinHttpOpenRequest(
+                connect.as_raw(),
+                method_w.as_ptr(),
+                path_w.as_ptr(),
+                null(),
+                null(),
+                null(),
+                WINHTTP_FLAG_SECURE,
+            )
+        })?;
+
+        let disable_redirects: u32 = WINHTTP_DISABLE_REDIRECTS;
+        if unsafe {
+            WinHttpSetOption(
+                request.as_raw(),
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                (&raw const disable_redirects).cast(),
+                size_of::<u32>() as u32,
+            )
+        } == 0
+        {
+            return None;
+        }
+
+        if unsafe { WinHttpSendRequest(request.as_raw(), null(), 0, null(), 0, 0, 0) } == 0 {
+            return None;
+        }
+        if unsafe { WinHttpReceiveResponse(request.as_raw(), null_mut()) } == 0 {
+            return None;
+        }
+
+        let mut status: u32 = 0;
+        let mut status_len = size_of::<u32>() as u32;
+        let status_ok = unsafe {
+            WinHttpQueryHeaders(
+                request.as_raw(),
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                null(),
+                &mut status as *mut u32 as *mut c_void,
+                &mut status_len,
+                null_mut(),
+            )
+        } != 0;
+        if !status_ok {
+            return None;
+        }
+
+        if (300..400).contains(&status) {
+            let mut buf = [0u16; 4096];
+            let mut buf_bytes = (buf.len() * size_of::<u16>()) as u32;
+            let loc_ok = unsafe {
+                WinHttpQueryHeaders(
+                    request.as_raw(),
+                    WINHTTP_QUERY_LOCATION,
+                    null(),
+                    buf.as_mut_ptr() as *mut c_void,
+                    &mut buf_bytes,
+                    null_mut(),
+                )
+            } != 0;
+            if !loc_ok || buf_bytes == 0 {
+                return None;
+            }
+            let u16_len = (buf_bytes as usize / size_of::<u16>()).min(buf.len());
+            let next_url = String::from_utf16_lossy(&buf[..u16_len])
+                .trim_end_matches('\0')
+                .to_string();
+            current_url = next_url;
+            continue;
+        }
+
+        if status != 200 {
+            return None;
+        }
+
+        let mut body = Vec::new();
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            let mut read_bytes = 0u32;
+            let ok = unsafe {
+                WinHttpReadData(
+                    request.as_raw(),
+                    chunk.as_mut_ptr() as *mut c_void,
+                    chunk.len() as u32,
+                    &mut read_bytes,
+                )
+            } != 0;
+            if !ok {
+                return None;
+            }
+            if read_bytes == 0 {
+                break;
+            }
+            if body.len().saturating_add(read_bytes as usize) > max_bytes {
+                return None;
+            }
+            body.extend_from_slice(&chunk[..read_bytes as usize]);
+        }
+        return Some(body);
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+pub enum InstallResult {
+    Restarting,
+    Failed,
+}
+
+const UPDATE_PUBLIC_KEY: &[u8] = include_bytes!("../assets/update-key.bin");
+
+fn sha256(data: &[u8]) -> Option<[u8; 32]> {
+    let mut provider = null_mut();
+    let mut digest = [0; 32];
+    unsafe {
+        if BCryptOpenAlgorithmProvider(&mut provider, BCRYPT_SHA256_ALGORITHM, null(), 0) < 0 {
+            return None;
+        }
+        let status = BCryptHash(
+            provider,
+            null(),
+            0,
+            data.as_ptr(),
+            data.len() as u32,
+            digest.as_mut_ptr(),
+            digest.len() as u32,
+        );
+        BCryptCloseAlgorithmProvider(provider, 0);
+        (status >= 0).then_some(digest)
+    }
+}
+
+fn verify_update_manifest(tag: &str, manifest: &[u8], signature: &[u8]) -> bool {
+    let mut payload = format!("BatTray-Update {tag}\n").into_bytes();
+    payload.extend_from_slice(manifest);
+    let Some(digest) = sha256(&payload) else {
+        return false;
+    };
+    let mut provider = null_mut();
+    let mut key = null_mut();
+    unsafe {
+        if BCryptOpenAlgorithmProvider(&mut provider, BCRYPT_RSA_ALGORITHM, null(), 0) < 0 {
+            return false;
+        }
+        let imported = BCryptImportKeyPair(
+            provider,
+            null_mut(),
+            BCRYPT_RSAPUBLIC_BLOB,
+            &mut key,
+            UPDATE_PUBLIC_KEY.as_ptr(),
+            UPDATE_PUBLIC_KEY.len() as u32,
+            0,
+        ) >= 0;
+        let padding = BCRYPT_PKCS1_PADDING_INFO {
+            pszAlgId: BCRYPT_SHA256_ALGORITHM,
+        };
+        let verified = imported
+            && BCryptVerifySignature(
+                key,
+                (&raw const padding).cast(),
+                digest.as_ptr(),
+                digest.len() as u32,
+                signature.as_ptr(),
+                signature.len() as u32,
+                BCRYPT_PAD_PKCS1,
+            ) >= 0;
+        if imported {
+            BCryptDestroyKey(key);
+        }
+        BCryptCloseAlgorithmProvider(provider, 0);
+        verified
+    }
+}
+
+fn trusted_download(info: &UpdateInfo, with_setup: bool) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+    if !is_safe_tag(&info.tag) || !is_newer_version(current_version(), &info.tag) {
+        return None;
+    }
+    let ua = to_wide(&format!("BatTray/{}", current_version()));
+    let session = WinHttpHandle::new(unsafe {
+        WinHttpOpen(
+            ua.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            null(),
+            null(),
+            0,
+        )
+    })?;
+    if unsafe { WinHttpSetTimeouts(session.as_raw(), 5_000, 10_000, 10_000, 30_000) } == 0 {
+        return None;
+    }
+    let base = format!(
+        "https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/download/{}",
+        info.tag
+    );
+    let manifest = download_https_bytes(&session, &format!("{base}/SHA256SUMS.txt"), 16 * 1024)?;
+    let signature = download_https_bytes(&session, &format!("{base}/SHA256SUMS.txt.sig"), 1024)?;
+    if !verify_update_manifest(&info.tag, &manifest, &signature) {
+        return None;
+    }
+    let manifest = std::str::from_utf8(&manifest).ok()?;
+    let binary = verified_asset(&session, &base, manifest, "battray.exe")?;
+    let setup = if with_setup {
+        Some(verified_asset(
+            &session,
+            &base,
+            manifest,
+            "BatTray-Setup.exe",
+        )?)
+    } else {
+        None
+    };
+    Some((binary, setup))
+}
+
+fn verified_asset(
+    session: &WinHttpHandle,
+    base: &str,
+    manifest: &str,
+    name: &str,
+) -> Option<Vec<u8>> {
+    let expected = parse_sha256sums(manifest, name)?;
+    let bytes = download_https_bytes(session, &format!("{base}/{name}"), 32 * 1024 * 1024)?;
+    if !bytes.starts_with(b"MZ") {
+        return None;
+    }
+    let actual: String = sha256(&bytes)?
+        .into_iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    (actual == expected).then_some(bytes)
+}
+
+fn has_setup_receipt(exe: &Path) -> bool {
+    exe.parent().is_some_and(|dir| {
+        ["unins000.dat", "unins000.exe"]
+            .iter()
+            .all(|name| dir.join(name).is_file())
+    })
+}
+
+fn write_stage(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if result.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
+fn unique_update_token() -> Option<String> {
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(format!("{}-{time}", std::process::id()))
+}
+
+pub fn install_update(info: &UpdateInfo) -> InstallResult {
+    if install_update_inner(info).is_some() {
+        InstallResult::Restarting
+    } else {
+        InstallResult::Failed
+    }
+}
+
+fn install_update_inner(info: &UpdateInfo) -> Option<()> {
+    let exe = std::env::current_exe().ok()?;
+    if crate::config::is_dev_build_path(&exe.to_string_lossy()) {
+        return None;
+    }
+    if let Some(scoop) = scoop_home(&exe) {
+        return start_managed_scoop_update(&exe, scoop);
+    }
+    let with_setup = store_addon_dir(&exe).is_none() && has_setup_receipt(&exe);
+    let (bytes, setup) = trusted_download(info, with_setup)?;
+    let token = unique_update_token()?;
+    let stage = update_path(&exe, &token, STAGE_SUFFIX);
+    let ready = UpdateHandle::event(&token, "staged")?;
+    let installer = update_path(&exe, &token, "setup.exe");
+    write_stage(&stage, &bytes).ok()?;
+    if let Some(setup) = setup
+        && write_stage(&installer, &setup).is_err()
+    {
+        let _ = fs::remove_file(&stage);
+        return None;
+    }
+    if let Ok(mut child) = Command::new(&stage)
+        .args(["--apply-update", &token])
+        .spawn()
+    {
+        if ready.wait_for_child(&child, 15_000) {
+            return Some(());
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let _ = fs::remove_file(&stage);
+    if with_setup {
+        let _ = fs::remove_file(&installer);
+    }
+    let _ = fs::remove_file(update_path(&exe, &token, "replacement"));
+    let _ = fs::remove_file(update_path(&exe, &token, "backup"));
+    None
+}
+
 /// Remove leftover `<exe>.old` binary from a previous self-update.
 pub fn cleanup_old_binary() {
     let Ok(exe) = std::env::current_exe() else {
@@ -475,6 +849,190 @@ fn restart_installed(exe: &Path) {
     let _ = Command::new(exe).arg("--wait-update").spawn();
 }
 
+fn path_name_is(path: &Path, name: &str) -> bool {
+    path.file_name()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case(name))
+}
+
+fn store_addon_dir(exe: &Path) -> Option<&Path> {
+    let version = exe.parent()?;
+    parse_semver(version.file_name()?.to_str()?)?;
+    let addon = version.parent()?;
+    let root = addon.parent()?;
+    (path_name_is(exe, "battray.exe")
+        && path_name_is(addon, "battray")
+        && (path_name_is(root, "rustyfiles-addons") || path_name_is(root, "addons")))
+    .then_some(addon)
+}
+
+fn json_string_field<'a>(json: &'a str, field: &str) -> Option<&'a str> {
+    let (_, field) = json.split_once(&format!("\"{field}\""))?;
+    let value = field
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
+    let (value, _) = value.split_once('"')?;
+    Some(value)
+}
+
+fn installed_store_version<'a>(json: &'a str, exe: &Path) -> Option<&'a str> {
+    let version = json_string_field(json, "version")?;
+    let name = json_string_field(json, "exe")?;
+    (path_name_is(exe, name) && path_name_is(exe.parent()?, version)).then_some(version)
+}
+
+fn apply_store_update(
+    stage: &Path,
+    old_exe: &Path,
+    addon: &Path,
+    token: &str,
+    parent: &UpdateHandle,
+    ready: &UpdateHandle,
+) -> Option<()> {
+    let manifest = addon.join("installed.json");
+    let before = fs::read_to_string(&manifest).ok()?;
+    let old_version = installed_store_version(&before, old_exe)?;
+    let version = current_version();
+    if !is_newer_version(old_version, version) {
+        return None;
+    }
+    let target = addon.join(version).join("battray.exe");
+    let update = fs::read(stage).ok()?;
+    let target_preexisted = target.exists();
+    if target_preexisted {
+        if fs::read(&target).ok()? != update {
+            return None;
+        }
+    } else {
+        crate::config::write_atomic(&target, &update).ok()?;
+    }
+
+    let handoff = signal_update_event(token, "staged");
+    if !handoff || unsafe { WaitForSingleObject(parent.0, 30_000) } != WAIT_OBJECT_0 {
+        if !target_preexisted
+            && fs::read_to_string(&manifest).ok().as_deref() == Some(before.as_str())
+        {
+            let _ = fs::remove_file(target);
+        }
+        return None;
+    }
+
+    if let Ok(mut child) = Command::new(&target)
+        .args(["--wait-update", "--update-ready", token])
+        .spawn()
+    {
+        let metadata = format!("{{\"version\":\"{version}\",\"exe\":\"battray.exe\"}}\n");
+        if ready.wait_for_child(&child, 45_000)
+            && fs::read_to_string(&manifest).ok().as_deref() == Some(before.as_str())
+            && crate::config::write_atomic(&manifest, metadata.as_bytes()).is_ok()
+        {
+            return Some(());
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    if fs::read_to_string(&manifest).ok().as_deref() == Some(before.as_str()) {
+        if !target_preexisted {
+            let _ = fs::remove_file(target);
+        }
+        restart_installed(old_exe);
+    }
+    None
+}
+
+fn scoop_home(exe: &Path) -> Option<&Path> {
+    let version = exe.parent()?;
+    let app = version.parent()?;
+    let apps = app.parent()?;
+    (path_name_is(app, "battray")
+        && path_name_is(apps, "apps")
+        && version.join("manifest.json").is_file()
+        && version.join("install.json").is_file())
+    .then(|| apps.parent())
+    .flatten()
+}
+
+fn start_managed_scoop_update(exe: &Path, root: &Path) -> Option<()> {
+    let local_scoop = std::env::var_os("SCOOP")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|user| PathBuf::from(user).join("scoop")));
+    let relative = Path::new("apps/scoop/current/bin/scoop.ps1");
+    let direct = root.join(relative);
+    let global = !direct.is_file();
+    let script = if global {
+        local_scoop?.join(relative)
+    } else {
+        direct
+    };
+    if !script.is_file() {
+        return None;
+    }
+    let powershell = PathBuf::from(std::env::var_os("SystemRoot")?)
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let current = root.join("apps/battray/current/battray.exe");
+    let run = r"
+        try {
+            $owner = Get-Process -Id ([int]$env:BATTRAY_UPDATE_PARENT) -ErrorAction SilentlyContinue
+            if ($owner -and -not $owner.WaitForExit(30000)) { exit 1 }
+            & $env:BATTRAY_UPDATE_SCOOP update
+            if ($env:BATTRAY_UPDATE_GLOBAL -eq '1') {
+                & $env:BATTRAY_UPDATE_SCOOP update battray --global
+            } else {
+                & $env:BATTRAY_UPDATE_SCOOP update battray
+            }
+        } catch {} finally {
+            $exe = $env:BATTRAY_UPDATE_CURRENT
+            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { $exe = $env:BATTRAY_UPDATE_ORIGINAL }
+            if (Test-Path -LiteralPath $exe -PathType Leaf) { Start-Process -FilePath $exe }
+        }
+    ";
+    Command::new(powershell)
+        .current_dir(root)
+        .args(["-NoProfile", "-NonInteractive", "-Command", run])
+        .env("BATTRAY_UPDATE_PARENT", std::process::id().to_string())
+        .env("BATTRAY_UPDATE_SCOOP", script)
+        .env("BATTRAY_UPDATE_CURRENT", current)
+        .env("BATTRAY_UPDATE_ORIGINAL", exe)
+        .env("BATTRAY_UPDATE_GLOBAL", if global { "1" } else { "0" })
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .ok()
+        .map(|_| ())
+}
+
+fn apply_setup_update(exe: &Path, token: &str, parent: &UpdateHandle) -> bool {
+    let installer = update_path(exe, token, "setup.exe");
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    if !installer.is_file() || !signal_update_event(token, "staged") {
+        return false;
+    }
+    if unsafe { WaitForSingleObject(parent.0, 30_000) } != WAIT_OBJECT_0 {
+        let _ = fs::remove_file(installer);
+        return false;
+    }
+
+    let mut destination = std::ffi::OsString::from("/DIR=");
+    destination.push(dir);
+    let result = Command::new(&installer)
+        .args([
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+            "/BATTRAYUPDATE=1",
+        ])
+        .arg(destination)
+        .status()
+        .is_ok_and(|status| status.success());
+    let _ = fs::remove_file(installer);
+    restart_installed(exe);
+    result
+}
+
 /// The staged copy waits for the old image to close, replaces it, and verifies
 /// that the new process has initialized the UI before discarding the backup.
 pub fn apply_staged_update(token: &str) -> bool {
@@ -498,6 +1056,12 @@ pub fn apply_staged_update(token: &str) -> bool {
     let Some(ready) = UpdateHandle::event(token, "installed") else {
         return false;
     };
+    if let Some(addon) = store_addon_dir(&exe) {
+        return apply_store_update(&stage, &exe, addon, token, &parent, &ready).is_some();
+    }
+    if has_setup_receipt(&exe) {
+        return apply_setup_update(&exe, token, &parent);
+    }
     let backup = update_path(&exe, token, "backup");
     let replacement = update_path(&exe, token, "replacement");
     // Prepare both complete files before letting the running instance exit.
@@ -509,7 +1073,7 @@ pub fn apply_staged_update(token: &str) -> bool {
         let _ = fs::remove_file(&replacement);
         return false;
     }
-    if unsafe { WaitForSingleObject(parent.0, INFINITE) } != WAIT_OBJECT_0 {
+    if unsafe { WaitForSingleObject(parent.0, 30_000) } != WAIT_OBJECT_0 {
         return false;
     }
 
@@ -567,6 +1131,62 @@ fn cleanup_update_stages(exe: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_channel_recognizes_current_and_legacy_rustyfiles_layouts() {
+        let installed = r#"{"version":"2.11.1","exe":"battray.exe"}"#;
+        for location in [
+            r"C:\Data\rustyfiles-addons\battray\2.11.1\battray.exe",
+            r"C:\Data\rustyfiles\addons\battray\2.11.1\BatTray.exe",
+        ] {
+            let exe = Path::new(location);
+            assert!(store_addon_dir(exe).is_some());
+            assert_eq!(installed_store_version(installed, exe), Some("2.11.1"));
+            assert_eq!(
+                installed_store_version(r#"{"version":"2.11.0","exe":"battray.exe"}"#, exe),
+                None
+            );
+        }
+        assert!(store_addon_dir(Path::new(r"C:\Tools\battray.exe")).is_none());
+    }
+
+    #[test]
+    fn manifest_signature_binds_the_release_tag_and_every_manifest_byte() {
+        // The fixture signs only the literal test message below.
+        let signature = include_bytes!("../assets/update-test.sig");
+        let manifest = b"test-manifest\n";
+        assert!(verify_update_manifest("v99.0.0", manifest, signature));
+        assert!(!verify_update_manifest("v99.0.1", manifest, signature));
+        assert!(!verify_update_manifest(
+            "v99.0.0",
+            b"test-manifest\r\n",
+            signature
+        ));
+        assert!(!verify_update_manifest(
+            "v99.0.0",
+            manifest,
+            &signature[..383]
+        ));
+    }
+
+    #[test]
+    fn hashes_downloads_and_rejects_untrusted_redirects() {
+        let hash = sha256(b"abc").unwrap();
+        let text: String = hash.into_iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            text,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            parse_sha256sums(&format!("{text}  battray.exe"), "battray.exe"),
+            Some(text)
+        );
+        assert!(
+            parse_https_url("https://release-assets.githubusercontent.com/repos/test").is_some()
+        );
+        assert!(parse_https_url("http://github.com/test").is_none());
+        assert!(parse_https_url("https://example.com/test").is_none());
+    }
 
     #[test]
     fn semver_comparison_handles_major_minor_patch() {

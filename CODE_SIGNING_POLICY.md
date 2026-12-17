@@ -28,7 +28,15 @@ Every release also publishes `SHA256SUMS.txt` containing SHA-256 digests for all
 
 - **100% Open Source:** BatTray is released under the [MIT License](LICENSE) using pure Rust and `windows-sys` with zero proprietary or closed-source blobs.
 - **No Telemetry or Tracking:** BatTray collects no analytics, telemetry, crash reports, or user data. All settings and battery history remain local under `%APPDATA%\BatTray`.
-- **Network Usage:** Network requests are strictly limited to optional GitHub Releases update checks and SHA-256 verified self-updates (`api.github.com` / `github.com` via Windows `winhttp.dll`).
+- **Network Usage:** Network requests are strictly limited to optional GitHub Releases update checks and explicitly requested in-app updates (`api.github.com` / `github.com` via Windows `winhttp.dll`).
+
+## Signing a release manifest
+
+After the release workflow succeeds, download the final SHA256SUMS.txt, verify the published artifacts against it, and run the following on the maintainer machine with the non-exportable Windows CNG signing key. Publish the resulting SHA256SUMS.txt.sig on the same release.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\sign-update.ps1 -Tag v2.12.0 -ManifestPath .\SHA256SUMS.txt
+```
 
 ## Verification
 
