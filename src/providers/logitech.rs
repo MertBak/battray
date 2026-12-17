@@ -289,6 +289,16 @@ fn select_logitech_collections(
     candidates
 }
 
+/// A Logitech peripheral connected directly over Bluetooth (BLE HID, service
+/// 0x1812) is a single device, not a receiver with pairing slots. Solaar
+/// recognises the same Bluetooth product-ID ranges (0xB012..=0xB0FF,
+/// 0xB317..=0xB3FF). Such devices answer HID++ requests sent to slot
+/// indices 1..=6 as well, which would otherwise list one keyboard six times.
+fn is_direct_bluetooth_device(dev: &HidDeviceEntry) -> bool {
+    crate::diagnostics::interface_name(&dev.path_str).ends_with("bt")
+        || matches!(dev.pid, 0xB012..=0xB0FF | 0xB317..=0xB3FF)
+}
+
 fn resolve_slot_name(base_name: &str, feat_name: Option<String>, dev_idx: u8) -> String {
     if let Some(n) = feat_name {
         return n;
@@ -323,6 +333,12 @@ pub fn poll_logitech(
             format!("Logitech ({:04X})", dev.pid)
         };
         let mut found_any = false;
+        let bluetooth = is_direct_bluetooth_device(dev);
+        let connection = if bluetooth {
+            ConnectionType::Bluetooth
+        } else {
+            ConnectionType::Wireless24G
+        };
 
         // Try a direct HID++ device first, then the six receiver slots.
         for dev_idx in std::iter::once(0xFF).chain(1..=6) {
@@ -336,18 +352,26 @@ pub fn poll_logitech(
             if let Some((pct, status)) = read_hidpp_battery(&handle, report_id, report_len, dev_idx)
             {
                 found_any = true;
-                let (feat_name, feat_kind) = if dev_idx != 0xFF {
+                // Receiver slots and direct Bluetooth devices can report their
+                // own name and type (feature 0x0005). A receiver itself (0xFF)
+                // is not queried, as before.
+                let (feat_name, feat_kind) = if dev_idx != 0xFF || bluetooth {
                     read_hidpp_device_name_and_kind(&handle, report_id, report_len, dev_idx)
                 } else {
                     (None, None)
                 };
-                let slot_name = resolve_slot_name(&base_name, feat_name, dev_idx);
+                // A direct Bluetooth device is never a numbered receiver slot.
+                let name_idx = if bluetooth { 0xFF } else { dev_idx };
+                let slot_name = resolve_slot_name(&base_name, feat_name, name_idx);
                 let kind = feat_kind.unwrap_or_else(|| guess_logi_kind(&slot_name));
+                // Keep one stable identity for a direct Bluetooth device even
+                // when it only answered on a slot index.
+                let id_idx = if bluetooth { 0xFF } else { dev_idx };
                 out.push(DeviceBattery {
-                    id: dev.stable_id(format!("logitech:{:04x}:{}", dev.pid, dev_idx)),
+                    id: dev.stable_id(format!("logitech:{:04x}:{}", dev.pid, id_idx)),
                     kind,
                     name: slot_name,
-                    connection: ConnectionType::Wireless24G,
+                    connection,
                     percent: Some(pct),
                     status,
                     container_id: dev.container_id.clone(),
@@ -357,7 +381,9 @@ pub fn poll_logitech(
                     history_points: Vec::new(),
                     last_seen: Instant::now(),
                 });
-                if dev_idx == 0xFF {
+                // A direct Bluetooth device is a single peripheral: stop at the
+                // first index that answered instead of probing slots 1..=6.
+                if dev_idx == 0xFF || bluetooth {
                     break;
                 }
             }
@@ -373,7 +399,7 @@ pub fn poll_logitech(
                 id: dev.stable_id(format!("logitech:{:04x}:hs", dev.pid)),
                 kind: DeviceKind::Headset,
                 name: base_name,
-                connection: ConnectionType::Wireless24G,
+                connection,
                 percent: Some(pct),
                 status,
                 container_id: dev.container_id.clone(),
@@ -440,6 +466,55 @@ mod tests {
         assert_eq!(picked[0].2, 20);
         assert_eq!(picked[1].1, 0x10);
         assert_eq!(picked[1].2, 7);
+    }
+
+    fn entry(pid: u16, path: &str) -> HidDeviceEntry {
+        HidDeviceEntry {
+            path: vec![0],
+            path_str: path.into(),
+            vid: LOGITECH_VID,
+            pid,
+            usage_page: 0xFF00,
+            usage: 0x0001,
+            input_len: 20,
+            output_len: 20,
+            feature_len: 0,
+            product: String::new(),
+            container_id: None,
+        }
+    }
+
+    #[test]
+    fn detects_direct_bluetooth_logitech_devices() {
+        // MX Keys S (B378) and Signature M650 L (B02A) over BLE HID.
+        let keys = entry(
+            0xB378,
+            r"\\?\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&02046d_pid&b378_rev&0013_d6d7e7191937&col03#9&35a72a66&0&0002",
+        );
+        let mouse = entry(
+            0xB02A,
+            r"\\?\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&02046d_pid&b02a_rev&0013_de624000d2f7&col02#9&218b4e4&0&0001",
+        );
+        assert!(is_direct_bluetooth_device(&keys));
+        assert!(is_direct_bluetooth_device(&mouse));
+        // Bluetooth product-ID ranges also count when the path is unavailable.
+        assert!(is_direct_bluetooth_device(&entry(0xB378, "")));
+        assert!(is_direct_bluetooth_device(&entry(0xB02A, "")));
+    }
+
+    #[test]
+    fn receivers_keep_multi_slot_probing() {
+        // Bolt (C548) and Unifying (C52B) receivers are not direct devices.
+        let bolt = entry(
+            0xC548,
+            r"\\?\hid#vid_046d&pid_c548&mi_02&col01#7&22225ec&0&0000",
+        );
+        let unifying = entry(
+            0xC52B,
+            r"\\?\hid#vid_046d&pid_c52b&mi_02&col01#8&a7470f2&0&0000",
+        );
+        assert!(!is_direct_bluetooth_device(&bolt));
+        assert!(!is_direct_bluetooth_device(&unifying));
     }
 
     #[test]
