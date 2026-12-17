@@ -155,8 +155,15 @@ pub(crate) fn parse_compx_packet(data: &[u8]) -> Option<(Option<u8>, ChargeStatu
         return Some((None, ChargeStatus::Sleeping));
     }
 
-    let mut pct = compx_voltage_to_percent(voltage_mv).unwrap_or(raw_level);
-    // Above 80% while charging, elevated charge voltage overestimates SoC; clamp to firmware percent.
+    // The firmware's own percentage (byte 6) is what the vendor tools show: upstream captures
+    // agree with VGN HUB/ATK panel on the raw byte, while its voltage stays load-dependent
+    // (myfinder capture: raw 50 at 3852 mV, charging steps 55/65/75/95 far from the curve).
+    // Interpolating the Li-Po curve drifted several points on both sides (issue #16), so the
+    // voltage model is only a fallback for receivers that stream 0 as the level.
+    let mut pct = match raw_level {
+        1..=100 => raw_level,
+        _ => compx_voltage_to_percent(voltage_mv).unwrap_or(raw_level),
+    };
     if state_raw == 1 && pct > 80 && raw_level >= 80 {
         pct = pct.min(raw_level);
     }
@@ -630,10 +637,11 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         } else {
             continue;
         };
-
-        let Some((percent, status)) = reading else {
-            continue;
-        };
+        // A sleeping mouse stops answering its receiver; emit an explicit Sleeping state
+        // (percent=None) instead of dropping the card, so the poller's sleep cache can keep
+        // the last known level visible (issue #16: "when the mouse goes to sleep, the
+        // battery indicator disappears").
+        let (percent, status) = reading.unwrap_or((None, ChargeStatus::Sleeping));
 
         resolved.insert(key);
         let name = if !dev.product.is_empty() {
@@ -685,15 +693,26 @@ mod tests {
     }
 
     #[test]
-    fn parse_compx_voltage_curve_and_charging_clamp() {
-        // 3920 mV is index 11 on the 5%-step curve -> 55%
-        let pkt = make_compx_reply(55, 0, 3920);
+    fn parse_comxp_prefers_firmware_percent_over_voltage() {
+        // Captured VGN F1 SE on 3554:FB50: raw 50, 3852 mV. The old voltage interpolation
+        // read 46; the firmware byte (and VGN HUB) say 50 (issue #16, 5%-drift report).
+        let pkt = make_compx_reply(50, 0, 3852);
         assert_eq!(
             parse_compx_packet(&pkt),
-            Some((Some(55), ChargeStatus::Discharging))
+            Some((Some(50), ChargeStatus::Discharging))
         );
 
-        // Charging above 80% clamps voltage-derived 100% down to firmware 85%
+        // A 0 level with a plausible voltage falls back to the voltage model.
+        let zero = make_compx_reply(0, 0, 3852);
+        assert_eq!(
+            parse_compx_packet(&zero),
+            Some((Some(46), ChargeStatus::Discharging))
+        );
+    }
+
+    #[test]
+    fn parse_compx_voltage_curve_and_charging_clamp() {
+        // Charging clamps stay: elevated charge voltage above 80% is capped at the firmware byte.
         let chg = make_compx_reply(85, 1, 4120);
         assert_eq!(
             parse_compx_packet(&chg),
