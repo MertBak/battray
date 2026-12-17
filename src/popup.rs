@@ -7,7 +7,7 @@ use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND, DwmSetWindowAttribute,
@@ -16,8 +16,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     Arc, BeginPaint, BitBlt, CLEARTYPE_QUALITY, CreateCompatibleBitmap, CreateCompatibleDC,
     CreatePen, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
     DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FW_BOLD,
-    FW_NORMAL, FW_SEMIBOLD, FillRect, GetMonitorInfoW, GetStockObject, HDC, HOLLOW_BRUSH,
-    IntersectClipRect, InvalidateRect, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    FW_NORMAL, FW_SEMIBOLD, FillRect, GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, HDC,
+    HOLLOW_BRUSH, IntersectClipRect, InvalidateRect, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO,
     MonitorFromPoint, MonitorFromWindow, MoveToEx, PAINTSTRUCT, PS_SOLID, RestoreDC, RoundRect,
     SRCCOPY, SaveDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
@@ -39,8 +39,8 @@ use crate::config::{
 };
 use crate::history::{BatteryHealthTrend, DeviceStats, ONE_DAY_SECS, SEVEN_DAYS_SECS};
 use crate::i18n::{
-    LangPref, device_kind_label, format_charge_eta, format_duration_short, format_eta,
-    format_percent, tr,
+    LangPref, connection_label, device_kind_label, format_charge_eta, format_duration_short,
+    format_eta, format_percent, tr,
 };
 use crate::icon::{battery_bar_rgb, kind_accent_rgb};
 use crate::model::{BatteryEta, ChargeStatus, DeviceBattery, DeviceKind};
@@ -50,9 +50,9 @@ use crate::tray::{
     CMD_DEV_ICON_BASE, CMD_DEV_RENAME_BASE, CMD_DEV_THRESH_BASE, CMD_DEV_UP_BASE,
     CMD_EXPORT_CONFIG, CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_IMPORT_CONFIG, CMD_INTERVAL_30,
     CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN,
-    CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
-    CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OFFSET_0,
-    CMD_OFFSET_M20, CMD_OFFSET_M40, CMD_OFFSET_P20, CMD_OFFSET_P40, CMD_OPEN_UPDATE,
+    CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LANG_ZH, CMD_LOW_THRESH_10,
+    CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE, CMD_MONITOR_MAX,
+    CMD_OFFSET_0, CMD_OFFSET_M20, CMD_OFFSET_M40, CMD_OFFSET_P20, CMD_OFFSET_P40, CMD_OPEN_UPDATE,
     CMD_PAUSE_DEVICE_POLL, CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE,
     CMD_REPORT_SELECTED_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL,
     CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_TEST_NOTIFY, CMD_THEME_AUTO,
@@ -75,6 +75,13 @@ pub const WM_APP_POPUP_DEVICE_ACTION: u32 = 0x8000 + 24;
 const WM_APP_POPUP_LAYOUT: u32 = 0x8000 + 25;
 
 const POPUP_CLASS_NAME: &str = "BatTrayPopupWndClass";
+
+/// Logical widths (before DPI scaling) shared by painting and the layout tests,
+/// so localized labels cannot silently regress into an ellipsis.
+const INTERVAL_PILL_W: i32 = 44;
+const CHART_RANGE_PILL_W: i32 = 96;
+/// Smallest font size the card meta row may shrink to before giving up.
+const META_SHRINK_FLOOR_PX: i32 = 8;
 
 fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
@@ -591,7 +598,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
         s(34)
     };
     match state.settings_tab {
-        SettingsTab::Appearance => s(654) + extra_mon,
+        SettingsTab::Appearance => s(684) + extra_mon,
         SettingsTab::Notifications => s(382),
         SettingsTab::System => s(412) + extra_hidden,
     }
@@ -1029,6 +1036,69 @@ unsafe fn draw_text(hdc: HDC, text: &str, rect: &mut RECT, color: COLORREF, flag
             rect,
             flags | DT_NOPREFIX,
         );
+    }
+}
+
+/// Pick the largest font size at or below `size_px` whose width for `text` fits
+/// `available_px`, shrinking no further than `min_px`. Returns `size_px` when the
+/// metrics cannot be read, so a measurement failure never changes the layout.
+fn fit_text_size(
+    hdc: HDC,
+    face: &str,
+    size_px: i32,
+    weight: i32,
+    text: &str,
+    available_px: i32,
+) -> i32 {
+    let wide = to_wide(text);
+    let len = (wide.len() - 1) as i32;
+    let min_px = META_SHRINK_FLOOR_PX.min(size_px).max(1);
+    let available = available_px.max(1);
+    if len <= 0 || size_px <= min_px {
+        return size_px;
+    }
+    unsafe {
+        let mut px = size_px;
+        let font = create_ui_font(face, px, weight);
+        let old = SelectObject(hdc, font);
+        while px > min_px {
+            let mut measured: SIZE = zeroed();
+            if GetTextExtentPoint32W(hdc, wide.as_ptr(), len, &mut measured) == 0
+                || measured.cx <= available
+            {
+                break;
+            }
+            let scaled =
+                (i64::from(px) * i64::from(available) / i64::from(measured.cx.max(1))) as i32;
+            px = scaled.clamp(min_px, px - 1);
+        }
+        SelectObject(hdc, old);
+        DeleteObject(font);
+        px
+    }
+}
+
+/// Draw a single line, shrinking the font when the text is wider than the slot,
+/// so localized strings stay fully readable instead of ending in an ellipsis.
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_text_fitted(
+    hdc: HDC,
+    face: &str,
+    size_px: i32,
+    weight: i32,
+    text: &str,
+    rect: &mut RECT,
+    color: COLORREF,
+    flags: u32,
+) {
+    let available = rect.right - rect.left;
+    let px = fit_text_size(hdc, face, size_px, weight, text, available);
+    unsafe {
+        let font = create_ui_font(face, px, weight);
+        let old = SelectObject(hdc, font);
+        draw_text(hdc, text, rect, color, flags & !DT_END_ELLIPSIS);
+        SelectObject(hdc, old);
+        DeleteObject(font);
     }
 }
 
@@ -1655,7 +1725,7 @@ unsafe fn paint_devices_view(
                 // Subtitle with prominent ETA / status
                 let mut sub = format!(
                     "{} · {}",
-                    dev.connection.label(),
+                    connection_label(dev.connection),
                     device_kind_label(dev.kind)
                 );
                 let sub_col = match dev.status {
@@ -1801,10 +1871,11 @@ unsafe fn paint_devices_view(
                 };
                 let meta_text = match (dev.since_charge_mins, rate_stats) {
                     (Some(since_m), Some((drain_hr, _))) => Some(format!(
-                        "{}: {} · ~{:.1}%/h",
+                        "{}: {} · ~{:.1}{}",
                         s_tr.since_charge_prefix,
                         format_duration_short(since_m),
-                        drain_hr
+                        drain_hr,
+                        s_tr.rate_per_hour_suffix
                     )),
                     (Some(since_m), None) => Some(format!(
                         "{}: {}",
@@ -1812,27 +1883,11 @@ unsafe fn paint_devices_view(
                         format_duration_short(since_m)
                     )),
                     (None, Some((drain_hr, full_hrs))) => Some(format!(
-                        "~{:.1}%/h · ~{} {}",
-                        drain_hr, full_hrs, s_tr.life_suffix
+                        "~{:.1}{} · ~{} {}",
+                        drain_hr, s_tr.rate_per_hour_suffix, full_hrs, s_tr.life_suffix
                     )),
                     (None, None) => None,
                 };
-                if let Some(meta) = meta_text {
-                    let mut meta_rc = RECT {
-                        left: card_rc.left + s(12),
-                        top: card_rc.top + s(68),
-                        right: card_rc.right - s(166),
-                        bottom: card_rc.top + s(88),
-                    };
-                    draw_text(
-                        mem_dc,
-                        &meta,
-                        &mut meta_rc,
-                        theme.text_muted,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                    );
-                }
-
                 // Quick actions (Rename, Down, Up)
                 let btn_sz = s(20);
                 let ren_rc = RECT {
@@ -1937,7 +1992,7 @@ unsafe fn paint_devices_view(
                 let mut th_txt = th_rc;
                 draw_text(
                     mem_dc,
-                    &format!("{}%", th_val),
+                    &format_percent(th_val),
                     &mut th_txt,
                     th_fg,
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE,
@@ -1990,6 +2045,27 @@ unsafe fn paint_devices_view(
                 );
                 state.card_hide_rects.push(Some(hide_rc));
 
+                // Meta row spans up to the leftmost quick action so long localized
+                // strings get the whole remaining width instead of a fixed guess.
+                if let Some(meta) = meta_text {
+                    let mut meta_rc = RECT {
+                        left: card_rc.left + s(12),
+                        top: card_rc.top + s(68),
+                        right: hide_rc.left - s(6),
+                        bottom: card_rc.top + s(88),
+                    };
+                    draw_text_fitted(
+                        mem_dc,
+                        &state.config.ui_font,
+                        s(11),
+                        FW_NORMAL as i32,
+                        &meta,
+                        &mut meta_rc,
+                        theme.text_muted,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                    );
+                }
+
                 if is_expanded {
                     let sep_rc = RECT {
                         left: card_rc.left + s(12),
@@ -2023,14 +2099,14 @@ unsafe fn paint_devices_view(
                     let range_rc = RECT {
                         left: chart_rc.left + s(4),
                         top: chart_rc.top + s(3),
-                        right: chart_rc.left + s(74),
+                        right: chart_rc.left + s(CHART_RANGE_PILL_W + 4),
                         bottom: chart_rc.top + s(23),
                     };
                     state.chart_range_rect = Some(range_rc);
                     let period = if state.show_week {
-                        "7d  ›  24h"
+                        s_tr.chart_range_7d_24h
                     } else {
-                        "24h  ›  7d"
+                        s_tr.chart_range_24h_7d
                     };
                     draw_pill_btn(
                         mem_dc,
@@ -2150,7 +2226,8 @@ unsafe fn paint_devices_view(
                             right: card_rc.right - s(12),
                             bottom: card_rc.top + s(210),
                         };
-                        let cmp_str = format!("{:.1}→{:.1}%/h", init_r, cur_r);
+                        let cmp_str =
+                            format!("{:.1}→{:.1}{}", init_r, cur_r, s_tr.rate_per_hour_suffix);
                         draw_text(
                             mem_dc,
                             &cmp_str,
@@ -2561,7 +2638,7 @@ unsafe fn paint_settings_view(
                     s,
                 );
             }
-            y += s(70);
+            y += s(100);
             SelectObject(mem_dc, font_row);
             DeleteObject(preview_font);
             draw_toggle_row(
@@ -3133,7 +3210,7 @@ unsafe fn paint_settings_view(
                     draw_pill_btn(
                         mem_dc,
                         &pr,
-                        &format!("{}%", val),
+                        &format_percent(val),
                         state.config.low_battery_threshold == val,
                         state.hover == HoverTarget::SettingItem(idx),
                         theme,
@@ -3321,13 +3398,14 @@ unsafe fn paint_settings_view(
                 SelectObject(mem_dc, font_pill);
                 let mut rx = row_rc.right - s(8);
                 for (cmd, secs, lbl) in [
-                    (CMD_INTERVAL_300, 300u64, "300s"),
-                    (CMD_INTERVAL_180, 180u64, "180s"),
-                    (CMD_INTERVAL_60, 60u64, "60s"),
-                    (CMD_INTERVAL_30, 30u64, "30s"),
+                    (CMD_INTERVAL_300, 300u64, s_tr.interval_short_300),
+                    (CMD_INTERVAL_180, 180u64, s_tr.interval_short_180),
+                    (CMD_INTERVAL_60, 60u64, s_tr.interval_short_60),
+                    (CMD_INTERVAL_30, 30u64, s_tr.interval_short_30),
                 ] {
                     let pr = RECT {
-                        left: rx - s(38),
+                        // Wide enough for "300秒" in every built-in font at 96 DPI.
+                        left: rx - s(INTERVAL_PILL_W),
                         top: row_rc.top + s(4),
                         right: rx,
                         bottom: row_rc.bottom - s(4),
@@ -3347,7 +3425,7 @@ unsafe fn paint_settings_view(
                 y += s(34);
             }
 
-            // Language pills (Auto + 6 languages)
+            // Language pills (Auto + 7 languages)
             {
                 let row_rc = RECT {
                     left: pad_x,
@@ -3364,13 +3442,14 @@ unsafe fn paint_settings_view(
                 );
                 SelectObject(mem_dc, font_pill);
                 let langs = [
-                    (CMD_LANG_AUTO, LangPref::Auto, "Auto"),
+                    (CMD_LANG_AUTO, LangPref::Auto, s_tr.lang_auto_short),
                     (CMD_LANG_TR, LangPref::Tr, "TR"),
                     (CMD_LANG_EN, LangPref::En, "EN"),
                     (CMD_LANG_DE, LangPref::De, "DE"),
                     (CMD_LANG_ES, LangPref::Es, "ES"),
                     (CMD_LANG_RU, LangPref::Ru, "RU"),
                     (CMD_LANG_JA, LangPref::Ja, "JA"),
+                    (CMD_LANG_ZH, LangPref::Zh, "ZH"),
                 ];
                 let inner_w = (row_rc.right - row_rc.left - s(12)).max(100);
                 let gap = s(3);
@@ -3882,5 +3961,87 @@ mod tests {
         ));
         state.cards_clip_bottom = 200;
         assert!(matches!(hit_test(&state, 20, 205), HoverTarget::None));
+    }
+
+    /// Real GDI width of `text` for the given face/size/weight.
+    fn gdi_text_width(face: &str, size_px: i32, weight: i32, text: &str) -> i32 {
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null(), "no device context");
+            let font = create_ui_font(face, size_px, weight);
+            let old = SelectObject(dc, font);
+            let wide = to_wide(text);
+            let mut size: SIZE = zeroed();
+            let ok = GetTextExtentPoint32W(dc, wide.as_ptr(), (wide.len() - 1) as i32, &mut size);
+            SelectObject(dc, old);
+            DeleteObject(font);
+            DeleteDC(dc);
+            assert!(ok != 0, "GDI text measurement failed");
+            size.cx
+        }
+    }
+
+    #[test]
+    fn chinese_labels_fit_their_control_widths_in_every_preset() {
+        // Uses the same constants the painter uses, so shrinking a control fails this test.
+        let interval_w = INTERVAL_PILL_W;
+        let chart_w = CHART_RANGE_PILL_W;
+        let zh = crate::i18n::strings_for(crate::i18n::Lang::Zh);
+        for face in crate::font::PRESETS {
+            for label in [
+                zh.interval_short_30,
+                zh.interval_short_60,
+                zh.interval_short_180,
+                zh.interval_short_300,
+            ] {
+                let width = gdi_text_width(face, 11, FW_SEMIBOLD as i32, label);
+                assert!(
+                    width <= interval_w,
+                    "{label:?} needs {width}px but the {interval_w}px interval pill using {face} cannot fit it"
+                );
+            }
+            for label in [zh.chart_range_7d_24h, zh.chart_range_24h_7d] {
+                let width = gdi_text_width(face, 11, FW_NORMAL as i32, label);
+                assert!(
+                    width <= chart_w,
+                    "{label:?} needs {width}px but the {chart_w}px chart pill using {face} cannot fit it"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_chinese_charge_meta_shrinks_instead_of_truncating() {
+        // 162px is the meta slot of a card that shows every quick action.
+        let slot_w = 162;
+        let zh = crate::i18n::strings_for(crate::i18n::Lang::Zh);
+        for (since_m, expected) in [
+            (60u32, "1小时"),
+            (1440, "1天0小时"),
+            (2 * 1440 + 300, "2天5小时"),
+            (365 * 1440 + 1380, "365天23小时"),
+        ] {
+            let text = crate::i18n::format_duration_short_for(crate::i18n::Lang::Zh, since_m);
+            assert_eq!(text, expected);
+            let meta = format!(
+                "{}: {} · ~12.3{}",
+                zh.since_charge_prefix, text, zh.rate_per_hour_suffix
+            );
+            for face in crate::font::PRESETS {
+                // Use the painter's own fitting routine so the test cannot drift from it.
+                let fitted = unsafe {
+                    let dc = CreateCompatibleDC(null_mut());
+                    assert!(!dc.is_null(), "no device context");
+                    let px = fit_text_size(dc, face, 11, FW_NORMAL as i32, &meta, slot_w);
+                    DeleteDC(dc);
+                    px
+                };
+                let width = gdi_text_width(face, fitted, FW_NORMAL as i32, &meta);
+                assert!(
+                    width <= slot_w,
+                    "{meta:?} still needs {width}px at the {fitted}px size that fit_text_size chose for {face}"
+                );
+            }
+        }
     }
 }

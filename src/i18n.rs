@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 
-use crate::model::{BatteryEta, DeviceKind};
+use crate::model::{BatteryEta, ConnectionType, DeviceKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LangPref {
@@ -12,6 +12,7 @@ pub enum LangPref {
     Es,
     Ru,
     Ja,
+    Zh,
 }
 
 impl LangPref {
@@ -24,11 +25,17 @@ impl LangPref {
             LangPref::Es => "es",
             LangPref::Ru => "ru",
             LangPref::Ja => "ja",
+            LangPref::Zh => "zh",
         }
     }
 
     pub fn from_str(s: &str) -> Self {
-        if s.eq_ignore_ascii_case("tr") {
+        if s.eq_ignore_ascii_case("zh")
+            || s.eq_ignore_ascii_case("zh-cn")
+            || s.eq_ignore_ascii_case("zh-hans")
+        {
+            LangPref::Zh
+        } else if s.eq_ignore_ascii_case("tr") {
             LangPref::Tr
         } else if s.eq_ignore_ascii_case("en") {
             LangPref::En
@@ -54,9 +61,10 @@ pub enum Lang {
     Es,
     Ru,
     Ja,
+    Zh,
 }
 
-// 0 = Auto, 1 = En, 2 = Tr, 3 = De, 4 = Es, 5 = Ru, 6 = Ja
+// 0 = Auto, 1 = En, 2 = Tr, 3 = De, 4 = Es, 5 = Ru, 6 = Ja, 7 = Zh
 static LANG_PREF: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_lang_pref(pref: LangPref) {
@@ -68,6 +76,7 @@ pub fn set_lang_pref(pref: LangPref) {
         LangPref::Es => 4,
         LangPref::Ru => 5,
         LangPref::Ja => 6,
+        LangPref::Zh => 7,
     };
     LANG_PREF.store(v, Ordering::Relaxed);
 }
@@ -80,17 +89,20 @@ pub fn lang() -> Lang {
         4 => Lang::Es,
         5 => Lang::Ru,
         6 => Lang::Ja,
-        _ => {
-            let lang_id = unsafe { GetUserDefaultUILanguage() };
-            match lang_id & 0x03FF {
-                0x1F => Lang::Tr,
-                0x07 => Lang::De,
-                0x0A => Lang::Es,
-                0x19 => Lang::Ru,
-                0x11 => Lang::Ja,
-                _ => Lang::En,
-            }
-        }
+        7 => Lang::Zh,
+        _ => lang_from_ui_language(unsafe { GetUserDefaultUILanguage() }),
+    }
+}
+
+fn lang_from_ui_language(lang_id: u16) -> Lang {
+    match lang_id & 0x03FF {
+        0x1F => Lang::Tr,
+        0x07 => Lang::De,
+        0x0A => Lang::Es,
+        0x19 => Lang::Ru,
+        0x11 => Lang::Ja,
+        0x04 => Lang::Zh,
+        _ => Lang::En,
     }
 }
 
@@ -243,6 +255,19 @@ pub struct Strings {
     pub updated_title: &'static str,
     pub updated_body_prefix: &'static str,
     pub auto_update_label: &'static str,
+    pub menu_lang_zh: &'static str,
+    pub filter_text: &'static str,
+    pub filter_wav: &'static str,
+    pub filter_ini: &'static str,
+    pub filter_all: &'static str,
+    pub lang_auto_short: &'static str,
+    pub chart_range_7d_24h: &'static str,
+    pub chart_range_24h_7d: &'static str,
+    pub rate_per_hour_suffix: &'static str,
+    pub interval_short_30: &'static str,
+    pub interval_short_60: &'static str,
+    pub interval_short_180: &'static str,
+    pub interval_short_300: &'static str,
 }
 
 const TR: Strings = Strings {
@@ -298,6 +323,19 @@ const TR: Strings = Strings {
     menu_lang_es: "Español",
     menu_lang_ru: "Русский",
     menu_lang_ja: "日本語",
+    menu_lang_zh: "简体中文",
+    filter_text: "Text (*.txt)",
+    filter_wav: "WAV Audio (*.wav)",
+    filter_ini: "INI Config (*.ini)",
+    filter_all: "All Files (*.*)",
+    lang_auto_short: "Auto",
+    chart_range_7d_24h: "7d  ›  24h",
+    chart_range_24h_7d: "24h  ›  7d",
+    rate_per_hour_suffix: "%/h",
+    interval_short_30: "30s",
+    interval_short_60: "60s",
+    interval_short_180: "180s",
+    interval_short_300: "300s",
     menu_autostart: "Windows Başlangıcında Çalıştır",
     menu_check_updates: "Güncellemeleri Kontrol Et",
     menu_checking_updates: "Güncellemeler Kontrol Ediliyor...",
@@ -448,6 +486,19 @@ const EN: Strings = Strings {
     menu_lang_es: "Español",
     menu_lang_ru: "Русский",
     menu_lang_ja: "日本語",
+    menu_lang_zh: "简体中文",
+    filter_text: "Text (*.txt)",
+    filter_wav: "WAV Audio (*.wav)",
+    filter_ini: "INI Config (*.ini)",
+    filter_all: "All Files (*.*)",
+    lang_auto_short: "Auto",
+    chart_range_7d_24h: "7d  ›  24h",
+    chart_range_24h_7d: "24h  ›  7d",
+    rate_per_hour_suffix: "%/h",
+    interval_short_30: "30s",
+    interval_short_60: "60s",
+    interval_short_180: "180s",
+    interval_short_300: "300s",
     menu_autostart: "Start with Windows",
     menu_check_updates: "Check for Updates",
     menu_checking_updates: "Checking for Updates...",
@@ -598,6 +649,19 @@ const DE: Strings = Strings {
     menu_lang_es: "Español",
     menu_lang_ru: "Русский",
     menu_lang_ja: "日本語",
+    menu_lang_zh: "简体中文",
+    filter_text: "Text (*.txt)",
+    filter_wav: "WAV Audio (*.wav)",
+    filter_ini: "INI Config (*.ini)",
+    filter_all: "All Files (*.*)",
+    lang_auto_short: "Auto",
+    chart_range_7d_24h: "7d  ›  24h",
+    chart_range_24h_7d: "24h  ›  7d",
+    rate_per_hour_suffix: "%/h",
+    interval_short_30: "30s",
+    interval_short_60: "60s",
+    interval_short_180: "180s",
+    interval_short_300: "300s",
     menu_autostart: "Mit Windows starten",
     menu_check_updates: "Nach Updates suchen",
     menu_checking_updates: "Suche nach Updates...",
@@ -748,6 +812,19 @@ const ES: Strings = Strings {
     menu_lang_es: "Español",
     menu_lang_ru: "Русский",
     menu_lang_ja: "日本語",
+    menu_lang_zh: "简体中文",
+    filter_text: "Text (*.txt)",
+    filter_wav: "WAV Audio (*.wav)",
+    filter_ini: "INI Config (*.ini)",
+    filter_all: "All Files (*.*)",
+    lang_auto_short: "Auto",
+    chart_range_7d_24h: "7d  ›  24h",
+    chart_range_24h_7d: "24h  ›  7d",
+    rate_per_hour_suffix: "%/h",
+    interval_short_30: "30s",
+    interval_short_60: "60s",
+    interval_short_180: "180s",
+    interval_short_300: "300s",
     menu_autostart: "Iniciar con Windows",
     menu_check_updates: "Buscar actualizaciones",
     menu_checking_updates: "Buscando actualizaciones...",
@@ -898,6 +975,19 @@ const RU: Strings = Strings {
     menu_lang_es: "Español",
     menu_lang_ru: "Русский",
     menu_lang_ja: "日本語",
+    menu_lang_zh: "简体中文",
+    filter_text: "Text (*.txt)",
+    filter_wav: "WAV Audio (*.wav)",
+    filter_ini: "INI Config (*.ini)",
+    filter_all: "All Files (*.*)",
+    lang_auto_short: "Auto",
+    chart_range_7d_24h: "7d  ›  24h",
+    chart_range_24h_7d: "24h  ›  7d",
+    rate_per_hour_suffix: "%/h",
+    interval_short_30: "30s",
+    interval_short_60: "60s",
+    interval_short_180: "180s",
+    interval_short_300: "300s",
     menu_autostart: "Запускать с Windows",
     menu_check_updates: "Проверить обновления",
     menu_checking_updates: "Проверка обновлений...",
@@ -1048,6 +1138,19 @@ const JA: Strings = Strings {
     menu_lang_es: "Español",
     menu_lang_ru: "Русский",
     menu_lang_ja: "日本語",
+    menu_lang_zh: "简体中文",
+    filter_text: "Text (*.txt)",
+    filter_wav: "WAV Audio (*.wav)",
+    filter_ini: "INI Config (*.ini)",
+    filter_all: "All Files (*.*)",
+    lang_auto_short: "Auto",
+    chart_range_7d_24h: "7d  ›  24h",
+    chart_range_24h_7d: "24h  ›  7d",
+    rate_per_hour_suffix: "%/h",
+    interval_short_30: "30s",
+    interval_short_60: "60s",
+    interval_short_180: "180s",
+    interval_short_300: "300s",
     menu_autostart: "Windows起動時に自動実行",
     menu_check_updates: "アップデートを確認",
     menu_checking_updates: "アップデートを確認中...",
@@ -1145,15 +1248,183 @@ const JA: Strings = Strings {
     auto_update_label: "自動アップデート",
 };
 
-pub fn tr() -> &'static Strings {
-    match lang() {
+const ZH: Strings = Strings {
+    title: "电池状态",
+    device_singular: "台设备",
+    device_plural: "台设备",
+    no_devices: "未连接无线设备",
+    charging: "充电中",
+    full: "已充满",
+    sleeping: "休眠",
+    updated: "更新于",
+    eta_measuring: "估算中…",
+    since_charge_prefix: "充电后",
+    settings_title: "设置",
+    sec_appearance: "外观",
+    sec_notifications: "通知",
+    sec_system: "系统",
+    pos_label: "位置",
+    offset_label: "位置偏移",
+    pos_right: "右",
+    pos_left: "左",
+    monitor_label: "显示器",
+    monitor_primary: "主屏",
+    full_notify_label: "满电提醒（100%）",
+    quiet_games_label: "全屏游戏时免打扰",
+    menu_settings: "设置…",
+    taskbar_bar_on: "任务栏显示：开",
+    taskbar_bar_off: "任务栏显示：关",
+    menu_refresh: "立即刷新",
+    menu_unpin: "取消固定（恢复自动）",
+    menu_taskbar_bar: "显示展开的任务栏小组件",
+    menu_compact_bar: "任务栏紧凑模式",
+    menu_multi_tray: "每台设备使用独立托盘图标",
+    menu_devices: "管理设备",
+    menu_no_devices_item: "（未连接设备）",
+    menu_dev_show: "在任务栏显示",
+    menu_dev_move_up: "上移",
+    menu_dev_move_down: "下移",
+    menu_dev_rename: "重命名…",
+    menu_dev_reset_name: "恢复默认名称",
+    menu_low_notify_root: "低电量提醒",
+    menu_low_notify_enabled: "已启用",
+    menu_interval: "刷新间隔",
+    menu_interval_30: "30 秒",
+    menu_interval_60: "60 秒",
+    menu_interval_180: "180 秒（推荐）",
+    menu_interval_300: "300 秒（5 分钟）",
+    menu_language: "语言",
+    menu_lang_auto: "自动（跟随系统）",
+    menu_lang_tr: "Türkçe",
+    menu_lang_en: "English",
+    menu_lang_de: "Deutsch",
+    menu_lang_es: "Español",
+    menu_lang_ru: "Русский",
+    menu_lang_ja: "日本語",
+    menu_lang_zh: "简体中文",
+    filter_text: "文本文件 (*.txt)",
+    filter_wav: "WAV 音频 (*.wav)",
+    filter_ini: "INI 配置文件 (*.ini)",
+    filter_all: "所有文件 (*.*)",
+    lang_auto_short: "自动",
+    chart_range_7d_24h: "7天 › 24小时",
+    chart_range_24h_7d: "24小时 › 7天",
+    rate_per_hour_suffix: "%/小时",
+    interval_short_30: "30秒",
+    interval_short_60: "60秒",
+    interval_short_180: "180秒",
+    interval_short_300: "300秒",
+    menu_autostart: "随 Windows 启动",
+    menu_check_updates: "检查更新",
+    menu_checking_updates: "正在检查更新…",
+    menu_update_available: "下载更新",
+    menu_exit: "退出",
+    low_batt_title: "低电量",
+    low_batt_body_suffix: "电量不足",
+    full_batt_title: "电池已充满",
+    full_batt_body: "已充至 100%，现在可以拔掉充电线了。",
+    update_avail_title: "BatTray 有可用更新",
+    update_avail_body: "点击此通知即可自动安装并重启。",
+    update_uptodate_title: "BatTray 已是最新版本",
+    update_uptodate_body: "当前已是最新版本",
+    update_failed_title: "检查更新失败",
+    update_failed_body: "无法连接 GitHub，请检查网络连接。",
+    rename_title: "重命名设备",
+    btn_ok: "保存",
+    btn_cancel: "取消",
+    tray_empty_tip: "BatTray — 未连接无线设备",
+    monochrome_bar_label: "任务栏单色显示",
+    low_sound_label: "低电量提示音",
+    btn_report_device: "报告设备",
+    menu_updating: "正在更新…",
+    report_copied_title: "HID 报告已复制",
+    report_copied_body: "完整报告已复制到剪贴板，需要时可粘贴到 GitHub Issue。",
+    update_install_failed_title: "自动更新失败",
+    update_install_failed_body: "无法下载或安装更新。请检查网络连接和文件夹权限后重试。",
+    update_installing_body: "正在下载并安装新版本，BatTray 将自动重启…",
+    style_label: "样式",
+    style_full: "完整",
+    style_compact: "紧凑",
+    style_percent: "百分比",
+    pause_polling: "暂停刷新",
+    resume_polling: "恢复刷新",
+    polling_paused: "已暂停刷新",
+    device_disconnected: "已断开",
+    device_report: "设备报告",
+    left_earbud: "左耳",
+    right_earbud: "右耳",
+    earbud_case: "充电盒",
+    hotkey_failed: "无法注册快捷键，可能已被其他应用占用。",
+    hotkey_label: "快捷键（Ctrl+Alt+B）",
+    export_json_label: "导出 status.json（OBS）",
+    life_suffix: "小时续航",
+    theme_label: "主题",
+    theme_auto: "自动",
+    theme_dark: "深色",
+    theme_light: "浅色",
+    theme_oled: "OLED",
+    accent_label: "强调色",
+    glass_effect_label: "毛玻璃效果（Acrylic）",
+    hide_sleeping_label: "在任务栏隐藏休眠设备",
+    hide_disconnected_label: "在任务栏隐藏已断开设备",
+    tab_appearance: "外观",
+    tab_notifications: "通知",
+    tab_system: "系统",
+    font_label: "字体",
+    font_choose: "更多…",
+    scale_label: "缩放",
+    scale_small: "小",
+    scale_normal: "标准",
+    scale_large: "大",
+    bar_pill_label: "任务栏胶囊背景",
+    connect_notify_label: "连接/充电通知",
+    repeat_critical_label: "电量 ≤10% 时重复提醒",
+    dev_connected_title: "设备已连接",
+    dev_charging_title: "开始充电",
+    critical_batt_title: "电量严重不足",
+    custom_sound_label: "提示音（.wav）",
+    btn_browse: "浏览",
+    btn_reset: "重置",
+    btn_test: "▶ 测试",
+    test_notify_title: "BatTray — 测试通知",
+    test_notify_body: "低电量提醒和提示音设置均正常工作。",
+    hidden_devices_label: "已隐藏设备",
+    btn_show_all: "显示全部",
+    health_label: "电池趋势",
+    health_calibrating: "校准中…",
+    health_good: "健康",
+    health_moderate: "轻度损耗",
+    health_wear: "重度损耗",
+    sound_default: "默认",
+    backup_label: "设置备份",
+    btn_export: "导出",
+    btn_import: "导入",
+    export_done: "设置已导出。",
+    import_done: "设置已导入。",
+    daily_avg_suffix: "/天",
+    charges_7d_label: "7 天充电次数",
+    avg_charge_prefix: "平均 ",
+    avg_charge_suffix: " 天/次",
+    sys_battery_label: "笔记本 / UPS 电池",
+    updated_title: "BatTray 已更新",
+    updated_body_prefix: "已成功更新至",
+    auto_update_label: "自动安装更新",
+};
+
+pub fn strings_for(l: Lang) -> &'static Strings {
+    match l {
         Lang::Tr => &TR,
         Lang::En => &EN,
         Lang::De => &DE,
         Lang::Es => &ES,
         Lang::Ru => &RU,
         Lang::Ja => &JA,
+        Lang::Zh => &ZH,
     }
+}
+
+pub fn tr() -> &'static Strings {
+    strings_for(lang())
 }
 
 pub fn device_kind_label(kind: DeviceKind) -> &'static str {
@@ -1213,6 +1484,17 @@ pub fn device_kind_label(kind: DeviceKind) -> &'static str {
             DeviceKind::Laptop => "ノートPC",
             DeviceKind::Ups => "UPS",
         },
+        Lang::Zh => match kind {
+            DeviceKind::Mouse => "鼠标",
+            DeviceKind::Headset => "耳机",
+            DeviceKind::Gamepad => "手柄",
+            DeviceKind::Keyboard => "键盘",
+            DeviceKind::Speaker => "音箱",
+            DeviceKind::Phone => "手机",
+            DeviceKind::Bluetooth => "蓝牙",
+            DeviceKind::Laptop => "笔记本",
+            DeviceKind::Ups => "UPS",
+        },
         Lang::En => match kind {
             DeviceKind::Mouse => "Mouse",
             DeviceKind::Headset => "Headset",
@@ -1234,6 +1516,14 @@ pub fn format_percent(pct: u8) -> String {
     }
 }
 
+pub fn connection_label(connection: ConnectionType) -> &'static str {
+    match (lang(), connection) {
+        (Lang::Zh, ConnectionType::Internal) => "内置",
+        (Lang::Zh, ConnectionType::PhoneLink) => "手机连接",
+        _ => connection.label(),
+    }
+}
+
 pub fn format_eta_for(l: Lang, eta: BatteryEta) -> String {
     match eta {
         BatteryEta::Measured(minutes) => {
@@ -1246,6 +1536,7 @@ pub fn format_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} ч ост.", hrs),
                     Lang::Ja => format!("残り約{}時間", hrs),
                     Lang::En => format!("~{}h left", hrs),
+                    Lang::Zh => format!("约剩{}小时", hrs),
                 }
             } else {
                 match l {
@@ -1255,6 +1546,7 @@ pub fn format_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} мин ост.", minutes),
                     Lang::Ja => format!("残り約{}分", minutes),
                     Lang::En => format!("~{}m left", minutes),
+                    Lang::Zh => format!("约剩{}分钟", minutes),
                 }
             }
         }
@@ -1268,6 +1560,7 @@ pub fn format_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} ч (прим.)", hrs),
                     Lang::Ja => format!("約{}時間(推定)", hrs),
                     Lang::En => format!("~{}h (est.)", hrs),
+                    Lang::Zh => format!("预计{}小时", hrs),
                 }
             } else {
                 match l {
@@ -1277,6 +1570,7 @@ pub fn format_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} мин (прим.)", minutes),
                     Lang::Ja => format!("約{}分(推定)", minutes),
                     Lang::En => format!("~{}m (est.)", minutes),
+                    Lang::Zh => format!("预计{}分钟", minutes),
                 }
             }
         }
@@ -1299,6 +1593,7 @@ pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} ч до 100%", hrs),
                     Lang::Ja => format!("満充電まで約{}時間", hrs),
                     Lang::En => format!("~{}h to 100%", hrs),
+                    Lang::Zh => format!("约{}小时充满", hrs),
                 }
             } else {
                 match l {
@@ -1308,6 +1603,7 @@ pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} мин до 100%", minutes),
                     Lang::Ja => format!("満充電まで約{}分", minutes),
                     Lang::En => format!("~{}m to 100%", minutes),
+                    Lang::Zh => format!("约{}分钟充满", minutes),
                 }
             }
         }
@@ -1321,6 +1617,7 @@ pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} ч (прим.)", hrs),
                     Lang::Ja => format!("約{}時間(推定)", hrs),
                     Lang::En => format!("~{}h to 100% (est.)", hrs),
+                    Lang::Zh => format!("预计{}小时充满", hrs),
                 }
             } else {
                 match l {
@@ -1330,6 +1627,7 @@ pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} мин (прим.)", minutes),
                     Lang::Ja => format!("約{}分(推定)", minutes),
                     Lang::En => format!("~{}m to 100% (est.)", minutes),
+                    Lang::Zh => format!("预计{}分钟充满", minutes),
                 }
             }
         }
@@ -1352,6 +1650,7 @@ pub fn format_duration_short_for(l: Lang, minutes: u32) -> String {
             Lang::Ru => format!("{}д {}ч", days, hrs),
             Lang::Ja => format!("{}日{}時間", days, hrs),
             Lang::En => format!("{}d {}h", days, hrs),
+            Lang::Zh => format!("{}天{}小时", days, hrs),
         }
     } else if hrs > 0 {
         match l {
@@ -1361,6 +1660,7 @@ pub fn format_duration_short_for(l: Lang, minutes: u32) -> String {
             Lang::Ru => format!("{} ч", hrs),
             Lang::Ja => format!("{}時間", hrs),
             Lang::En => format!("{}h", hrs),
+            Lang::Zh => format!("{}小时", hrs),
         }
     } else {
         match l {
@@ -1370,6 +1670,7 @@ pub fn format_duration_short_for(l: Lang, minutes: u32) -> String {
             Lang::Ru => format!("{} мин", mins),
             Lang::Ja => format!("{}分", mins),
             Lang::En => format!("{}m", mins),
+            Lang::Zh => format!("{}分钟", mins),
         }
     }
 }
@@ -1383,7 +1684,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_all_seven_language_prefs() {
+    fn parses_all_eight_language_prefs() {
         assert_eq!(LangPref::from_str("auto"), LangPref::Auto);
         assert_eq!(LangPref::from_str("en"), LangPref::En);
         assert_eq!(LangPref::from_str("tr"), LangPref::Tr);
@@ -1391,7 +1692,44 @@ mod tests {
         assert_eq!(LangPref::from_str("es"), LangPref::Es);
         assert_eq!(LangPref::from_str("ru"), LangPref::Ru);
         assert_eq!(LangPref::from_str("ja"), LangPref::Ja);
+        assert_eq!(LangPref::from_str("zh"), LangPref::Zh);
+        assert_eq!(LangPref::from_str("ZH"), LangPref::Zh);
+        assert_eq!(LangPref::from_str("zh-CN"), LangPref::Zh);
+        assert_eq!(LangPref::from_str("zh-Hans"), LangPref::Zh);
         assert_eq!(LangPref::from_str("unknown"), LangPref::Auto);
+        assert_eq!(LangPref::Zh.as_str(), "zh");
+        for pref in [
+            LangPref::Auto,
+            LangPref::En,
+            LangPref::Tr,
+            LangPref::De,
+            LangPref::Es,
+            LangPref::Ru,
+            LangPref::Ja,
+            LangPref::Zh,
+        ] {
+            assert_eq!(LangPref::from_str(pref.as_str()), pref);
+        }
+    }
+
+    #[test]
+    fn chinese_strings_include_language_name_and_file_filters() {
+        let zh = strings_for(Lang::Zh);
+        assert_eq!(zh.title, "电池状态");
+        assert_eq!(zh.settings_title, "设置");
+        assert_eq!(zh.menu_lang_zh, "简体中文");
+        assert_eq!(zh.filter_text, "文本文件 (*.txt)");
+        assert_eq!(zh.filter_all, "所有文件 (*.*)");
+        assert_eq!(zh.btn_ok, "保存");
+        assert_eq!(zh.btn_cancel, "取消");
+    }
+
+    #[test]
+    fn windows_chinese_language_ids_select_simplified_chinese() {
+        assert!(matches!(lang_from_ui_language(0x0804), Lang::Zh));
+        assert!(matches!(lang_from_ui_language(0x0404), Lang::Zh));
+        assert!(matches!(lang_from_ui_language(0x0409), Lang::En));
+        assert!(matches!(lang_from_ui_language(0x0411), Lang::Ja));
     }
 
     #[test]
@@ -1436,6 +1774,26 @@ mod tests {
             format_charge_eta_for(Lang::En, BatteryEta::Estimated(45)),
             "~45m to 100% (est.)"
         );
+        assert_eq!(
+            format_eta_for(Lang::Zh, BatteryEta::Measured(45)),
+            "约剩45分钟"
+        );
+        assert_eq!(
+            format_eta_for(Lang::Zh, BatteryEta::Measured(720)),
+            "约剩12小时"
+        );
+        assert_eq!(
+            format_eta_for(Lang::Zh, BatteryEta::Estimated(2592)),
+            "预计43小时"
+        );
+        assert_eq!(
+            format_charge_eta_for(Lang::Zh, BatteryEta::Measured(25)),
+            "约25分钟充满"
+        );
+        assert_eq!(
+            format_charge_eta_for(Lang::Zh, BatteryEta::Estimated(45)),
+            "预计45分钟充满"
+        );
     }
 
     #[test]
@@ -1447,5 +1805,14 @@ mod tests {
             "2g 5sa"
         );
         assert_eq!(format_duration_short_for(Lang::En, 2 * 1440 + 300), "2d 5h");
+        assert_eq!(format_duration_short_for(Lang::Zh, 45), "45分钟");
+        assert_eq!(format_duration_short_for(Lang::Zh, 60), "1小时");
+        assert_eq!(format_duration_short_for(Lang::Zh, 1439), "23小时");
+        // Crossing one day must stay readable in the narrow card meta row.
+        assert_eq!(format_duration_short_for(Lang::Zh, 1440), "1天0小时");
+        assert_eq!(
+            format_duration_short_for(Lang::Zh, 2 * 1440 + 300),
+            "2天5小时"
+        );
     }
 }

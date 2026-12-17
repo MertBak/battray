@@ -610,6 +610,43 @@ fn render_text_mask(
     }
 }
 
+/// Measure a single line with the same GDI font used by the hover tooltip.
+/// This avoids underestimating CJK glyphs, which are wider than Latin characters.
+fn measure_text_width(text: &str, font_px: i32, face: &str) -> i32 {
+    let wide = to_wide(text);
+    let len = (wide.len() - 1) as i32;
+    if len <= 0 {
+        return 0;
+    }
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return text.chars().count() as i32 * font_px;
+        }
+        let font = crate::font::create(
+            face,
+            font_px,
+            FW_SEMIBOLD as i32,
+            ANTIALIASED_QUALITY as u32,
+        );
+        if font.is_null() {
+            DeleteDC(dc);
+            return text.chars().count() as i32 * font_px;
+        }
+        let old = SelectObject(dc, font);
+        let mut size: SIZE = zeroed();
+        let ok = GetTextExtentPoint32W(dc, wide.as_ptr(), len, &mut size) != 0;
+        SelectObject(dc, old);
+        DeleteObject(font);
+        DeleteDC(dc);
+        if ok {
+            size.cx
+        } else {
+            text.chars().count() as i32 * font_px
+        }
+    }
+}
+
 struct BarState {
     owner_hwnd: HWND,
     docked_parent: HWND,
@@ -2227,8 +2264,8 @@ fn paint_layered_bar(
                 battery_bar_rgb(dev.percent, dev.status)
             };
             let label = match dev.percent {
-                Some(p) if dev.is_charging() => format!("⚡{}%", p),
-                Some(p) => format!("{}%", p),
+                Some(p) if dev.is_charging() => format!("⚡{}", format_percent(p)),
+                Some(p) => format_percent(p),
                 None => "—".to_string(),
             };
             let (tr, tg, tb, ta) = if is_low {
@@ -2458,8 +2495,8 @@ fn paint_layered_bar(
             };
 
             let label = match dev.percent {
-                Some(p) if dev.is_charging() => format!("⚡{}%", p),
-                Some(p) => format!("{}%", p),
+                Some(p) if dev.is_charging() => format!("⚡{}", format_percent(p)),
+                Some(p) => format_percent(p),
                 None => "—".to_string(),
             };
             let (tr, tg, tb, ta) = if is_low {
@@ -2953,8 +2990,11 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
     let dpi = unsafe { GetDpiForWindow(bar_hwnd).max(96) };
     let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
     let (line1, line2) = format_tooltip_lines(dev);
-    let max_chars = (line1.chars().count() + 6).max(line2.chars().count()) as i32;
-    let w = (max_chars * s(7) + s(32)).clamp(s(170), s(320));
+    let badge_w = if dev.percent.is_some() { s(44) } else { 0 };
+    let title_need =
+        measure_text_width(&line1, s(12), &state.ui_font) + s(15) + s(12) + badge_w + s(8);
+    let sub_need = measure_text_width(&line2, s(11), &state.ui_font) + s(15) + s(10) + s(8);
+    let w = title_need.max(sub_need).clamp(s(170), s(320));
     let h = s(60);
 
     let light = state.last_light;
