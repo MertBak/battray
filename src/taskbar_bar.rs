@@ -1678,6 +1678,54 @@ fn visible_window_rect(hwnd: HWND, win_rc: &RECT) -> RECT {
     }
 }
 
+fn rustyfiles_dock_edge(monitor: &RECT, glass: &RECT, dpi: u32) -> Option<DockEdge> {
+    let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
+    let glass_h = glass.bottom - glass.top;
+    let glass_w = glass.right - glass.left;
+    let is_bottom = glass_w >= scale(24)
+        && glass_h >= scale(18)
+        && glass_h <= scale(180)
+        && (glass.bottom <= monitor.bottom + scale(12) || glass.top >= monitor.bottom - 4)
+        && glass.top >= monitor.bottom - scale(220);
+    let is_top = glass_w >= scale(24)
+        && glass_h >= scale(18)
+        && glass_h <= scale(180)
+        && (glass.top >= monitor.top - scale(12) || glass.bottom <= monitor.top + 4)
+        && glass.bottom <= monitor.top + scale(220);
+    let is_right = glass_w >= scale(24)
+        && glass_w <= scale(180)
+        && glass_h >= scale(24)
+        && (glass.right <= monitor.right + scale(12) || glass.left >= monitor.right - 4)
+        && glass.left >= monitor.right - scale(220)
+        && (glass_h > glass_w
+            || (glass.bottom < monitor.bottom - scale(180)
+                && glass.top > monitor.top + scale(180)));
+    let is_left = glass_w >= scale(24)
+        && glass_w <= scale(180)
+        && glass_h >= scale(24)
+        && (glass.left >= monitor.left - scale(12) || glass.right <= monitor.left + 4)
+        && glass.right <= monitor.left + scale(220)
+        && (glass_h > glass_w
+            || (glass.bottom < monitor.bottom - scale(180)
+                && glass.top > monitor.top + scale(180)));
+
+    if is_bottom && !is_right && !is_left {
+        Some(DockEdge::Bottom)
+    } else if is_top && !is_right && !is_left {
+        Some(DockEdge::Top)
+    } else if is_right && (glass_h >= glass_w || (!is_bottom && !is_top)) {
+        Some(DockEdge::Right)
+    } else if is_left && (glass_h >= glass_w || (!is_bottom && !is_top)) {
+        Some(DockEdge::Left)
+    } else if is_bottom {
+        Some(DockEdge::Bottom)
+    } else if is_top {
+        Some(DockEdge::Top)
+    } else {
+        None
+    }
+}
+
 fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, HashSet<isize>) {
     struct MonBucket {
         is_primary: bool,
@@ -1776,62 +1824,25 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, HashSet<isize>) {
             return 1;
         }
         let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
-        let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
         let glass = visible_window_rect(hwnd, &win_rc);
         let glass_h = glass.bottom - glass.top;
         let glass_w = glass.right - glass.left;
+        let edge = rustyfiles_dock_edge(&mi.rcMonitor, &glass, dpi);
         let hidden = unsafe { IsWindowVisible(hwnd) } == 0
             || glass.top >= mi.rcMonitor.bottom - 4
             || glass.bottom <= mi.rcMonitor.top + 4
             || glass.left >= mi.rcMonitor.right - 4
             || glass.right <= mi.rcMonitor.left + 4;
         if hidden {
-            state.hidden_monitors.insert(hmon as isize);
+            // Hidden rustyfiles flyouts can share the dock islands' Win32 styles.
+            if is_backdrop || edge.is_some() {
+                state.hidden_monitors.insert(hmon as isize);
+            }
             return 1;
         }
-        let is_bottom = glass_w >= scale(24)
-            && glass_h >= scale(18)
-            && glass_h <= scale(180)
-            && glass.bottom <= mi.rcMonitor.bottom + scale(12)
-            && glass.top >= mi.rcMonitor.bottom - scale(220);
-        let is_top = glass_w >= scale(24)
-            && glass_h >= scale(18)
-            && glass_h <= scale(180)
-            && glass.top >= mi.rcMonitor.top - scale(12)
-            && glass.bottom <= mi.rcMonitor.top + scale(220);
-        let is_right = glass_w >= scale(24)
-            && glass_w <= scale(180)
-            && glass_h >= scale(24)
-            && glass.right <= mi.rcMonitor.right + scale(12)
-            && glass.left >= mi.rcMonitor.right - scale(220)
-            && (glass_h > glass_w
-                || (glass.bottom < mi.rcMonitor.bottom - scale(180)
-                    && glass.top > mi.rcMonitor.top + scale(180)));
-        let is_left = glass_w >= scale(24)
-            && glass_w <= scale(180)
-            && glass_h >= scale(24)
-            && glass.left >= mi.rcMonitor.left - scale(12)
-            && glass.right <= mi.rcMonitor.left + scale(220)
-            && (glass_h > glass_w
-                || (glass.bottom < mi.rcMonitor.bottom - scale(180)
-                    && glass.top > mi.rcMonitor.top + scale(180)));
-
-        let edge = if is_bottom && !is_right && !is_left {
-            DockEdge::Bottom
-        } else if is_top && !is_right && !is_left {
-            DockEdge::Top
-        } else if is_right && (glass_h >= glass_w || (!is_bottom && !is_top)) {
-            DockEdge::Right
-        } else if is_left && (glass_h >= glass_w || (!is_bottom && !is_top)) {
-            DockEdge::Left
-        } else if is_bottom {
-            DockEdge::Bottom
-        } else if is_top {
-            DockEdge::Top
-        } else {
+        let Some(edge) = edge else {
             return 1;
         };
-
         let mon_w = (mi.rcMonitor.right - mi.rcMonitor.left).max(1);
         let mon_h = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(1);
         let is_backdrop = is_backdrop
@@ -3948,6 +3959,65 @@ mod tests {
             assert_eq!(dock_edge_for_rect(&monitor, &bar), expected);
         }
     }
+    #[test]
+    fn rustyfiles_dock_geometry_rejects_an_interior_flyout_and_accepts_offscreen_islands() {
+        let monitor = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        let flyout = RECT {
+            left: 640,
+            top: 542,
+            right: 950,
+            bottom: 700,
+        };
+        assert_eq!(rustyfiles_dock_edge(&monitor, &flyout, 96), None);
+
+        let offscreen_islands = [
+            (
+                RECT {
+                    left: 640,
+                    top: 1440,
+                    right: 950,
+                    bottom: 1490,
+                },
+                DockEdge::Bottom,
+            ),
+            (
+                RECT {
+                    left: 640,
+                    top: -50,
+                    right: 950,
+                    bottom: 0,
+                },
+                DockEdge::Top,
+            ),
+            (
+                RECT {
+                    left: -50,
+                    top: 542,
+                    right: 0,
+                    bottom: 700,
+                },
+                DockEdge::Left,
+            ),
+            (
+                RECT {
+                    left: 2560,
+                    top: 542,
+                    right: 2610,
+                    bottom: 700,
+                },
+                DockEdge::Right,
+            ),
+        ];
+        for (geometry, edge) in offscreen_islands {
+            assert_eq!(rustyfiles_dock_edge(&monitor, &geometry, 96), Some(edge));
+        }
+    }
+
     #[test]
     fn rustyfiles_glass_band_anchors_on_all_four_edges_at_high_dpi() {
         let mon = RECT {
