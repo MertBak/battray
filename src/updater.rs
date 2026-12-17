@@ -1042,6 +1042,7 @@ fn start_managed_scoop_update(
         if (-not $scriptPath) { exit 1 }
         $globalApp = $scriptPath -ine (Join-Path $env:BATTRAY_UPDATE_ROOT 'apps/scoop/current/bin/scoop.ps1')
         $owner = Get-Process -Id ([int]$env:BATTRAY_UPDATE_PARENT)
+        [void]$owner.Handle
         $commit = [Threading.EventWaitHandle]::OpenExisting($env:BATTRAY_UPDATE_COMMIT)
         $ready = [Threading.EventWaitHandle]::OpenExisting($env:BATTRAY_UPDATE_READY)
         [void]$ready.Set()
@@ -1056,10 +1057,14 @@ fn start_managed_scoop_update(
         $ok = $false
         try {
             $ps = Join-Path $PSHOME 'powershell.exe'
-            & $ps -NoProfile -NonInteractive -File $scriptPath update
+            $env:BATTRAY_SCOOP_SCRIPT = $scriptPath
+            & $ps -NoProfile -NonInteractive -Command '& $env:BATTRAY_SCOOP_SCRIPT update'
             if ($LASTEXITCODE -ne 0) { throw 'Could not refresh Scoop' }
-            $scope = if ($globalApp) { @('--global') } else { @() }
-            & $ps -NoProfile -NonInteractive -File $scriptPath update battray @scope
+            if ($globalApp) {
+                & $ps -NoProfile -NonInteractive -Command '& $env:BATTRAY_SCOOP_SCRIPT update battray --global'
+            } else {
+                & $ps -NoProfile -NonInteractive -Command '& $env:BATTRAY_SCOOP_SCRIPT update battray'
+            }
             if ($LASTEXITCODE -ne 0) { throw 'Could not update BatTray' }
             $actual = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).version
             $ok = $actual -eq $env:BATTRAY_UPDATE_VERSION
