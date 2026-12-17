@@ -69,7 +69,7 @@ The BatTray test suite uses protocol examples to exercise report decoding and de
 | ATK Zero, VXE NearLink and ATK 8K Nano | `373B:1154/1155/1178/1216/124C/124F` on their BITMOUSE or Holtek collections. [Model table][batteryhub] |
 | Fractal Scape, CHERRY MX 3.0S / MX-LP 2.1 and ROCCAT Kone Pro Air / Syn Max Air | `36BC:0001/2001`, `046A:00E3/00EA/01B2/01B7`, `1E7D:2C8E/2C92/3A3F`. [Model table][batteryhub] |
 | HyperX Pulsefire Haste, Haste 2 / Core and Dart | `03F0:028E/048E/0AB5/0D97/0F98`, Dart receiver `0951:16E1`. [Original Haste][haste] · [Haste 2][haste2] · [Dart][dart] |
-| GameSir Super Nova / Tarantula Pro and Flydigi Vader 5 Pro / Apex 5 / Apex 6 | SAPJoy `3537:100E/103E/1050` and Flydigi `37D7:2401/2501/2502` status reports. [GameSir][sapjoy] · [Flydigi][batteryhub] |
+| GameSir G7 Pro 8K family and Super Nova / Tarantula Pro | GameSir Connect `FFF0:0040` status reports on the G7 Pro 8K editions `3537:1035/10B7/10B9/10C5-10CE/10FD/10FE` (cable and receiver), SAPJoy `3537:100E/103E/1050` status reports, and Flydigi `37D7:2401/2501/2502` status reports. [G7 Pro 8K][halobattery-g7pro] · [GameSir SAPJoy][sapjoy] · [Flydigi][batteryhub] |
 | Selected 8BitDo Ultimate / Pro / SN30 / SF30 controllers and Retro 87 | D-input reports on supported firmware, the Ultimate 2 vendor receiver (`2DC8:310B`), and Retro 87 USB/receiver (`2DC8:2028/202E`). [Controller table][batteryhub] · [Retro 87][retro87] |
 | SONiX keyboards | Compatible `FF60:0061`, 33-byte receivers from the known AJAZZ, AULA, EPOMAKER, Royal Kludge, NuPhy, Lemokey and other VID/PID groups. Lofree Flow2 `388D:0002` requires the LF2-v1 response signature. [SONiX framing and receiver inventory][sonix] |
 | Sony PULSE Explore | `054C:0ECC` PlayStation Link HID collection. BatTray displays a single level derived from the receiver's two earbud fields. [Adapter coverage][batteryhub] |
@@ -100,6 +100,7 @@ Dedicated Bluetooth protocols for AirPods/Beats and Soundcore remain separate fr
 [haste]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/hyperx_pulsefire_haste.md
 [haste2]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/hyperx_haste_2.md
 [dart]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/hyperx_pulsefire_dart.md
+[halobattery-g7pro]: https://github.com/HeyOkay/HaloBattery/blob/main/docs/protocols.md#gamesir-g7-pro-8k
 [sapjoy]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/gamesir_sapjoy.md
 [retro87]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/8bitdo_retro87.md
 [sonix]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/src/drivers/sonix.cpp

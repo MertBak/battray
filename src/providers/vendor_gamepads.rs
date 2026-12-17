@@ -39,6 +39,59 @@ fn decode_8bitdo_input(report: &[u8], minimum: usize) -> Option<(u8, ChargeStatu
     (level <= 100).then_some((level, status))
 }
 
+/// The GameSir G7 Pro 8K family answers on its `FFF0:0040` GameSir Connect collection
+/// (issue #13, HaloBattery's G7ProCE table): the pad never sends the status report on its
+/// own, so the read-only "read current profile" request `0F 0B` is written and the
+/// `0x12` input report arrives with the charge state in byte 35 and the level in byte 36.
+/// XInput and Windows.Gaming.Input both answer this family with a constant full battery.
+fn gamesir_g7_pro_name(pid: u16) -> Option<&'static str> {
+    matches!(
+        pid,
+        0x1035 | 0x10B7 | 0x10B9 | 0x10C5..=0x10CE | 0x10FD | 0x10FE
+    )
+    .then_some("GameSir G7 Pro 8K")
+}
+
+fn parse_g7_pro_report(report: &[u8]) -> Option<(u8, bool)> {
+    if report.len() != 64 || report[0] != 0x12 || report[36] > 100 {
+        return None;
+    }
+    // An unpaired receiver can stream the report id followed entirely by zeros.
+    if report[1..].iter().all(|&byte| byte == 0) {
+        return None;
+    }
+    Some((report[36], report[35] & 1 != 0))
+}
+
+fn read_g7_pro(device: &HidDeviceEntry) -> Option<Reading> {
+    if (device.usage_page, device.usage) != (0xFFF0, 0x0040)
+        || (device.input_len, device.output_len) != (64, 64)
+    {
+        return None;
+    }
+    let connection = match device.pid {
+        0x10C5 | 0x10B7 | 0x10C7 | 0x10C9 | 0x10CB | 0x10CD | 0x10FD => ConnectionType::Usb,
+        _ => ConnectionType::Wireless24G,
+    };
+    let handle = HidHandle::open_rw_overlapped(&device.path)?;
+    let mut request = [0; 64];
+    request[..2].copy_from_slice(&[0x0F, 0x0B]);
+    interrupt_query(&handle, &request, &mut [0; 64], 400, |report| {
+        parse_g7_pro_report(report).map(|(percent, charging)| {
+            let status = if charging {
+                if percent == 100 {
+                    ChargeStatus::Full
+                } else {
+                    ChargeStatus::Charging
+                }
+            } else {
+                ChargeStatus::Discharging
+            };
+            (Some(percent), status, connection)
+        })
+    })
+}
+
 fn vendor_8bitdo_value(report: &[u8], command: u8, count: u8) -> Option<u8> {
     let [2, 4, 4, 0, echo, 1, size, ..] = report else {
         return None;
@@ -174,6 +227,12 @@ pub(super) fn poll(entries: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut devices = Vec::new();
     for dev in entries {
         let (name, read) = match (dev.vid, dev.pid) {
+            (0x3537, pid) => {
+                let Some(name) = gamesir_g7_pro_name(pid) else {
+                    continue;
+                };
+                (name, read_g7_pro as fn(&HidDeviceEntry) -> Option<Reading>)
+            }
             (0x2DC8, pid) if !dev.product.to_ascii_lowercase().contains("retro 87") => {
                 let Some(name) = eight_bit_do_name(pid) else {
                     continue;
@@ -237,6 +296,37 @@ mod tests {
             decode_8bitdo_input(&packet[..15], 15),
             Some((76, ChargeStatus::Charging))
         );
+    }
+
+    #[test]
+    fn reads_g7_pro_charge_and_rejects_placeholders() {
+        // Captured from the G7 Pro 8K family on the `FFF0:0040` collection after `0F 0B`.
+        let mut report = [0; 64];
+        report[0] = 0x12;
+        report[35] = 0x01;
+        report[36] = 60;
+        assert_eq!(parse_g7_pro_report(&report), Some((60, true)));
+        report[35] = 0;
+        assert_eq!(parse_g7_pro_report(&report), Some((60, false)));
+        report[36] = 101;
+        assert_eq!(parse_g7_pro_report(&report), None);
+        report[36] = 77;
+        report[0] = 0x10;
+        assert_eq!(parse_g7_pro_report(&report), None);
+        report[0] = 0x13;
+        assert_eq!(parse_g7_pro_report(&report), None);
+        report[0] = 0x12;
+        report[36] = 0;
+        assert_eq!(parse_g7_pro_report(&report), None);
+    }
+
+    #[test]
+    fn g7_pro_ids_map_to_the_family() {
+        assert_eq!(gamesir_g7_pro_name(0x10B9), Some("GameSir G7 Pro 8K"));
+        assert_eq!(gamesir_g7_pro_name(0x10C5), Some("GameSir G7 Pro 8K"));
+        assert_eq!(gamesir_g7_pro_name(0x1035), Some("GameSir G7 Pro 8K"));
+        assert_eq!(gamesir_g7_pro_name(0x10B8), None);
+        assert_eq!(gamesir_g7_pro_name(0x100E), None);
     }
 
     #[test]
