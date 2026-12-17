@@ -1059,6 +1059,18 @@ impl TaskbarWidget {
             } else {
                 (start, end)
             };
+            let (start, end) = span_around_islands(
+                start,
+                end,
+                anchor.interior_islands,
+                scale(8),
+                if count == 0 {
+                    scale(20)
+                } else {
+                    chip_h + 2 * pad_y
+                },
+                self.state.position,
+            );
             let available = end - start;
             let (extent, shown) =
                 fit_chip_extent(available, pad_y, chip_gap, (0..count).map(|_| chip_h));
@@ -1113,7 +1125,6 @@ impl TaskbarWidget {
             } else {
                 tb_rc.right - scale(8)
             };
-            let available = end - start;
             let chip_widths = self
                 .state
                 .devices
@@ -1122,6 +1133,19 @@ impl TaskbarWidget {
                 .map(|(device, caption)| {
                     chip_width_for(device, caption.is_some(), dpi, style, eff)
                 });
+            let first_chip = chip_widths
+                .clone()
+                .next()
+                .map_or(scale(20), |width| width + 2 * pad_x);
+            let (start, end) = span_around_islands(
+                start,
+                end,
+                anchor.interior_islands,
+                scale(8),
+                first_chip,
+                self.state.position,
+            );
+            let available = end - start;
             let (extent, shown) = fit_chip_extent(available, pad_x, chip_gap, chip_widths);
             let bar_w = if count == 0 {
                 (((scale(74) as f32) * dock_scale).round() as i32).min(available)
@@ -1331,6 +1355,7 @@ struct TaskbarAnchor {
     tb_rc: RECT,
     tray_rc: RECT,
     left_rc: RECT,
+    interior_islands: Option<(i32, i32)>,
     dpi: u32,
     is_explorer: bool,
     has_backdrop: bool,
@@ -1363,6 +1388,60 @@ fn single_island_span(
         }
         (false, false, _) => (band_start, before_end),
     }
+}
+
+fn span_around_islands(
+    start: i32,
+    end: i32,
+    islands: Option<(i32, i32)>,
+    padding: i32,
+    first_chip: i32,
+    position: TaskbarPosition,
+) -> (i32, i32) {
+    let Some((leading, trailing)) = islands else {
+        return (start, end);
+    };
+    let before = (start, end.min(leading - padding));
+    let after = (start.max(trailing + padding), end);
+    let (preferred, fallback) = if position == TaskbarPosition::Right {
+        (after, before)
+    } else {
+        (before, after)
+    };
+    if preferred.1 - preferred.0 >= first_chip {
+        preferred
+    } else if fallback.1 - fallback.0 >= first_chip {
+        fallback
+    } else {
+        (start, start)
+    }
+}
+
+fn interior_island_range(
+    items: &[RustyDockWin],
+    leading: Option<RustyDockWin>,
+    trailing: Option<RustyDockWin>,
+    min_width: i32,
+    min_height: i32,
+    vertical: bool,
+) -> Option<(i32, i32)> {
+    items
+        .iter()
+        .filter(|item| {
+            !item.is_backdrop
+                && leading.is_none_or(|outer| outer.hwnd != item.hwnd)
+                && trailing.is_none_or(|outer| outer.hwnd != item.hwnd)
+                && item.glass.right - item.glass.left >= min_width
+                && item.glass.bottom - item.glass.top >= min_height
+        })
+        .map(|item| {
+            if vertical {
+                (item.glass.top, item.glass.bottom)
+            } else {
+                (item.glass.left, item.glass.right)
+            }
+        })
+        .reduce(|(low, high), (start, end)| (low.min(start), high.max(end)))
 }
 
 fn fit_chip_extent(
@@ -1477,6 +1556,14 @@ fn build_rustyfiles_anchor(
                 .map(|w| w.glass)
                 .unwrap_or(unsafe { zeroed() }),
             left_rc: top_island.map(|w| w.glass).unwrap_or(unsafe { zeroed() }),
+            interior_islands: interior_island_range(
+                &edge_items,
+                top_island,
+                bottom_island,
+                scale(18),
+                scale(24),
+                true,
+            ),
             dpi,
             is_explorer: false,
             has_backdrop: backdrop.is_some(),
@@ -1561,6 +1648,14 @@ fn build_rustyfiles_anchor(
         tb_rc,
         tray_rc: right_island.map(|w| w.glass).unwrap_or(unsafe { zeroed() }),
         left_rc: left_island.map(|w| w.glass).unwrap_or(unsafe { zeroed() }),
+        interior_islands: interior_island_range(
+            &edge_items,
+            left_island,
+            right_island,
+            scale(24),
+            scale(18),
+            false,
+        ),
         dpi,
         is_explorer: false,
         has_backdrop: backdrop.is_some(),
@@ -1816,6 +1911,7 @@ fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
             tb_rc,
             tray_rc,
             left_rc: unsafe { zeroed() },
+            interior_islands: None,
             dpi,
             is_explorer: true,
             has_backdrop: true,
@@ -1846,6 +1942,7 @@ fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
                     tb_rc: rc,
                     tray_rc: zeroed::<RECT>(),
                     left_rc: zeroed::<RECT>(),
+                    interior_islands: None,
                     dpi,
                     is_explorer: true,
                     has_backdrop: true,
@@ -1911,6 +2008,7 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
                 tb_rc,
                 tray_rc: unsafe { zeroed() },
                 left_rc: unsafe { zeroed() },
+                interior_islands: None,
                 dpi,
                 is_explorer: false,
                 has_backdrop: true,
@@ -3387,6 +3485,26 @@ mod tests {
     }
 
     #[test]
+    fn middle_island_leaves_two_separate_widget_slots() {
+        assert_eq!(
+            span_around_islands(128, 992, Some((480, 840)), 8, 105, TaskbarPosition::Right),
+            (848, 992)
+        );
+        assert_eq!(
+            span_around_islands(128, 992, Some((480, 840)), 8, 105, TaskbarPosition::Left),
+            (128, 472)
+        );
+        assert_eq!(
+            span_around_islands(128, 992, Some((480, 840)), 8, 210, TaskbarPosition::Right),
+            (128, 472)
+        );
+        assert_eq!(
+            span_around_islands(128, 992, Some((130, 990)), 8, 105, TaskbarPosition::Right),
+            (128, 128)
+        );
+    }
+
+    #[test]
     fn partial_bar_reserves_only_the_extent_it_renders() {
         assert_eq!(fit_chip_extent(350, 10, 4, [115; 5]), (254, 2));
         assert_eq!(fit_chip_extent(42, 4, 4, [44; 2]), (0, 0));
@@ -3580,6 +3698,7 @@ mod tests {
         assert_eq!(one_bar.tb_rc.bottom, 1076);
         assert_eq!(one_bar.tray_rc.left, 1710);
         assert_eq!(one_bar.left_rc.right, 280);
+        assert_eq!(one_bar.interior_islands, Some((720, 1200)));
         assert_eq!(one_bar.hwnd, 4 as HWND);
 
         // 2. 3-Island floating dock mode (no backdrop, plus tiny 6x6 DockCorner that must be ignored)

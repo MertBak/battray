@@ -47,6 +47,7 @@ pub struct DeviceHistoryEntry {
     pub initial_drain_pct_per_hour: Option<f32>,
     pub baseline_obs_count: u16,
     charging_session: bool,
+    rate_blocked_through: Option<u64>,
 }
 
 pub struct BatteryHistory {
@@ -134,6 +135,7 @@ impl BatteryHistory {
                     }
                 }
             }
+            samples.sort_by_key(|&(time, _)| time);
             let charge_pct_per_hour = parts
                 .next()
                 .and_then(|s| s.parse::<f32>().ok())
@@ -148,6 +150,7 @@ impl BatteryHistory {
                     }
                 }
             }
+            charge_events.sort_unstable();
             let mut initial_drain_pct_per_hour = parts
                 .next()
                 .and_then(|s| s.parse::<f32>().ok())
@@ -171,6 +174,11 @@ impl BatteryHistory {
                 },
                 |value| value == "1",
             );
+            let rate_blocked_through = match parts.next() {
+                Some(value) => value.parse().ok(),
+                // Older files did not distinguish samples of unknown direction.
+                None => samples.last().map(|&(time, _)| time),
+            };
             entries.insert(
                 key,
                 DeviceHistoryEntry {
@@ -182,6 +190,7 @@ impl BatteryHistory {
                     initial_drain_pct_per_hour,
                     baseline_obs_count,
                     charging_session,
+                    rate_blocked_through,
                 },
             );
         }
@@ -223,7 +232,7 @@ impl BatteryHistory {
                 .map(|r| format!("{:.3}", r))
                 .unwrap_or_default();
             out.push_str(&format!(
-                "{}={}|{}|{}|{}|{}|{}|{}|{}\n",
+                "{}={}|{}|{}|{}|{}|{}|{}|{}|{}\n",
                 sanitize_key(key),
                 entry.last_charged_unix,
                 rate_str,
@@ -232,7 +241,11 @@ impl BatteryHistory {
                 events_str.join(","),
                 init_str,
                 entry.baseline_obs_count,
-                u8::from(entry.charging_session)
+                u8::from(entry.charging_session),
+                entry
+                    .rate_blocked_through
+                    .map(|time| time.to_string())
+                    .unwrap_or_default()
             ));
         }
         out
@@ -244,7 +257,9 @@ impl BatteryHistory {
         }
         if !force_on_change
             && !self.force_save
-            && now_unix.saturating_sub(self.last_saved_unix) < 900
+            && now_unix
+                .checked_sub(self.last_saved_unix)
+                .is_some_and(|elapsed| elapsed < 900)
         {
             return;
         }
@@ -349,14 +364,15 @@ impl BatteryHistory {
     ) -> (Option<BatteryEta>, Option<u32>, Vec<u8>) {
         let entry = self.entries.entry(sanitize_key(key)).or_default();
 
+        if newest_observation(entry) > now_unix {
+            // Wait for the wall clock to catch up instead of rewriting valid samples.
+            let visible = entry.samples.partition_point(|&(time, _)| time <= now_unix);
+            return (None, None, sparkline_from(&entry.samples[..visible]));
+        }
+
         let old_len = entry.samples.len();
         trim_samples(&mut entry.samples, now_unix);
         self.dirty |= old_len != entry.samples.len();
-        if entry.last_charged_unix > now_unix {
-            entry.last_charged_unix = 0;
-            entry.charging_session = false;
-            self.dirty = true;
-        }
 
         let was_charging = entry.charging_session;
         if matches!(status, ChargeStatus::Charging | ChargeStatus::Full) {
@@ -407,7 +423,11 @@ impl BatteryHistory {
                     }
                     trim_samples(&mut entry.samples, now_unix);
 
-                    if pct_changed && let Some(live_rate) = compute_live_charge_rate(&entry.samples)
+                    if pct_changed
+                        && let Some(live_rate) = compute_live_charge_rate(rate_samples(
+                            &entry.samples,
+                            entry.rate_blocked_through,
+                        ))
                     {
                         let was_none = entry.charge_pct_per_hour.is_none();
                         let prev = entry
@@ -476,9 +496,10 @@ impl BatteryHistory {
                             (index + 1).min(entry.samples.len().saturating_sub(1))
                         });
                     let current_cycle = &entry.samples[start..];
+                    let eligible = rate_samples(current_cycle, entry.rate_blocked_through);
                     if pct_changed
                         && let Some(live_rate) = compute_live_drain_rate(
-                            &current_cycle[current_cycle.len().saturating_sub(RATE_SAMPLES)..],
+                            &eligible[eligible.len().saturating_sub(RATE_SAMPLES)..],
                         )
                     {
                         let was_none = entry.drain_pct_per_hour.is_none();
@@ -529,6 +550,10 @@ impl BatteryHistory {
                 }
             }
             ChargeStatus::Unknown => {
+                if pct.is_some() && entry.rate_blocked_through != Some(now_unix) {
+                    entry.rate_blocked_through = Some(now_unix);
+                    self.dirty = true;
+                }
                 if let Some(p) = pct
                     && entry
                         .samples
@@ -561,6 +586,37 @@ impl BatteryHistory {
             self.entries.insert(new_key, entry);
             self.dirty = true;
         }
+    }
+
+    /// Bring older identities together while retaining newer calibration and percentages.
+    pub fn merge_device_history(&mut self, old_key: &str, new_key: &str) {
+        let old_key = sanitize_key(old_key);
+        let new_key = sanitize_key(new_key);
+        if old_key == new_key {
+            return;
+        }
+        let Some(mut old) = self.entries.remove(&old_key) else {
+            return;
+        };
+        if let Some(mut current) = self.entries.remove(&new_key) {
+            if newest_observation(&old) > newest_observation(&current) {
+                std::mem::swap(&mut old, &mut current);
+            }
+            // Keep the newer source on a timestamp collision.
+            current.samples.extend(old.samples);
+            current.samples.sort_by_key(|&(time, _)| time);
+            current.samples.dedup_by_key(|sample| sample.0);
+            current.charge_events.extend(old.charge_events);
+            current.charge_events.sort_unstable();
+            current.charge_events.dedup();
+            current.rate_blocked_through =
+                current.rate_blocked_through.max(old.rate_blocked_through);
+            self.entries.insert(new_key, current);
+        } else {
+            self.entries.insert(new_key, old);
+        }
+        self.dirty = true;
+        self.force_save = true;
     }
 
     pub fn last_known_percent(&self, key: &str, now_unix: u64, max_age_secs: u64) -> Option<u8> {
@@ -700,6 +756,21 @@ fn downsample_points(pts: &[(u64, u8)], max_pts: usize) -> Vec<(u64, u8)> {
         .collect()
 }
 
+fn newest_observation(entry: &DeviceHistoryEntry) -> u64 {
+    entry
+        .last_charged_unix
+        .max(entry.samples.last().map_or(0, |&(time, _)| time))
+        .max(entry.charge_events.last().copied().unwrap_or(0))
+        .max(entry.rate_blocked_through.unwrap_or(0))
+}
+
+fn rate_samples(samples: &[(u64, u8)], blocked_through: Option<u64>) -> &[(u64, u8)] {
+    let first = blocked_through.map_or(0, |limit| {
+        samples.partition_point(|&(time, _)| time <= limit)
+    });
+    &samples[first..]
+}
+
 fn trim_samples(samples: &mut Vec<(u64, u8)>, now_unix: u64) {
     let cutoff = now_unix.saturating_sub(SEVEN_DAYS_SECS);
     samples.retain(|&(t, _)| (cutoff..=now_unix).contains(&t));
@@ -803,6 +874,105 @@ fn compute_live_charge_rate(samples: &[(u64, u8)]) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unknown_samples_are_charted_and_cannot_train_an_eta_after_reloading() {
+        let mut history = BatteryHistory::ephemeral();
+        for (time, pct, state) in [
+            (10_000, 70, ChargeStatus::Discharging),
+            (10_600, 69, ChargeStatus::Unknown),
+            (14_200, 64, ChargeStatus::Unknown),
+        ] {
+            history.record_and_compute("mouse", DeviceKind::Mouse, "Mouse", time, Some(pct), state);
+        }
+        let mut reloaded = BatteryHistory::parse_ini(&history.to_ini());
+        let (eta, _, sparkline) = reloaded.record_and_compute(
+            "mouse",
+            DeviceKind::Mouse,
+            "Mouse",
+            17_800,
+            Some(63),
+            ChargeStatus::Discharging,
+        );
+        assert!(matches!(eta, Some(BatteryEta::Estimated(_))));
+        assert_eq!(sparkline, [70, 69, 64, 63]);
+    }
+
+    #[test]
+    fn legacy_unclassified_samples_are_preserved_but_do_not_train_new_rates() {
+        let mut history = BatteryHistory::parse_ini("mouse=0||10000:70,10600:69,14200:64||||0|0\n");
+        let (eta, _, sparkline) = history.record_and_compute(
+            "mouse",
+            DeviceKind::Mouse,
+            "Mouse",
+            17_800,
+            Some(63),
+            ChargeStatus::Discharging,
+        );
+        assert!(matches!(eta, Some(BatteryEta::Estimated(_))));
+        assert_eq!(sparkline, [70, 69, 64, 63]);
+    }
+
+    #[test]
+    fn clock_rollback_keeps_saved_samples_without_recording_out_of_order() {
+        let mut history = BatteryHistory::ephemeral();
+        history.record_and_compute(
+            "mouse",
+            DeviceKind::Mouse,
+            "Mouse",
+            50_000,
+            Some(72),
+            ChargeStatus::Discharging,
+        );
+        history.record_and_compute(
+            "mouse",
+            DeviceKind::Mouse,
+            "Mouse",
+            51_000,
+            Some(71),
+            ChargeStatus::Discharging,
+        );
+        let before = history.to_ini();
+        history.record_and_compute(
+            "mouse",
+            DeviceKind::Mouse,
+            "Mouse",
+            20_000,
+            Some(90),
+            ChargeStatus::Charging,
+        );
+        assert_eq!(history.to_ini(), before);
+        assert_eq!(history.last_known_percent("mouse", 51_000, 3600), Some(71));
+    }
+
+    #[test]
+    fn merged_logitech_slot_history_keeps_old_samples_and_latest_reading() {
+        let mut history = BatteryHistory::ephemeral();
+        history.record_and_compute(
+            "hid:device:1",
+            DeviceKind::Keyboard,
+            "Keyboard",
+            10_000,
+            Some(30),
+            ChargeStatus::Discharging,
+        );
+        history.record_and_compute(
+            "hid:device:255",
+            DeviceKind::Keyboard,
+            "Keyboard",
+            13_000,
+            Some(82),
+            ChargeStatus::Unknown,
+        );
+        history.merge_device_history("hid:device:1", "hid:device");
+        history.merge_device_history("hid:device:255", "hid:device");
+        let stats = history.stats_for("hid:device", DeviceKind::Keyboard, "Keyboard", 13_000);
+        assert_eq!(stats.samples_24h, [(10_000, 30), (13_000, 82)]);
+        assert_eq!(
+            history.last_known_percent("hid:device", 13_000, 3600),
+            Some(82)
+        );
+    }
+
     #[test]
     fn fresh_percent_is_recorded_without_assuming_a_charging_direction() {
         let mut history = BatteryHistory::ephemeral();
@@ -988,12 +1158,12 @@ mod tests {
             assert_eq!(ei, e1);
         }
 
-        // Second real transition 53% -> 52% 45 mins after 53% -> Measured & stable
+        // The next transition occurs after the last poll at 53%.
         let (e2, _, _) = hist.record_and_compute(
             key,
             DeviceKind::Mouse,
             "Razer Viper V3 Pro",
-            1180 + 2700,
+            1180 + 15 * 240 + 900,
             Some(52),
             ChargeStatus::Discharging,
         );

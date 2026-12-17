@@ -75,13 +75,20 @@ fn merge_readings(first: DeviceBattery, second: DeviceBattery) -> DeviceBattery 
                 .and_then(|parts| parts.lowest_earbud())
                 .is_some()
     };
-    let mut chosen = if (detail(&second), device_priority(&second))
+    let (mut chosen, alternative) = if (detail(&second), device_priority(&second))
         > (detail(&first), device_priority(&first))
     {
-        second
+        (second, first)
     } else {
-        first
+        (first, second)
     };
+    if !chosen.is_inactive()
+        && !alternative.is_inactive()
+        && let Some(case) = alternative.battery_parts.and_then(|parts| parts.case)
+    {
+        let parts = chosen.battery_parts.get_or_insert_with(Default::default);
+        parts.case.get_or_insert(case);
+    }
     if detail(&chosen)
         && let Some((percent, charging)) =
             chosen.battery_parts.and_then(|parts| parts.lowest_earbud())
@@ -328,7 +335,7 @@ impl DevicePoller {
         self.legacy_ids = assign_physical_ids(&mut devices);
         for (old, new) in &bluetooth_migrations {
             self.history
-                .migrate_device_key(&format!("device:{old}"), &format!("device:{new}"));
+                .merge_device_history(&format!("device:{old}"), &format!("device:{new}"));
         }
         self.legacy_ids.extend(bluetooth_migrations.iter().cloned());
         devices = deduplicate_physical_devices(devices);
@@ -593,6 +600,27 @@ mod tests {
         let mut devices = vec![direct, generic];
         assign_physical_ids(&mut devices);
         assert_eq!(deduplicate_physical_devices(devices).len(), 1);
+    }
+
+    #[test]
+    fn case_only_telemetry_survives_merging_with_a_generic_reading() {
+        let generic = test_device(
+            "shared",
+            "shared",
+            ConnectionType::Bluetooth,
+            ChargeStatus::Unknown,
+        );
+        let mut case_only = generic.clone();
+        case_only.battery_parts = Some(crate::model::BatteryParts {
+            case: Some((42, false)),
+            ..Default::default()
+        });
+        let merged = merge_readings(generic, case_only);
+        assert_eq!(merged.percent, Some(63));
+        assert_eq!(
+            merged.battery_parts.and_then(|parts| parts.case),
+            Some((42, false))
+        );
     }
 
     #[test]

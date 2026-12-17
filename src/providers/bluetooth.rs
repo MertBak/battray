@@ -436,9 +436,11 @@ fn query_ble_gatt_batteries(blocked: &std::collections::HashSet<&str>) -> HashMa
                                 BLUETOOTH_GATT_FLAG_NONE,
                             );
                             if hr2 == S_OK && (*vptr).DataSize >= 1 {
-                                let pct = (*vptr).Data[0].min(100);
-                                map.insert(cid.clone(), pct);
-                                break;
+                                let pct = (*vptr).Data[0];
+                                if pct <= 100 {
+                                    map.insert(cid.clone(), pct);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -655,8 +657,6 @@ pub fn poll_bluetooth(blocked: &std::collections::HashSet<&str>) -> Vec<DeviceBa
                 ChargeStatus::Disconnected
             } else if let Some((_, state, _)) = vendor_reading {
                 state
-            } else if g.battery.is_some() {
-                ChargeStatus::Discharging
             } else {
                 ChargeStatus::Unknown
             },
