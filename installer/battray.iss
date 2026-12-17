@@ -1,5 +1,5 @@
 #define MyAppName "BatTray"
-#define MyAppVersion "2.12.11"
+#define MyAppVersion "2.12.12"
 #define MyAppPublisher "MertBak"
 #define MyAppURL "https://github.com/MertBak/battray"
 #define MyAppExeName "BatTray.exe"

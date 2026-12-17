@@ -532,17 +532,21 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             continue;
         }
 
-        // Aula F75 & CompX CDev3632 2.4 GHz keyboards (3554:FA09 / 3554:FA08, UsagePage 0xFF02, 20-byte report 0x13)
-        if dev.vid == AULA_CDEV_VID
+        // Aula F75 & CompX CDev3632 2.4 GHz keyboards (3554:FA09 / 3554:FA08, UsagePage 0xFF02, 20-byte report 0x13).
+        // All outcomes route through this keyboard branch: on silence the card stays a Keyboard
+        // and reports Sleeping, instead of falling through to the generic CompX mouse path and
+        // flipping the card's kind and name between polls (issue #19).
+        let is_aula_f75 = dev.vid == AULA_CDEV_VID
             && dev.usage_page == USAGE_PAGE_COMPX
             && dev.output_len == 20
             && dev.input_len == 20
             && (dev.pid == AULA_F75_24G_PID
                 || dev.pid == AULA_F75_BT_PID
                 || prod_lower.contains("aula")
-                || prod_lower.contains("f75"))
-            && let Some((percent, status)) = query_aula_f75_keyboard(dev)
-        {
+                || prod_lower.contains("f75"));
+        if is_aula_f75 {
+            let (percent, status) =
+                query_aula_f75_keyboard(dev).unwrap_or((None, ChargeStatus::Sleeping));
             resolved.insert(key);
             let name = if !dev.product.is_empty() {
                 dev.product.clone()
@@ -621,6 +625,7 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             || matches_brand_name(&prod_lower);
         let is_aurora_vid = AURORA_VENDOR_IDS.contains(&dev.vid) || prod_lower.contains("lamzu");
 
+        // (AULA F75 devices already took the keyboard branch above with `continue`.)
         let reading = if is_compx_vid
             && dev.usage_page == USAGE_PAGE_COMPX
             && (dev.output_len >= COMPX_FRAME_LEN as u16

@@ -299,6 +299,62 @@ fn poll_finalmouse(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
     })
 }
 
+/// The AJAZZ 2.4G 8K receiver (`3151:5007`, shared by the AJ179APEX / AM Infinity 8K AJ-series
+/// docks) exposes a vendor feature collection `FFFF:0002`. The AJ-series exchange: a zero-payload
+/// `0xF7` status poll brings the receiver's 2.4G telemetry up, then status report `0x05`
+/// (`05 00 00 64 01 01 01 02`) carries the level at byte 3. Junk bytes and a zero level are
+/// refused rather than shown; no charging flag exists in this exchange (issue #19).
+fn poll_ajazz_8k_receiver(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
+    if (entry.usage_page, entry.usage) != (0xFFFF, 0x0002) || entry.feature_len < 8 {
+        return None;
+    }
+    let handle = HidHandle::open_feature(&entry.path)?;
+    let len = (entry.feature_len as usize).clamp(8, 65);
+
+    // Wake poll: zero-payload F7.
+    let mut wake = vec![0u8; len];
+    wake[0] = 0xF7;
+    handle.set_feature(&wake);
+
+    let mut buf = vec![0u8; len];
+    buf[0] = 0x05;
+    if !handle.get_feature(&mut buf) {
+        return None;
+    }
+    let (pct, status) = parse_ajazz_8k_reply(&buf)?;
+    let name = if entry.product.trim().is_empty() {
+        "AJAZZ Wireless Mouse".to_string()
+    } else {
+        entry.product.trim().to_string()
+    };
+    Some(DeviceBattery {
+        id: entry.stable_id(format!("ajazz8k:{:04x}", entry.pid)),
+        name,
+        kind: DeviceKind::Mouse,
+        connection: ConnectionType::Wireless24G,
+        percent: Some(pct),
+        status,
+        container_id: entry.container_id.clone(),
+        eta_minutes: None,
+        since_charge_mins: None,
+        battery_parts: None,
+        history_points: Vec::new(),
+        last_seen: Instant::now(),
+    })
+}
+
+fn parse_ajazz_8k_reply(buf: &[u8]) -> Option<(u8, ChargeStatus)> {
+    if buf.len() < 8 || buf[0] != 0x05 {
+        return None;
+    }
+    let pct = buf[3];
+    if (1..=100).contains(&pct) {
+        Some((pct, ChargeStatus::Unknown))
+    } else {
+        None
+    }
+}
+
 fn poll_yichip_3151(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
     if entry.feature_len < 8 {
         return None;
@@ -520,7 +576,13 @@ pub fn poll_community(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             VID_FINALMOUSE if entry.usage_page == 0xFF00 && entry.usage == 0x0001 => {
                 poll_finalmouse(entry)
             }
-            VID_YICHIP_AKKO if entry.usage_page == 0xFFFF => poll_yichip_3151(entry),
+            VID_YICHIP_AKKO if entry.usage_page == 0xFFFF => {
+                if entry.pid == 0x5007 {
+                    poll_ajazz_8k_receiver(entry)
+                } else {
+                    poll_yichip_3151(entry)
+                }
+            }
             VID_KEYCHRON => match keychron_8k_connection(entry.pid) {
                 Some(connection) if is_keychron_8k_collection(entry) => {
                     poll_keychron_mouse(entry, Some(connection))
@@ -631,6 +693,27 @@ mod tests {
         assert_eq!(keychron_8k_connection(0xD047), None);
         entry.path_str = entry.path_str.replace("mi_04", "mi_02");
         assert!(!is_keychron_8k_collection(&entry));
+    }
+
+    #[test]
+    fn parses_ajazz_8k_receiver_status_report() {
+        // Upstream AJ-series capture on 3151:5007: 05 00 00 64 01 01 01 02 -> 100%.
+        let full = [0x05, 0x00, 0x00, 0x64, 0x01, 0x01, 0x01, 0x02];
+        assert_eq!(
+            parse_ajazz_8k_reply(&full),
+            Some((100, ChargeStatus::Unknown))
+        );
+
+        let half = [0x05, 0x00, 0x00, 0x32, 0x01, 0x01, 0x01, 0x02];
+        assert_eq!(
+            parse_ajazz_8k_reply(&half),
+            Some((50, ChargeStatus::Unknown))
+        );
+
+        // Zero level (mouse unreachable) and wrong report id are refused.
+        assert_eq!(parse_ajazz_8k_reply(&[0x05, 0, 0, 0, 1, 1, 1, 2]), None);
+        assert_eq!(parse_ajazz_8k_reply(&[0xF7, 0, 0, 0x64, 1, 1, 1, 2]), None);
+        assert_eq!(parse_ajazz_8k_reply(&[0x05, 0, 0]), None);
     }
 
     #[test]

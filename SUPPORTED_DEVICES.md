@@ -70,7 +70,8 @@ The BatTray test suite uses protocol examples to exercise report decoding and de
 | Fractal Scape, CHERRY MX 3.0S / MX-LP 2.1 and ROCCAT Kone Pro Air / Syn Max Air | `36BC:0001/2001`, `046A:00E3/00EA/01B2/01B7`, `1E7D:2C8E/2C92/3A3F`. [Model table][batteryhub] |
 | HyperX Pulsefire Haste, Haste 2 / Core and Dart | `03F0:028E/048E/0AB5/0D97/0F98`, Dart receiver `0951:16E1`. [Original Haste][haste] · [Haste 2][haste2] · [Dart][dart] |
 | GameSir G7 Pro 8K family, Cyclone 2 and Super Nova / Tarantula Pro | GameSir Connect `FFF0:0040` status reports on the G7 Pro 8K editions `3537:1035/10B7/10B9/10C5-10CE/10FD/10FE` (cable and receiver) and the Cyclone 2 dongle `3537:100B`, SAPJoy `3537:100E/103E/1050` status reports, and Flydigi `37D7:2401/2501/2502` status reports. [G7 Pro 8K][halobattery-g7pro] · [GameSir SAPJoy][sapjoy] · [Flydigi][batteryhub] |
-| Selected 8BitDo Ultimate / Pro / SN30 / SF30 controllers and Retro 87 | D-input reports on supported firmware, the Ultimate 2 vendor receiver (`2DC8:310B`), and Retro 87 USB/receiver (`2DC8:2028/202E`). [Controller table][batteryhub] · [Retro 87][retro87] |
+| Selected 8BitDo Ultimate / Pro / SN30 / SF30 controllers and Retro 87 | D-input reports on supported firmware, the Ultimate 2 vendor receiver (`2DC8:310B`), and Retro 87 USB/receiver (`2DC8:2028/202E`). The first-gen Ultimate 2.4G dongle (`2DC8:3106`, Model 80NA) has **no safe read-only battery path in XInput mode** — its config channel only opens after a rumble-knock mode switch. Use Bluetooth or D-input mode for a level. [Controller table][batteryhub] · [Retro 87][retro87] |
+| AJAZZ AJ-series 2.4G 8K mice | The `3151:5007` receiver (AJAZZ 2.4G 8K, e.g. AJ179APEX / AM Infinity 8K): `FFFF:0002` feature exchange — `F7` wake poll then status report `05` with the level at byte 3. [AJ-series exchange][infinity8k] |
 | SONiX keyboards | Compatible `FF60:0061`, 33-byte receivers from the known AJAZZ, AULA, EPOMAKER, Royal Kludge, NuPhy, Lemokey and other VID/PID groups. Lofree Flow2 `388D:0002` requires the LF2-v1 response signature. [SONiX framing and receiver inventory][sonix] |
 | Sony PULSE Explore | `054C:0ECC` PlayStation Link HID collection. BatTray displays a single level derived from the receiver's two earbud fields. [Adapter coverage][batteryhub] |
 | Standard HID battery fields | Generic Device Controls Battery Strength (`06:20`) and Battery System Relative State of Charge (`85:64`), only when declared in the HID report descriptor. [HID Usage Tables][hid-spec] |
@@ -103,6 +104,7 @@ Dedicated Bluetooth protocols for AirPods/Beats and Soundcore remain separate fr
 [halobattery-g7pro]: https://github.com/HeyOkay/HaloBattery/blob/main/docs/protocols.md#gamesir-g7-pro-8k
 [sapjoy]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/gamesir_sapjoy.md
 [retro87]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/8bitdo_retro87.md
+[infinity8k]: https://github.com/wushuai0802/myfinder-device-battery/blob/main/engine/upstream-protocols.md#am-infinity-8k-angry-miao
 [sonix]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/src/drivers/sonix.cpp
 [raigor]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/src/drivers/raigor.cpp
 [hid-spec]: https://usb.org/sites/default/files/hut1_2.pdf
