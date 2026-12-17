@@ -201,6 +201,7 @@ fn paused_placeholder(id: &str, name: &str) -> DeviceBattery {
 pub struct DevicePoller {
     last_known: HashMap<String, DeviceBattery>,
     last_observed: HashMap<String, DeviceBattery>,
+    viper_v3_pro: razer::ViperV3ProIdentity,
     wake_inventory: Vec<crate::hid_util::HidDeviceEntry>,
     last_stats: HashMap<String, DeviceStats>,
     legacy_ids: Vec<(String, String)>,
@@ -212,6 +213,7 @@ impl DevicePoller {
         Self {
             last_known: HashMap::new(),
             last_observed: HashMap::new(),
+            viper_v3_pro: razer::ViperV3ProIdentity::default(),
             wake_inventory: Vec::new(),
             last_stats: HashMap::new(),
             legacy_ids: Vec::new(),
@@ -223,6 +225,7 @@ impl DevicePoller {
         Self {
             last_known: HashMap::new(),
             last_observed: HashMap::new(),
+            viper_v3_pro: razer::ViperV3ProIdentity::default(),
             wake_inventory: Vec::new(),
             last_stats: HashMap::new(),
             legacy_ids: Vec::new(),
@@ -267,7 +270,11 @@ impl DevicePoller {
             .map(|id| bluetooth_slots.get(id.as_str()).copied().unwrap_or(id))
             .collect();
         let blocked = &paused_canonical;
-        hid_devices.retain(|device| !paused_hid(blocked, device.physical_key()));
+        self.viper_v3_pro.retain_connected(&hid_devices);
+        hid_devices.retain(|device| {
+            !paused_hid(blocked, device.physical_key())
+                && !self.viper_v3_pro.paused_usb(device, blocked)
+        });
         self.wake_inventory = hid_devices
             .iter()
             .filter(|dev| wake_events::supported(dev))
@@ -276,7 +283,7 @@ impl DevicePoller {
         let mut devices = Vec::new();
         // Specific HID hardware providers first (richer telemetry: charging state, DualSense BT report, etc.)
         devices.extend(diagnostics::probe("Razer", || {
-            razer::poll_razer(&hid_devices)
+            razer::poll_razer(&hid_devices, &mut self.viper_v3_pro)
         }));
         devices.extend(diagnostics::probe("ASUS", || asus::poll_asus(&hid_devices)));
         devices.extend(diagnostics::probe("OEM", || oem::poll(&hid_devices)));
@@ -334,12 +341,14 @@ impl DevicePoller {
         });
         devices.extend(standard);
         devices.extend(phone_link::poll().filter(|dev| !blocked.contains(dev.id.as_str())));
+        let viper_migrations = self.viper_v3_pro.reconcile(&mut devices);
         self.legacy_ids = assign_physical_ids(&mut devices);
-        for (old, new) in &bluetooth_migrations {
+        for (old, new) in bluetooth_migrations.iter().chain(&viper_migrations) {
             self.history
                 .merge_device_history(&format!("device:{old}"), &format!("device:{new}"));
         }
         self.legacy_ids.extend(bluetooth_migrations.iter().cloned());
+        self.legacy_ids.extend(viper_migrations);
         devices = deduplicate_physical_devices(devices);
 
         devices.retain(|dev| {

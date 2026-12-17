@@ -10,7 +10,7 @@ use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS,
     WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER,
@@ -26,6 +26,7 @@ use windows_sys::Win32::Security::Cryptography::{
 use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateEventW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess,
     PROCESS_SYNCHRONIZE, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
@@ -670,11 +671,44 @@ fn verified_asset(
 }
 
 fn has_setup_receipt(exe: &Path) -> bool {
-    exe.parent().is_some_and(|dir| {
-        ["unins000.dat", "unins000.exe"]
-            .iter()
-            .all(|name| dir.join(name).is_file())
-    })
+    const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E2B6B7C-4F1D-4C2B-9A3E-7D5F2B1A0E91}_is1";
+    let key = to_wide(UNINSTALL_KEY);
+    let value = to_wide("Inno Setup: App Path");
+    let mut buffer = vec![0u16; 32_768];
+    let mut size = (buffer.len() * size_of::<u16>()) as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if result != ERROR_SUCCESS {
+        return false;
+    }
+    let path = &buffer[..size as usize / size_of::<u16>()];
+    let Some(end) = path
+        .iter()
+        .position(|&unit| unit == 0)
+        .filter(|&end| end > 0)
+    else {
+        return false;
+    };
+    setup_path_matches(exe, Path::new(&OsString::from_wide(&path[..end])))
+}
+
+fn setup_path_matches(exe: &Path, registered: &Path) -> bool {
+    let Some(parent) = exe.parent() else {
+        return false;
+    };
+    fs::canonicalize(parent)
+        .ok()
+        .zip(fs::canonicalize(registered).ok())
+        .is_some_and(|(parent, registered)| parent == registered)
 }
 
 fn write_stage(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -723,7 +757,7 @@ fn install_update_inner(info: &UpdateInfo) -> Option<UpdateHandoff> {
     if let Some(scoop) = scoop_home(&exe) {
         return start_managed_scoop_update(&exe, scoop, info, &token, commit);
     }
-    let with_setup = store_addon_dir(&exe).is_none() && has_setup_receipt(&exe);
+    let with_setup = managed_store_dir(&exe).is_none() && has_setup_receipt(&exe);
     let (bytes, setup) = trusted_download(info, with_setup)?;
     let stage = update_path(&exe, &token, STAGE_SUFFIX);
     let ready = UpdateHandle::event(&token, "staged")?;
@@ -897,6 +931,10 @@ fn store_addon_dir(exe: &Path) -> Option<&Path> {
         && path_name_is(addon, "battray")
         && (path_name_is(root, "rustyfiles-addons") || path_name_is(root, "addons")))
     .then_some(addon)
+}
+
+fn managed_store_dir(exe: &Path) -> Option<&Path> {
+    store_addon_dir(exe).filter(|dir| dir.join("installed.json").exists())
 }
 
 fn installed_store_version<'a>(json: &'a str, exe: &Path) -> Option<&'a str> {
@@ -1154,12 +1192,15 @@ pub fn apply_staged_update(token: &str) -> bool {
     let Some(ready) = UpdateHandle::event(token, "installed") else {
         return false;
     };
-    if let Some(addon) = store_addon_dir(&exe) {
+    if let Some(addon) = managed_store_dir(&exe) {
         return apply_store_update(&stage, &exe, addon, token, &parent, &ready).is_some();
     }
-    if has_setup_receipt(&exe) {
+    let setup = update_path(&exe, token, "setup.exe");
+    if setup.is_file() && has_setup_receipt(&exe) {
         return apply_setup_update(&exe, token, &parent);
     }
+    // Older versions could stage Setup for a portable copy in a shared folder.
+    let _ = fs::remove_file(setup);
     let backup = update_path(&exe, token, "backup");
     let replacement = update_path(&exe, token, "replacement");
     // Prepare both complete files before letting the running instance exit.
@@ -1427,5 +1468,37 @@ mod tests {
     fn audit_stable_update_requires_exact_version_shape() {
         assert!(!is_newer_version("2.12.1", "v2.13.0.99"));
         assert!(!is_newer_version("2.12.1", "v2.13.0-beta.1"));
+    }
+
+    #[test]
+    fn setup_channel_requires_the_registered_installation_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "battray-receipt-{}",
+            unique_update_token().unwrap()
+        ));
+        let portable = root.join("tools");
+        let installed = root.join("installed");
+        let addon = portable.join("addons").join("battray");
+        let version = addon.join("2.12.3");
+        for dir in [&portable, &installed, &version] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(portable.join("unins000.exe"), b"unrelated").unwrap();
+        fs::write(portable.join("unins000.dat"), b"unrelated").unwrap();
+        let portable_exe = portable.join("battray.exe");
+        let add_on_exe = version.join("battray.exe");
+        assert!(!setup_path_matches(&portable_exe, &installed));
+        assert!(setup_path_matches(
+            &installed.join("BatTray.exe"),
+            &installed
+        ));
+        assert!(managed_store_dir(&add_on_exe).is_none());
+        fs::write(
+            addon.join("installed.json"),
+            br#"{"version":"2.12.3","exe":"battray.exe"}"#,
+        )
+        .unwrap();
+        assert_eq!(managed_store_dir(&add_on_exe), Some(addon.as_path()));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

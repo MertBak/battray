@@ -2019,7 +2019,7 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
             &mut raw as *mut _ as LPARAM,
         );
     }
-    raw.sort_by_key(|(is_primary, mon, _)| (!*is_primary, mon.left));
+    raw.sort_by_key(|(is_primary, mon, _)| (!*is_primary, mon.left, mon.top));
 
     let dpi = unsafe { GetDpiForSystem().max(96) };
     let band_h = ((48.0 * dpi as f32) / 96.0).round() as i32;

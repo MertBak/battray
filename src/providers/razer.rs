@@ -2,10 +2,14 @@ use std::collections::{HashMap, HashSet};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::hid_util::{HidDeviceEntry, HidHandle};
+use crate::hid_util::{HidDeviceEntry, HidHandle, physical_id_hash};
 use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 
 const RAZER_VID: u16 = 0x1532;
+const VIPER_V3_PRO_USB: u16 = 0x00C0;
+const VIPER_V3_PRO_RECEIVER: u16 = 0x00C1;
+const VIPER_USB_ID: &str = "razer:00c0@";
+const VIPER_RECEIVER_ID: &str = "razer:00c1@";
 
 struct RazerSpec {
     pid: u16,
@@ -76,13 +80,13 @@ const KNOWN_RAZER_DEVICES: &[RazerSpec] = &[
     },
     // Viper V3 Pro
     RazerSpec {
-        pid: 0x00C0,
+        pid: VIPER_V3_PRO_USB,
         name: "Razer Viper V3 Pro",
         tx_id: 0x1F,
         connection: ConnectionType::Usb,
     },
     RazerSpec {
-        pid: 0x00C1,
+        pid: VIPER_V3_PRO_RECEIVER,
         name: "Razer Viper V3 Pro",
         tx_id: 0x1F,
         connection: ConnectionType::Wireless24G,
@@ -265,14 +269,20 @@ const KNOWN_RAZER_DEVICES: &[RazerSpec] = &[
     },
 ];
 
-fn razer_query(handle: &HidHandle, tx_id: u8, cmd_id: u8) -> Option<(u8, u8)> {
+fn razer_feature_response(
+    handle: &HidHandle,
+    tx_id: u8,
+    class: u8,
+    command: u8,
+    size: u8,
+) -> Option<[u8; 91]> {
     let mut pkt = [0u8; 91];
     pkt[0] = 0x00; // Report ID
     pkt[1] = 0x00; // Status: new command
     pkt[2] = tx_id;
-    pkt[6] = 0x02; // Data size
-    pkt[7] = 0x07; // Command class: Power / Battery
-    pkt[8] = cmd_id;
+    pkt[6] = size;
+    pkt[7] = class;
+    pkt[8] = command;
 
     let mut crc = 0u8;
     for &b in &pkt[3..89] {
@@ -293,6 +303,11 @@ fn razer_query(handle: &HidHandle, tx_id: u8, cmd_id: u8) -> Option<(u8, u8)> {
         return None;
     }
 
+    Some(resp)
+}
+
+fn razer_query(handle: &HidHandle, tx_id: u8, cmd_id: u8) -> Option<(u8, u8)> {
+    let resp = razer_feature_response(handle, tx_id, 0x07, cmd_id, 2)?;
     let status = resp[1];
     if status == 0x02 && resp[7] == 0x07 && resp[8] == cmd_id {
         Some((status, resp[10]))
@@ -304,7 +319,137 @@ fn razer_query(handle: &HidHandle, tx_id: u8, cmd_id: u8) -> Option<(u8, u8)> {
     }
 }
 
-pub fn poll_razer(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+fn viper_serial_hash(response: &[u8; 91], tx: u8) -> Option<u64> {
+    if response[1] != 0x02 || response[2] != tx || response[7..9] != [0, 0x82] {
+        return None;
+    }
+    let size = usize::from(response[6]).min(22);
+    let serial = std::str::from_utf8(&response[9..9 + size]).ok()?;
+    let serial = serial.split('\0').next()?.trim();
+    if serial.len() < 8
+        || !serial.bytes().all(|b| b.is_ascii_alphanumeric())
+        || !serial.bytes().any(|b| b.is_ascii_alphabetic())
+        || !serial.bytes().any(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(physical_id_hash(&serial.to_ascii_uppercase()))
+}
+
+struct ViperSerial {
+    hash: Option<u64>,
+    next_query: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct ViperV3ProIdentity {
+    serials: HashMap<String, ViperSerial>,
+}
+
+impl ViperV3ProIdentity {
+    pub(super) fn retain_connected(&mut self, devices: &[HidDeviceEntry]) {
+        let present = devices
+            .iter()
+            .filter(|dev| {
+                dev.vid == RAZER_VID && matches!(dev.pid, VIPER_V3_PRO_USB | VIPER_V3_PRO_RECEIVER)
+            })
+            .map(|dev| dev.stable_id(format!("razer:{:04x}", dev.pid)))
+            .collect::<HashSet<_>>();
+        self.serials.retain(|id, _| present.contains(id));
+    }
+
+    pub(super) fn paused_usb(&self, device: &HidDeviceEntry, blocked: &HashSet<&str>) -> bool {
+        if blocked.is_empty() || device.vid != RAZER_VID || device.pid != VIPER_V3_PRO_USB {
+            return false;
+        }
+        let id = device.stable_id("razer:00c0".into());
+        let Some(serial) = self.serials.get(&id).and_then(|info| info.hash) else {
+            return false;
+        };
+        self.serials.iter().any(|(endpoint, info)| {
+            info.hash == Some(serial)
+                && endpoint
+                    .strip_prefix(VIPER_RECEIVER_ID)
+                    .is_some_and(|instance| blocked.contains(format!("hid:{instance}").as_str()))
+        })
+    }
+
+    fn observe(&mut self, id: &str, handle: &HidHandle, tx: u8) {
+        let now = Instant::now();
+        if self
+            .serials
+            .get(id)
+            .is_some_and(|serial| serial.next_query > now)
+        {
+            return;
+        }
+        let hash = razer_feature_response(handle, tx, 0, 0x82, 22)
+            .and_then(|response| viper_serial_hash(&response, tx));
+        let serial = self.serials.entry(id.to_owned()).or_insert(ViperSerial {
+            hash: None,
+            next_query: now,
+        });
+        serial.hash = hash.or(serial.hash);
+        serial.next_query = now + Duration::from_secs(if hash.is_some() { 300 } else { 60 });
+    }
+
+    pub(super) fn reconcile(&mut self, devices: &mut Vec<DeviceBattery>) -> Vec<(String, String)> {
+        let wired = devices
+            .iter()
+            .filter(|d| d.id.starts_with(VIPER_USB_ID))
+            .map(|d| d.id.clone())
+            .collect::<Vec<_>>();
+        let receivers = devices
+            .iter()
+            .filter(|d| d.id.starts_with(VIPER_RECEIVER_ID))
+            .map(|d| d.id.clone())
+            .collect::<Vec<_>>();
+        let serial = |id: &str| self.serials.get(id).and_then(|info| info.hash);
+
+        let mut migrations = Vec::new();
+        for device in devices
+            .iter_mut()
+            .filter(|d| d.id.starts_with(VIPER_USB_ID))
+        {
+            let Some(hash) = serial(&device.id) else {
+                continue;
+            };
+            let mut matches = receivers.iter().filter(|id| serial(id) == Some(hash));
+            if let Some(receiver) = matches.next()
+                && matches.next().is_none()
+                && wired.iter().filter(|id| serial(id) == Some(hash)).count() == 1
+                && let Some(old) = device.id.strip_prefix(VIPER_USB_ID)
+                && let Some(new) = receiver.strip_prefix(VIPER_RECEIVER_ID)
+            {
+                let old_id = format!("hid:{old}");
+                let new_id = format!("hid:{new}");
+                device.id = format!("{VIPER_USB_ID}{new}");
+                if old_id != new_id {
+                    migrations.push((old_id, new_id));
+                }
+            }
+        }
+
+        if let ([usb], [receiver]) = (wired.as_slice(), receivers.as_slice())
+            && (serial(usb).is_none() || serial(receiver).is_none())
+            && devices.iter().any(|d| {
+                &d.id == usb
+                    && d.percent.is_some()
+                    && matches!(d.status, ChargeStatus::Charging | ChargeStatus::Full)
+            })
+        {
+            // An asleep receiver might not return its mouse serial on cold start.
+            // Temporarily hide its stale row; only matching serials merge identities.
+            devices.retain(|d| &d.id != receiver || d.status != ChargeStatus::Sleeping);
+        }
+        migrations
+    }
+}
+
+pub(super) fn poll_razer(
+    hid_devices: &[HidDeviceEntry],
+    viper: &mut ViperV3ProIdentity,
+) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut resolved = HashSet::new();
     let mut sleeping = HashMap::new();
@@ -406,8 +551,12 @@ pub fn poll_razer(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             (Some(pct), st)
         };
 
+        let id = dev.stable_id(format!("razer:{:04x}", dev.pid));
+        if status_code == 0x02 && matches!(dev.pid, VIPER_V3_PRO_USB | VIPER_V3_PRO_RECEIVER) {
+            viper.observe(&id, &handle, working_tx);
+        }
         let device = DeviceBattery {
-            id: dev.stable_id(format!("razer:{:04x}", dev.pid)),
+            id,
             name,
             kind,
             connection,
@@ -435,6 +584,7 @@ pub fn poll_razer(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     #[test]
     fn razer_raw_battery_scales_to_percent() {
         let scale = |raw: u8| (((raw as u32) * 100 + 127) / 255).min(100) as u8;
@@ -456,5 +606,108 @@ mod tests {
             crc ^= b;
         }
         assert_eq!(crc, 0x02 ^ 0x07 ^ 0x80);
+    }
+
+    fn viper_fixture(id: &str, status: ChargeStatus, percent: Option<u8>) -> DeviceBattery {
+        let usb = id.starts_with(VIPER_USB_ID);
+        DeviceBattery {
+            id: id.into(),
+            name: "Razer Viper V3 Pro".into(),
+            kind: DeviceKind::Mouse,
+            connection: if usb {
+                ConnectionType::Usb
+            } else {
+                ConnectionType::Wireless24G
+            },
+            percent,
+            status,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn viper_cold_start_hides_only_the_sleeping_receiver_during_usb_charging() {
+        let radio = viper_fixture("razer:00c1@a", ChargeStatus::Sleeping, None);
+        let usb = viper_fixture("razer:00c0@b", ChargeStatus::Charging, Some(38));
+        let mut tracker = ViperV3ProIdentity::default();
+
+        let mut charging = vec![radio.clone(), usb.clone()];
+        assert!(tracker.reconcile(&mut charging).is_empty());
+        assert_eq!(charging.len(), 1);
+        assert_eq!(charging[0].id, usb.id);
+        assert_eq!(charging[0].status, ChargeStatus::Charging);
+
+        let mut on_battery = vec![radio.clone()];
+        tracker.reconcile(&mut on_battery);
+        assert_eq!(on_battery.len(), 1);
+        assert_eq!(on_battery[0].id, radio.id);
+
+        let mut different_receiver = radio.clone();
+        "razer:00c1@c".clone_into(&mut different_receiver.id);
+        let mut ambiguous = vec![radio.clone(), different_receiver, usb.clone()];
+        tracker.reconcile(&mut ambiguous);
+        assert_eq!(ambiguous.len(), 3);
+
+        let mut awake_receiver = radio;
+        awake_receiver.status = ChargeStatus::Discharging;
+        let mut both_awake = vec![awake_receiver, usb];
+        tracker.reconcile(&mut both_awake);
+        assert_eq!(both_awake.len(), 2);
+    }
+
+    #[test]
+    fn matching_viper_serials_keep_the_wireless_identity_and_show_usb_charging() {
+        use super::super::{assign_physical_ids, deduplicate_physical_devices};
+        let radio = viper_fixture("razer:00c1@a", ChargeStatus::Sleeping, None);
+        let usb = viper_fixture("razer:00c0@b", ChargeStatus::Charging, Some(38));
+        let mut tracker = ViperV3ProIdentity::default();
+        for endpoint in [&radio, &usb] {
+            tracker.serials.insert(
+                endpoint.id.clone(),
+                ViperSerial {
+                    hash: Some(123),
+                    next_query: Instant::now(),
+                },
+            );
+        }
+        let mut charging = vec![radio.clone(), usb.clone()];
+        assert_eq!(
+            tracker.reconcile(&mut charging),
+            vec![("hid:b".into(), "hid:a".into())]
+        );
+        assign_physical_ids(&mut charging);
+        let cards = deduplicate_physical_devices(charging);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].id, "hid:a");
+        assert_eq!(cards[0].connection, ConnectionType::Usb);
+        assert_eq!(cards[0].status, ChargeStatus::Charging);
+        assert_eq!(cards[0].percent, Some(38));
+
+        tracker.serials.get_mut(&usb.id).unwrap().hash = Some(456);
+        let mut different_devices = vec![radio, usb];
+        assert!(tracker.reconcile(&mut different_devices).is_empty());
+        assert_eq!(different_devices.len(), 2);
+    }
+
+    #[test]
+    fn viper_serial_requires_a_matching_successful_response() {
+        let mut response = [0u8; 91];
+        response[1] = 0x02;
+        response[2] = 0x1F;
+        response[6] = 22;
+        response[8] = 0x82;
+        response[9..19].copy_from_slice(b"PM24ABCDE1");
+        assert_eq!(
+            viper_serial_hash(&response, 0x1F),
+            Some(physical_id_hash("PM24ABCDE1"))
+        );
+        assert_eq!(viper_serial_hash(&response, 0xFF), None);
+        response[1] = 5;
+        assert_eq!(viper_serial_hash(&response, 0x1F), None);
     }
 }

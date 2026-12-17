@@ -372,6 +372,10 @@ impl AppConfig {
 
     pub fn parse_backup(text: &str) -> Option<Self> {
         let text = text.trim_start_matches('\u{feff}');
+        let header = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+        if header != "# BatTray configuration" {
+            return None;
+        }
         let mut interval = None;
         for line in text.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
@@ -391,6 +395,16 @@ impl AppConfig {
         (10..=3600)
             .contains(&interval?)
             .then(|| Self::parse_ini(text))
+    }
+
+    pub fn import_backup(&self, text: &str) -> Option<Self> {
+        let mut imported = Self::parse_backup(text)?;
+        imported.autostart_initialized = self.autostart_initialized;
+        imported
+            .last_seen_version
+            .clone_from(&self.last_seen_version);
+        imported.last_update_check_unix = self.last_update_check_unix;
+        Some(imported)
     }
 
     pub fn parse_ini(text: &str) -> Self {
@@ -1450,5 +1464,28 @@ mod tests {
             cfg.device_aliases.get("hid:keep").map(String::as_str),
             Some("Mouse")
         );
+    }
+
+    #[test]
+    fn importing_a_backup_preserves_machine_local_startup_and_update_state() {
+        let current = AppConfig {
+            autostart_initialized: true,
+            last_seen_version: "2.12.4".into(),
+            last_update_check_unix: 1234,
+            ..AppConfig::default()
+        };
+        assert!(current.import_backup("poll_interval_secs=30").is_none());
+        let imported = current
+            .import_backup(concat!(
+                "# BatTray configuration\n",
+                "poll_interval_secs=30\n",
+                "last_seen_version=2.10.0\n",
+                "last_update_check_unix=9999\n",
+            ))
+            .unwrap();
+        assert_eq!(imported.poll_interval_secs, 30);
+        assert!(imported.autostart_initialized);
+        assert_eq!(imported.last_seen_version, "2.12.4");
+        assert_eq!(imported.last_update_check_unix, 1234);
     }
 }

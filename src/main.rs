@@ -771,7 +771,7 @@ impl AppState {
                         .show_info_balloon(s.backup_label, s.backup_io_failed);
                     return;
                 };
-                let Some(imported) = AppConfig::parse_backup(&text) else {
+                let Some(imported) = self.config.import_backup(&text) else {
                     self.tray
                         .show_info_balloon(s.backup_label, s.backup_invalid);
                     return;
