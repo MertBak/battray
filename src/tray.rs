@@ -48,7 +48,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{AppConfig, is_system_light_theme, promote_unconfigured_tray_icons};
-use crate::i18n::{format_charge_eta, format_eta, format_percent, tr};
+use crate::i18n::{connection_label, format_charge_eta, format_eta, format_percent, tr};
 use crate::icon::create_battery_icon;
 use crate::model::{ChargeStatus, DeviceBattery};
 use crate::taskbar_bar::is_fullscreen_game_active;
@@ -93,6 +93,7 @@ pub const CMD_LANG_DE: u32 = 1053;
 pub const CMD_LANG_ES: u32 = 1054;
 pub const CMD_LANG_RU: u32 = 1055;
 pub const CMD_LANG_JA: u32 = 1056;
+pub const CMD_LANG_ZH: u32 = 1057;
 pub const CMD_MONITOR_BASE: u32 = 1070;
 pub const CMD_MONITOR_MAX: u32 = 1077;
 pub const CMD_THEME_AUTO: u32 = 1080;
@@ -107,7 +108,7 @@ pub const CMD_ACCENT_ORANGE: u32 = 1088;
 pub const CMD_ACCENT_ROSE: u32 = 1089;
 pub const CMD_TOGGLE_GLASS: u32 = 1043;
 pub const CMD_TOGGLE_HIDE_SLEEPING: u32 = 1049;
-pub const CMD_TOGGLE_HIDE_DISCONNECTED: u32 = 1118;
+pub const CMD_TOGGLE_HIDE_DISCONNECTED: u32 = 1119;
 pub const CMD_SCALE_SMALL: u32 = 1090;
 pub const CMD_SCALE_NORMAL: u32 = 1091;
 pub const CMD_SCALE_LARGE: u32 = 1092;
@@ -606,7 +607,13 @@ fn format_single_tooltip(d: &DeviceBattery) -> String {
         },
         _ => String::new(),
     };
-    format!("{}: {}{} ({})", d.name, pct, extra, d.connection.label())
+    format!(
+        "{}: {}{} ({})",
+        d.name,
+        pct,
+        extra,
+        connection_label(d.connection)
+    )
 }
 
 fn format_summary_tooltip(devices: &[DeviceBattery]) -> String {
