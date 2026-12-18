@@ -11,6 +11,9 @@ type Reading = (Option<u8>, ChargeStatus);
 enum Protocol {
     Blk,
     Xiberia,
+    XiberiaK05S,
+    Rainy75,
+    MchoseAx5,
     Aula,
     DarkProject,
     Maxwell,
@@ -63,6 +66,27 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
                 && crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_00") =>
         {
             ("XIBERIA K03S Wireless 7.1", Headset, Wireless24G, Xiberia)
+        }
+        (0x36F9, 0xC001)
+            if dev.product.trim().eq_ignore_ascii_case("K05S")
+                && crate::diagnostics::interface_name(&dev.path_str) == "mi_00&col05" =>
+        {
+            ("XIBERIA K05S", Headset, Wireless24G, XiberiaK05S)
+        }
+        (0x320F, 0x5088)
+            if dev
+                .product
+                .trim()
+                .eq_ignore_ascii_case("Wireless Gaming Keyboard")
+                && crate::diagnostics::interface_name(&dev.path_str) == "mi_02&col04" =>
+        {
+            ("Wobkey Rainy75", Keyboard, Wireless24G, Rainy75)
+        }
+        (0x5253, 0x1020)
+            if dev.product.trim().eq_ignore_ascii_case("MCHOSE AX5 V2")
+                && crate::diagnostics::interface_name(&dev.path_str) == "mi_02&col02" =>
+        {
+            ("MCHOSE AX5 V2", Mouse, Wireless24G, MchoseAx5)
         }
         (0x38A6, 0x0001) => ("AULA A7Pro", Headset, Wireless24G, Aula),
         (0x10D6, 0xB011) => ("Dark Project HS5 V2", Headset, Wireless24G, DarkProject),
@@ -177,7 +201,9 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
                 && dev.usage == 1
                 && (dev.input_len, dev.output_len) == (64, 64)
         }
-        Xiberia | Aula | DarkProject => interrupt_collection(dev, 0xFF90, 1, 64),
+        Xiberia | XiberiaK05S | Aula | DarkProject => interrupt_collection(dev, 0xFF90, 1, 64),
+        Rainy75 => interrupt_collection(dev, 0xFF1C, 0x92, 64),
+        MchoseAx5 => interrupt_collection(dev, 0xFF01, 1, 65) && dev.feature_len == 65,
         Maxwell => interrupt_collection(dev, 0xFF13, 1, 62),
         Vaxee => (dev.usage_page, dev.usage, dev.feature_len) == (0xFF05, 1, 64),
         MousePix(_) => (dev.usage_page, dev.usage, dev.feature_len) == (0xFF00, 1, 64),
@@ -314,15 +340,23 @@ fn parse_blk(protocol: Protocol, report: &[u8]) -> Option<Reading> {
         Protocol::DarkProject if level == 1 && (1..=100).contains(&state) => {
             Some((Some(state), ChargeStatus::Unknown))
         }
-        Protocol::Blk if state == 0x1A => Some((None, ChargeStatus::Sleeping)),
+        Protocol::Blk | Protocol::XiberiaK05S if state == 0x1A => {
+            Some((None, ChargeStatus::Sleeping))
+        }
         _ if level > 100 => None,
-        Protocol::Xiberia if state == 0 && level > 1 => Some((None, ChargeStatus::Charging)),
-        Protocol::Blk | Protocol::Xiberia | Protocol::Aula if state == 2 => {
+        Protocol::Xiberia | Protocol::XiberiaK05S if state == 0 && level > 1 => {
+            Some((None, ChargeStatus::Charging))
+        }
+        Protocol::Blk | Protocol::Xiberia | Protocol::XiberiaK05S | Protocol::Aula
+            if state == 2 =>
+        {
             Some((Some(level), ChargeStatus::Discharging))
         }
         Protocol::Aula if state == 0 && level > 1 => Some((Some(level), powered(level))),
         Protocol::Blk if state == 3 => Some((Some(level), ChargeStatus::Charging)),
-        Protocol::Blk if state == 4 => Some((Some(level), ChargeStatus::Full)),
+        Protocol::Blk | Protocol::XiberiaK05S if state == 4 => {
+            Some((Some(level), ChargeStatus::Full))
+        }
         _ => None,
     }
 }
@@ -919,6 +953,75 @@ fn read_cherry(handle: &HidHandle) -> Option<Reading> {
     interrupt_query(handle, &request, &mut [0; 64], 950, parse_cherry)
 }
 
+fn parse_rainy75(report: &[u8]) -> Option<Reading> {
+    if report.len() != 64 || !report.starts_with(&[4, 0, 0, 0x1A, 6, 0, 0, 0]) || report[9] > 1 {
+        return None;
+    }
+    parse_cherry(report)
+}
+
+fn read_rainy75(handle: &HidHandle) -> Option<Reading> {
+    let mut request = [0; 64];
+    request[..5].copy_from_slice(&[4, 0, 0, 0x1A, 6]);
+    // The receiver only answers during short recurring radio windows (#22).
+    let deadline = Instant::now() + Duration::from_millis(5400);
+    while Instant::now() < deadline {
+        if let Some(reading) = interrupt_query(handle, &request, &mut [0; 64], 150, parse_rainy75) {
+            return Some(reading);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+fn parse_mchose_ax5(report: &[u8]) -> Option<Reading> {
+    if report.len() != 65 || !report.starts_with(&[0x11, 0xF9]) {
+        return None;
+    }
+    let vid = u16::from_le_bytes([!report[2], !report[3]]);
+    let pid = u16::from_le_bytes([!report[4], !report[5]]);
+    let flags = !report[10];
+    let percent = !report[11];
+    let charge = !report[12];
+    if !matches!(vid, 0x5253 | 0x3837)
+        || pid == 0
+        || flags & 0x0F != 9
+        || percent > 100
+        || charge > 1
+    {
+        return None;
+    }
+    Some((
+        Some(percent),
+        if charge == 1 {
+            powered(percent)
+        } else {
+            ChargeStatus::Discharging
+        },
+    ))
+}
+
+fn read_mchose_ax5(handle: &HidHandle) -> Option<Reading> {
+    let mut request = [0; 65];
+    request[0] = 0x11;
+    request[1..21].fill(0xFF);
+    request[1] = 0xF9;
+    for _ in 0..3 {
+        if !handle.set_feature(&request) {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(120));
+        let mut reply = [0; 65];
+        reply[0] = 0x11;
+        if handle.get_feature(&mut reply)
+            && let Some(reading) = parse_mchose_ax5(&reply)
+        {
+            return Some(reading);
+        }
+    }
+    None
+}
+
 fn parse_roccat_kone(report: &[u8]) -> Option<Reading> {
     match report {
         [0, 0x90, 0x0A, 4, 0, 0, percent @ 0..=100, ..] => {
@@ -993,11 +1096,13 @@ fn read_device(
         PulsarFeinmann => read_pulsar_feinmann(&HidHandle::open_feature(&dev.path)?),
         PulseExplore => read_pulse_explore(&HidHandle::open_feature(&dev.path)?, dev.feature_len),
         Vaxee => read_vaxee(&HidHandle::open_feature(&dev.path)?),
+        MchoseAx5 => read_mchose_ax5(&HidHandle::open_feature(&dev.path)?),
         MousePix(seq) => read_mousepix(&HidHandle::open_feature(&dev.path)?, seq, receiver),
         protocol => {
             let handle = HidHandle::open_rw_overlapped(&dev.path)?;
             match protocol {
-                Blk | Xiberia | Aula | DarkProject => read_blk(&handle, protocol),
+                Blk | Xiberia | XiberiaK05S | Aula | DarkProject => read_blk(&handle, protocol),
+                Rainy75 => read_rainy75(&handle),
                 Maxwell => read_maxwell(&handle, !receiver),
                 Gamesir => read_gamesir(&handle),
                 Nzxt => read_nzxt(dev, &handle),
@@ -1170,6 +1275,85 @@ mod tests {
             Some((Some(65), ChargeStatus::Discharging))
         );
         assert_eq!(parse_hyperx_mouse(&[0x51, 2, 65, 0], Protocol::Dart), None);
+    }
+
+    #[test]
+    fn issue_22_battery_packets() {
+        let mut keyboard = [0; 64];
+        keyboard[..10].copy_from_slice(&[4, 0, 0, 0x1A, 6, 0, 0, 0, 86, 0]);
+        assert_eq!(
+            parse_rainy75(&keyboard),
+            Some((Some(86), ChargeStatus::Discharging))
+        );
+        keyboard[4] = 3;
+        assert_eq!(parse_rainy75(&keyboard), None);
+
+        let mut headset = [0; 64];
+        headset[..4].copy_from_slice(&[0x55, 0x65, 100, 4]);
+        assert_eq!(
+            parse_blk(Protocol::XiberiaK05S, &headset),
+            Some((Some(100), ChargeStatus::Full))
+        );
+        headset[3] = 0x1A;
+        assert_eq!(
+            parse_blk(Protocol::XiberiaK05S, &headset),
+            Some((None, ChargeStatus::Sleeping))
+        );
+
+        let mut mouse = [0; 65];
+        mouse[0] = 0x11;
+        for (dest, decoded) in mouse[1..13]
+            .iter_mut()
+            .zip([6u8, 0x53, 0x52, 0x20, 0x10, 1, 2, 3, 4, 9, 61, 0])
+        {
+            *dest = !decoded;
+        }
+        assert_eq!(
+            parse_mchose_ax5(&mouse),
+            Some((Some(61), ChargeStatus::Discharging))
+        );
+        mouse[10] = !1;
+        assert_eq!(parse_mchose_ax5(&mouse), None);
+    }
+
+    #[test]
+    fn issue_22_claims_only_the_reported_vendor_collections() {
+        let mut entry = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: "mi_02&col04".into(),
+            vid: 0x320F,
+            pid: 0x5088,
+            usage_page: 0xFF1C,
+            usage: 0x92,
+            input_len: 64,
+            output_len: 64,
+            feature_len: 0,
+            product: "Wireless Gaming Keyboard".into(),
+            container_id: None,
+        };
+        assert!(claims_collection(&entry));
+        entry.usage_page = 0xFFEF;
+        assert!(!claims_collection(&entry));
+        entry.vid = 0x36F9;
+        entry.pid = 0xC001;
+        entry.product = "K05S".into();
+        entry.path_str = "mi_00&col05".into();
+        entry.usage_page = 0xFF90;
+        entry.usage = 1;
+        assert!(claims_collection(&entry));
+        entry.usage_page = 0xFF82;
+        assert!(!claims_collection(&entry));
+        entry.vid = 0x5253;
+        entry.pid = 0x1020;
+        entry.product = "MCHOSE AX5 V2".into();
+        entry.path_str = "mi_02&col02".into();
+        entry.usage_page = 0xFF01;
+        entry.input_len = 65;
+        entry.output_len = 65;
+        entry.feature_len = 65;
+        assert!(claims_collection(&entry));
+        entry.usage_page = 0xFF0B;
+        assert!(!claims_collection(&entry));
     }
 
     #[test]
