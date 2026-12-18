@@ -329,31 +329,37 @@ fn infer_connection(product: &str, status: ChargeStatus) -> ConnectionType {
 }
 
 fn query_compx(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
-    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
-    handle.flush_queue();
-
-    let out_len = (dev.output_len as usize).max(COMPX_FRAME_LEN);
-    let in_len = (dev.input_len as usize).max(COMPX_FRAME_LEN);
-
-    let mut req = vec![0u8; out_len];
-    req[..COMPX_FRAME_LEN].copy_from_slice(&COMPX_REQUEST);
-
-    if handle.write_overlapped(&req, 250) {
-        let mut resp = vec![0u8; in_len];
-        for _ in 0..5 {
-            let Some(n) = handle.read_overlapped(&mut resp, 120) else {
-                break;
-            };
-            if let Some(parsed) = parse_compx_packet(&resp[..n]) {
-                return Some(parsed);
+    let mut sleeping = None;
+    let handle = if usize::from(dev.output_len) >= COMPX_FRAME_LEN && dev.input_len >= 16 {
+        HidHandle::open_rw_overlapped(&dev.path)
+    } else {
+        None
+    };
+    if let Some(handle) = handle.as_ref() {
+        handle.flush_queue();
+        let mut req = vec![0u8; usize::from(dev.output_len)];
+        req[..COMPX_FRAME_LEN].copy_from_slice(&COMPX_REQUEST);
+        if handle.write_overlapped(&req, 250) {
+            let mut resp = vec![0u8; usize::from(dev.input_len)];
+            for _ in 0..5 {
+                let Some(n) = handle.read_overlapped(&mut resp, 120) else {
+                    break;
+                };
+                if let Some(parsed) = parse_compx_packet(&resp[..n]) {
+                    if parsed.0.is_some() {
+                        return Some(parsed);
+                    }
+                    sleeping = Some(parsed);
+                }
             }
         }
     }
 
-    // Some CompX revisions return the answer via HID Feature Report instead of Interrupt-IN
-    let feat_len = (dev.feature_len as usize).max(COMPX_FRAME_LEN);
-    if dev.feature_len >= COMPX_FRAME_LEN as u16 {
-        let mut feat = vec![0u8; feat_len];
+    // Feature-only collections do not require GENERIC_READ/WRITE access.
+    if usize::from(dev.feature_len) >= COMPX_FRAME_LEN
+        && let Some(handle) = handle.or_else(|| HidHandle::open_feature(&dev.path))
+    {
+        let mut feat = vec![0u8; usize::from(dev.feature_len)];
         feat[0] = COMPX_REPORT_ID;
         if handle.get_feature(&mut feat)
             && let Some(parsed) = parse_compx_packet(&feat)
@@ -361,8 +367,7 @@ fn query_compx(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
             return Some(parsed);
         }
     }
-
-    None
+    sleeping
 }
 
 fn query_aurora(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
@@ -518,10 +523,50 @@ fn query_aula_f75_keyboard(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeSt
     None
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ReceiverProtocol {
+    Aula,
+    Glorious(bool),
+    CompX,
+    Aurora,
+}
+
+fn is_aula_f75(dev: &HidDeviceEntry, product: &str) -> bool {
+    dev.vid == AULA_CDEV_VID
+        && dev.usage_page == USAGE_PAGE_COMPX
+        && dev.output_len == 20
+        && dev.input_len == 20
+        && (dev.pid == AULA_F75_24G_PID
+            || dev.pid == AULA_F75_BT_PID
+            || product.contains("aula")
+            || product.contains("f75"))
+}
+
 pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+    poll_compx_with(hid_devices, |dev, protocol| match protocol {
+        ReceiverProtocol::Aula => query_aula_f75_keyboard(dev),
+        ReceiverProtocol::Glorious(is_wired) => query_glorious(dev, is_wired),
+        ReceiverProtocol::CompX => query_compx(dev),
+        ReceiverProtocol::Aurora => query_aurora(dev),
+    })
+}
+
+fn poll_compx_with(
+    hid_devices: &[HidDeviceEntry],
+    mut query: impl FnMut(&HidDeviceEntry, ReceiverProtocol) -> Option<(Option<u8>, ChargeStatus)>,
+) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut resolved = HashSet::new();
     let mut pending = HashMap::new();
+    let aula_keys: HashSet<_> = hid_devices
+        .iter()
+        .filter(|dev| {
+            !super::oem::claims_collection(dev)
+                && !super::sonix::matches(dev)
+                && is_aula_f75(dev, &dev.product.to_ascii_lowercase())
+        })
+        .map(HidDeviceEntry::physical_key)
+        .collect();
 
     for dev in hid_devices {
         if super::oem::claims_collection(dev) || super::sonix::matches(dev) {
@@ -537,18 +582,9 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         // All outcomes route through this keyboard branch: on silence the card stays a Keyboard
         // and reports Sleeping, instead of falling through to the generic CompX mouse path and
         // flipping the card's kind and name between polls (issue #19).
-        let is_aula_f75 = dev.vid == AULA_CDEV_VID
-            && dev.usage_page == USAGE_PAGE_COMPX
-            && dev.output_len == 20
-            && dev.input_len == 20
-            && (dev.pid == AULA_F75_24G_PID
-                || dev.pid == AULA_F75_BT_PID
-                || prod_lower.contains("aula")
-                || prod_lower.contains("f75"));
-        if is_aula_f75 {
+        if is_aula_f75(dev, &prod_lower) {
             let (percent, status) =
-                query_aula_f75_keyboard(dev).unwrap_or((None, ChargeStatus::Sleeping));
-            resolved.insert(key);
+                query(dev, ReceiverProtocol::Aula).unwrap_or((None, ChargeStatus::Sleeping));
             let name = if !dev.product.is_empty() {
                 dev.product.clone()
             } else {
@@ -561,7 +597,7 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             } else {
                 ConnectionType::Wireless24G
             };
-            out.push(DeviceBattery {
+            let device = DeviceBattery {
                 id: dev.stable_id(format!("aula:{:04x}:{:04x}", dev.vid, dev.pid)),
                 name,
                 kind: DeviceKind::Keyboard,
@@ -574,11 +610,12 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 battery_parts: None,
                 history_points: Vec::new(),
                 last_seen: Instant::now(),
-            });
+            };
+            store_reading(key, device, &mut resolved, &mut pending, &mut out);
             continue;
         }
 
-        if is_non_mouse_product(&prod_lower) {
+        if aula_keys.contains(key) || is_non_mouse_product(&prod_lower) {
             continue;
         }
 
@@ -592,14 +629,13 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 continue;
             }
             let is_wired = dev.pid == gspec.pid_wired;
-            if let Some((percent, status)) = query_glorious(dev, is_wired) {
-                resolved.insert(key);
+            if let Some((percent, status)) = query(dev, ReceiverProtocol::Glorious(is_wired)) {
                 let name = if !dev.product.is_empty() {
                     dev.product.clone()
                 } else {
                     gspec.name.to_string()
                 };
-                out.push(DeviceBattery {
+                let device = DeviceBattery {
                     id: dev.stable_id(format!("glorious:{:04x}", dev.pid)),
                     name,
                     kind: DeviceKind::Mouse,
@@ -616,7 +652,8 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                     battery_parts: None,
                     history_points: Vec::new(),
                     last_seen: Instant::now(),
-                });
+                };
+                store_reading(key, device, &mut resolved, &mut pending, &mut out);
             }
             continue;
         }
@@ -632,14 +669,14 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             && (dev.output_len >= COMPX_FRAME_LEN as u16
                 || dev.feature_len >= COMPX_FRAME_LEN as u16)
         {
-            query_compx(dev)
+            query(dev, ReceiverProtocol::CompX)
         } else if is_aurora_vid
             && dev.usage_page == USAGE_PAGE_AURORA
             && path_lower.contains("mi_02")
             && (dev.feature_len >= AURORA_REPORT_LEN as u16
                 || dev.output_len >= AURORA_REPORT_LEN as u16)
         {
-            query_aurora(dev)
+            query(dev, ReceiverProtocol::Aurora)
         } else {
             continue;
         };
@@ -671,13 +708,7 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             history_points: Vec::new(),
             last_seen: Instant::now(),
         };
-        if percent.is_some() {
-            resolved.insert(key);
-            pending.remove(key);
-            out.push(device);
-        } else {
-            pending.entry(key).or_insert(device);
-        }
+        store_reading(key, device, &mut resolved, &mut pending, &mut out);
     }
 
     out.extend(
@@ -688,9 +719,86 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     out
 }
 
+fn store_reading<'a>(
+    key: &'a str,
+    device: DeviceBattery,
+    resolved: &mut HashSet<&'a str>,
+    pending: &mut HashMap<&'a str, DeviceBattery>,
+    out: &mut Vec<DeviceBattery>,
+) {
+    if device.percent.is_some() {
+        resolved.insert(key);
+        pending.remove(key);
+        out.push(device);
+    } else {
+        pending.entry(key).or_insert(device);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn receiver(path: &str, pid: u16, len: u16) -> HidDeviceEntry {
+        HidDeviceEntry {
+            path: Vec::new(),
+            path_str: path.into(),
+            vid: AULA_CDEV_VID,
+            pid,
+            usage_page: USAGE_PAGE_COMPX,
+            usage: 1,
+            input_len: len,
+            output_len: len,
+            feature_len: 0,
+            product: "NK mouse NANO dongle".into(),
+            container_id: Some("same-receiver".into()),
+        }
+    }
+
+    #[test]
+    fn failed_collection_does_not_mask_a_live_comp_x_reading() {
+        let entries = [
+            receiver("first", 0xFB50, 17),
+            receiver("second", 0xFB50, 17),
+        ];
+        for first in [None, Some((None, ChargeStatus::Sleeping))] {
+            let mut calls = Vec::new();
+            let devices = poll_compx_with(&entries, |entry, protocol| {
+                assert_eq!(protocol, ReceiverProtocol::CompX);
+                calls.push(entry.path_str.clone());
+                if entry.path_str == "first" {
+                    first
+                } else {
+                    Some((Some(76), ChargeStatus::Discharging))
+                }
+            });
+            assert_eq!(calls, ["first", "second"]);
+            assert_eq!(devices.len(), 1);
+            assert_eq!(devices[0].percent, Some(76));
+        }
+        let devices = poll_compx_with(&entries, |_, _| None);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].status, ChargeStatus::Sleeping);
+    }
+
+    #[test]
+    fn aula_uses_keyboard_collections_even_after_a_timeout() {
+        let entries = [
+            receiver("generic", AULA_F75_24G_PID, 17),
+            receiver("first", AULA_F75_24G_PID, 20),
+            receiver("second", AULA_F75_24G_PID, 20),
+        ];
+        let mut calls = Vec::new();
+        let devices = poll_compx_with(&entries, |entry, protocol| {
+            assert_eq!(protocol, ReceiverProtocol::Aula);
+            calls.push(entry.path_str.clone());
+            (entry.path_str == "second").then_some((Some(63), ChargeStatus::Discharging))
+        });
+        assert_eq!(calls, ["first", "second"]);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].kind, DeviceKind::Keyboard);
+        assert_eq!(devices[0].percent, Some(63));
+    }
 
     fn make_compx_reply(raw_pct: u8, state: u8, voltage_mv: u16) -> [u8; COMPX_FRAME_LEN] {
         let mut pkt = [0u8; COMPX_FRAME_LEN];

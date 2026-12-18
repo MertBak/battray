@@ -342,45 +342,49 @@ fn cloud3s_read_value(opcode: u8, mut next: impl FnMut() -> Option<u8>) -> Optio
     offline
 }
 
-fn cloud3s_query(handle: &HidHandle, out_len: usize, in_len: usize, opcode: u8) -> Option<u8> {
-    let mut req = vec![0u8; out_len];
-    req[..6].copy_from_slice(&[0x0C, 0x02, 0x03, 0x01, 0x00, opcode]);
-    // The 06BE dongle revision sometimes ignores output reports for GET
-    // commands; retrying the same bytes as a feature report matches
-    // HyperHeadset/HaloBattery (MertBak/battray#10).
-    let mut offline = None;
-    for attempt in 0..2 {
-        let feature_sent = attempt != 0 && handle.set_feature(&req);
-        let wrote = if feature_sent {
-            true
-        } else {
-            handle.write_overlapped(&req, 250) || (attempt == 0 && handle.set_feature(&req))
-        };
-        if wrote {
-            let value = cloud3s_wait_reply(handle, in_len, opcode);
-            if value.is_some_and(|value| value != 0xFF) {
-                return value;
-            }
-            offline = value.or(offline);
-            let mut resp = vec![0u8; in_len];
-            resp[0] = 0x0C;
-            if handle.get_input_report(&mut resp)
-                && let Some(value) = cloud3s_read_value(opcode, {
-                    let mut value = cloud3s_value(&resp, opcode);
-                    move || value.take()
-                })
-            {
-                if value != 0xFF {
-                    return Some(value);
-                }
-                offline = Some(value);
-            }
-        }
-        if attempt == 0 {
+// A current reading outranks an earlier offline notification. When a transport is
+// unsupported (e.g. 06BE's control collection has no feature reports), retry output.
+fn cloud3s_retry(mut attempt: impl FnMut(bool) -> Option<u8>) -> Option<u8> {
+    let first = attempt(false);
+    if first.is_some_and(|value| value != 0xFF) {
+        return first;
+    }
+    attempt(true).or(first)
+}
+
+fn cloud3s_query(handle: &HidHandle, dev: &HidDeviceEntry, opcode: u8) -> Option<u8> {
+    let request = [0x0C, 0x02, 0x03, 0x01, 0x00, opcode];
+    let mut output = vec![0u8; usize::from(dev.output_len)];
+    output[..request.len()].copy_from_slice(&request);
+    let feature = (usize::from(dev.feature_len) >= request.len()).then(|| {
+        let mut buf = vec![0u8; usize::from(dev.feature_len)];
+        buf[..request.len()].copy_from_slice(&request);
+        buf
+    });
+    cloud3s_retry(|retry| {
+        if retry {
             thread::sleep(Duration::from_millis(120));
         }
-    }
-    offline
+        let send_feature = || feature.as_ref().is_some_and(|buf| handle.set_feature(buf));
+        let feature_sent = retry && send_feature();
+        let wrote =
+            feature_sent || handle.write_overlapped(&output, 250) || (!retry && send_feature());
+        if !wrote {
+            return None;
+        }
+        let in_len = usize::from(dev.input_len);
+        let value = cloud3s_wait_reply(handle, in_len, opcode);
+        if value.is_some_and(|value| value != 0xFF) {
+            return value;
+        }
+        let mut resp = vec![0u8; in_len];
+        resp[0] = 0x0C;
+        if handle.get_input_report(&mut resp) {
+            let mut direct = cloud3s_value(&resp, opcode);
+            return cloud3s_read_value(opcode, || direct.take()).or(value);
+        }
+        value
+    })
 }
 
 fn cloud3s_wait_reply(handle: &HidHandle, in_len: usize, opcode: u8) -> Option<u8> {
@@ -421,14 +425,7 @@ fn poll_cloud3s(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
     let handle = HidHandle::open_rw_overlapped(&dev.path)?;
     handle.flush_queue();
 
-    read_cloud3s_battery(|opcode| {
-        cloud3s_query(
-            &handle,
-            dev.output_len as usize,
-            dev.input_len as usize,
-            opcode,
-        )
-    })
+    read_cloud3s_battery(|opcode| cloud3s_query(&handle, dev, opcode))
 }
 
 fn parse_alpha2_reply(resp: &[u8], expected_cmd: u8, expected_sub: u8) -> Option<&[u8]> {
@@ -755,6 +752,27 @@ mod tests {
             dev.output_len = size;
             assert!(!cloud3s_control_collection(&dev));
         }
+    }
+
+    #[test]
+    fn cloud3s_retries_failed_or_offline_reads_but_not_live_values() {
+        for initial in [None, Some(0xFF)] {
+            let mut attempts = Vec::new();
+            let value = cloud3s_retry(|retry| {
+                attempts.push(retry);
+                if retry { Some(74) } else { initial }
+            });
+            assert_eq!(attempts, [false, true]);
+            assert_eq!(value, Some(74));
+        }
+        assert_eq!(
+            cloud3s_retry(|retry| {
+                assert!(!retry);
+                Some(70)
+            }),
+            Some(70)
+        );
+        assert_eq!(cloud3s_retry(|retry| (!retry).then_some(0xFF)), Some(0xFF));
     }
 
     #[test]

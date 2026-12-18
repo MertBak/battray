@@ -154,6 +154,7 @@ pub const CMD_EXIT: u32 = 1099;
 
 const PRIMARY_UID: u32 = 1;
 const MULTI_UID_BASE: u32 = 100;
+const HIDDEN_UID: u32 = MULTI_UID_BASE + 31;
 
 fn copy_wide_into(dst: &mut [u16], text: &str) {
     dst.fill(0);
@@ -213,7 +214,7 @@ impl TrayManager {
     }
 
     /// Re-create all tray icons after Explorer restart (`TaskbarCreated`).
-    pub fn rebuild_all(&mut self, devices: &[DeviceBattery], cfg: &AppConfig) {
+    pub fn rebuild_all(&mut self, devices: &[DeviceBattery], cfg: &AppConfig, hide_icons: bool) {
         for (_, ic) in self.icons.drain() {
             if !ic.hicon.is_null() {
                 unsafe {
@@ -221,13 +222,14 @@ impl TrayManager {
                 }
             }
         }
-        self.sync(devices, cfg, false);
+        self.sync(devices, cfg, hide_icons, false);
     }
 
     pub fn sync(
         &mut self,
         devices: &[DeviceBattery],
         cfg: &AppConfig,
+        hide_icons: bool,
         observe_devices: bool,
     ) -> bool {
         let icon_sz = current_tray_icon_size();
@@ -235,14 +237,12 @@ impl TrayManager {
 
         let mut desired_uids: HashSet<u32> = HashSet::new();
 
-        // Widget-only mode (issue #18): no notification-area icons at all. Balloons are
-        // still delivered through a permanently hidden placeholder icon, and the taskbar
-        // widget, its right-click menu, the hotkey and the settings flyout stay available.
-        if cfg.hide_tray_icons {
-            let placeholder = MULTI_UID_BASE + 31;
+        // Widget-only mode retains a hidden notification icon for balloons.
+        // The host requests this only while another entry point is accessible.
+        if hide_icons {
             let icon = create_battery_icon(icon_sz, None, ChargeStatus::Unknown, None, light_tb);
-            self.upsert_icon(placeholder, icon, "BatTray", true);
-            desired_uids.insert(placeholder);
+            self.upsert_icon(HIDDEN_UID, icon, "BatTray", true);
+            desired_uids.insert(HIDDEN_UID);
         } else if cfg.multi_icon_mode && !devices.is_empty() {
             for (idx, dev) in devices.iter().take(6).enumerate() {
                 let uid = MULTI_UID_BASE + idx as u32;
@@ -264,17 +264,20 @@ impl TrayManager {
             self.upsert_icon(PRIMARY_UID, hicon, &tip, false);
         }
 
-        let stale: Vec<u32> = self
-            .icons
-            .keys()
-            .copied()
-            .filter(|u| !desired_uids.contains(u))
-            .collect();
-        for uid in stale {
-            self.remove_icon(uid);
+        // Preserve the old entry until Windows accepts a replacement.
+        if desired_uids.iter().any(|uid| self.icons.contains_key(uid)) {
+            let stale: Vec<u32> = self
+                .icons
+                .keys()
+                .copied()
+                .filter(|u| !desired_uids.contains(u))
+                .collect();
+            for uid in stale {
+                self.remove_icon(uid);
+            }
         }
 
-        if !cfg.show_taskbar_bar {
+        if !cfg.show_taskbar_bar || (cfg.hide_tray_icons && !hide_icons) {
             promote_unconfigured_tray_icons();
         }
 
@@ -282,6 +285,9 @@ impl TrayManager {
     }
 
     fn upsert_icon(&mut self, uid: u32, new_hicon: HICON, tip: &str, hidden: bool) {
+        if new_hicon.is_null() {
+            return;
+        }
         unsafe {
             let mut nid: NOTIFYICONDATAW = zeroed();
             nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -333,8 +339,16 @@ impl TrayManager {
         }
     }
 
-    pub fn has_icons(&self) -> bool {
-        !self.icons.is_empty()
+    pub fn has_visible_icons(&self) -> bool {
+        self.icons.keys().any(|&uid| uid != HIDDEN_UID)
+    }
+
+    pub fn needs_visibility_sync(&self, hide_icons: bool) -> bool {
+        if hide_icons {
+            !self.icons.contains_key(&HIDDEN_UID) || self.has_visible_icons()
+        } else {
+            !self.has_visible_icons() || self.icons.contains_key(&HIDDEN_UID)
+        }
     }
 
     fn check_battery_notifications(&mut self, devices: &[DeviceBattery], cfg: &AppConfig) -> bool {
@@ -727,9 +741,27 @@ mod tests {
             low_battery_sound: false,
             ..Default::default()
         };
-        mgr.sync(&[], &cfg, false);
+        mgr.sync(&[], &cfg, false, false);
         assert!(!mgr.initialized_presence);
         assert!(!mgr.observe_batteries(&[battery(75)], &cfg, |_, _, _| true));
+    }
+
+    #[test]
+    fn hidden_notification_icon_is_not_an_entry_point() {
+        let mut mgr = TrayManager::new(null_mut());
+        assert!(mgr.needs_visibility_sync(false));
+        assert!(mgr.needs_visibility_sync(true));
+        mgr.icons
+            .insert(HIDDEN_UID, ActiveIcon { hicon: null_mut() });
+        assert!(!mgr.has_visible_icons());
+        assert!(!mgr.needs_visibility_sync(true));
+        assert!(mgr.needs_visibility_sync(false));
+        mgr.icons
+            .insert(PRIMARY_UID, ActiveIcon { hicon: null_mut() });
+        assert!(mgr.has_visible_icons());
+        assert!(mgr.needs_visibility_sync(true));
+        mgr.icons.remove(&HIDDEN_UID);
+        assert!(!mgr.needs_visibility_sync(false));
     }
 
     #[test]
