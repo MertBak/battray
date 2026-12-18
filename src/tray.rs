@@ -37,8 +37,8 @@ use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NIS_HIDDEN, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, HICON, MF_CHECKED,
@@ -49,7 +49,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::config::{AppConfig, is_system_light_theme, promote_unconfigured_tray_icons};
 use crate::i18n::{connection_label, format_charge_eta, format_eta, format_percent, tr};
-use crate::icon::{create_battery_icon, create_blank_icon};
+use crate::icon::create_battery_icon;
 use crate::model::{ChargeStatus, DeviceBattery};
 use crate::taskbar_bar::is_fullscreen_game_active;
 use crate::updater::UpdateInfo;
@@ -240,7 +240,8 @@ impl TrayManager {
         // widget, its right-click menu, the hotkey and the settings flyout stay available.
         if cfg.hide_tray_icons {
             let placeholder = MULTI_UID_BASE + 31;
-            self.upsert_icon_hidden(placeholder);
+            let icon = create_battery_icon(icon_sz, None, ChargeStatus::Unknown, None, light_tb);
+            self.upsert_icon(placeholder, icon, "BatTray", true);
             desired_uids.insert(placeholder);
         } else if cfg.multi_icon_mode && !devices.is_empty() {
             for (idx, dev) in devices.iter().take(6).enumerate() {
@@ -249,7 +250,7 @@ impl TrayManager {
                 let hicon =
                     create_battery_icon(icon_sz, dev.percent, dev.status, Some(dev.kind), light_tb);
                 let tip = format_single_tooltip(dev);
-                self.upsert_icon(uid, hicon, &tip);
+                self.upsert_icon(uid, hicon, &tip, false);
             }
         } else {
             desired_uids.insert(PRIMARY_UID);
@@ -260,7 +261,7 @@ impl TrayManager {
             };
             let hicon = create_battery_icon(icon_sz, pct, status, None, light_tb);
             let tip = format_summary_tooltip(devices);
-            self.upsert_icon(PRIMARY_UID, hicon, &tip);
+            self.upsert_icon(PRIMARY_UID, hicon, &tip, false);
         }
 
         let stale: Vec<u32> = self
@@ -280,13 +281,15 @@ impl TrayManager {
         observe_devices && self.check_battery_notifications(devices, cfg)
     }
 
-    fn upsert_icon(&mut self, uid: u32, new_hicon: HICON, tip: &str) {
+    fn upsert_icon(&mut self, uid: u32, new_hicon: HICON, tip: &str, hidden: bool) {
         unsafe {
             let mut nid: NOTIFYICONDATAW = zeroed();
             nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
             nid.hWnd = self.hwnd;
             nid.uID = uid;
-            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_STATE;
+            nid.dwStateMask = NIS_HIDDEN;
+            nid.dwState = if hidden { NIS_HIDDEN } else { 0 };
             nid.uCallbackMessage = WM_APP_TRAY_CALLBACK;
             nid.hIcon = new_hicon;
             copy_wide_into(&mut nid.szTip, tip);
@@ -308,43 +311,6 @@ impl TrayManager {
                 return;
             }
             if let Some(old) = self.icons.insert(uid, ActiveIcon { hicon: new_hicon })
-                && !old.hicon.is_null()
-            {
-                DestroyIcon(old.hicon);
-            }
-        }
-    }
-
-    /// Adds a notification icon that Windows treats as hidden: a blank 1×1 icon with no
-    /// tooltip. Windows still accepts balloon notifications through it (issue #18), but
-    /// nothing is rendered in the notification area. Windows 11's "hidden icons" chevron
-    /// also stays empty because the icon has no visible content.
-    fn upsert_icon_hidden(&mut self, uid: u32) {
-        let hicon = create_blank_icon();
-        unsafe {
-            let mut nid: NOTIFYICONDATAW = zeroed();
-            nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-            nid.hWnd = self.hwnd;
-            nid.uID = uid;
-            nid.uFlags = NIF_MESSAGE | NIF_ICON;
-            nid.uCallbackMessage = WM_APP_TRAY_CALLBACK;
-            nid.hIcon = hicon;
-
-            let first = if self.icons.contains_key(&uid) {
-                NIM_MODIFY
-            } else {
-                NIM_ADD
-            };
-            let second = if first == NIM_MODIFY {
-                NIM_ADD
-            } else {
-                NIM_MODIFY
-            };
-            if Shell_NotifyIconW(first, &nid) == 0 && Shell_NotifyIconW(second, &nid) == 0 {
-                DestroyIcon(hicon);
-                return;
-            }
-            if let Some(old) = self.icons.insert(uid, ActiveIcon { hicon })
                 && !old.hicon.is_null()
             {
                 DestroyIcon(old.hicon);

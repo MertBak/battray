@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use crate::hid_util::{HidDeviceEntry, HidHandle};
@@ -521,6 +521,7 @@ fn query_aula_f75_keyboard(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeSt
 pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut resolved = HashSet::new();
+    let mut pending = HashMap::new();
 
     for dev in hid_devices {
         if super::oem::claims_collection(dev) || super::sonix::matches(dev) {
@@ -648,7 +649,6 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         // battery indicator disappears").
         let (percent, status) = reading.unwrap_or((None, ChargeStatus::Sleeping));
 
-        resolved.insert(key);
         let name = if !dev.product.is_empty() {
             dev.product.clone()
         } else {
@@ -657,7 +657,7 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         let kind = classify_compx_kind(&name);
         let connection = infer_connection(&name, status);
 
-        out.push(DeviceBattery {
+        let device = DeviceBattery {
             id: dev.stable_id(format!("compx:{:04x}:{:04x}", dev.vid, dev.pid)),
             name,
             kind,
@@ -670,9 +670,21 @@ pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             battery_parts: None,
             history_points: Vec::new(),
             last_seen: Instant::now(),
-        });
+        };
+        if percent.is_some() {
+            resolved.insert(key);
+            pending.remove(key);
+            out.push(device);
+        } else {
+            pending.entry(key).or_insert(device);
+        }
     }
 
+    out.extend(
+        pending
+            .into_iter()
+            .filter_map(|(key, dev)| (!resolved.contains(key)).then_some(dev)),
+    );
     out
 }
 

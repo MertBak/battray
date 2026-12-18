@@ -668,6 +668,9 @@ impl AppState {
             }
             CMD_TOGGLE_HIDE_TRAY => {
                 self.config.hide_tray_icons = !self.config.hide_tray_icons;
+                if self.config.hide_tray_icons {
+                    self.config.show_taskbar_bar = true;
+                }
                 self.config.save();
                 self.apply_latest_to_ui();
             }
@@ -839,6 +842,9 @@ impl AppState {
                 self.apply_latest_to_ui();
             }
             CMD_TOGGLE_BAR => {
+                if self.config.hide_tray_icons {
+                    return;
+                }
                 self.config.show_taskbar_bar = !self.config.show_taskbar_bar;
                 self.config.save();
                 self.apply_latest_to_ui();
@@ -2007,6 +2013,9 @@ fn dispatch_host_message(
             0
         }
         WM_APP_POPUP_TOGGLE_BAR => {
+            if app.config.hide_tray_icons {
+                return 0;
+            }
             app.config.show_taskbar_bar = !app.config.show_taskbar_bar;
             app.config.save();
             app.apply_latest_to_ui();

@@ -935,7 +935,7 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
             if pt_in_rect(&state.settings_rect, x, y) {
                 return HoverTarget::SettingsBtn;
             }
-            if pt_in_rect(&state.bar_toggle_rect, x, y) {
+            if !state.config.hide_tray_icons && pt_in_rect(&state.bar_toggle_rect, x, y) {
                 return HoverTarget::MultiToggle;
             }
             if y < state.cards_clip_top || y >= state.cards_clip_bottom {
@@ -2385,7 +2385,7 @@ unsafe fn paint_devices_view(
             bottom: h - s(7),
         };
         state.bar_toggle_rect = mbtn;
-        if state.hover == HoverTarget::MultiToggle {
+        if !state.config.hide_tray_icons && state.hover == HoverTarget::MultiToggle {
             draw_round_box(mem_dc, &mbtn, s(6), theme.btn_hover, None);
         }
         let toggle_txt = if state.config.show_taskbar_bar {
@@ -2398,7 +2398,9 @@ unsafe fn paint_devices_view(
             mem_dc,
             toggle_txt,
             &mut mtxt_rc,
-            if state.config.show_taskbar_bar {
+            if state.config.hide_tray_icons {
+                theme.text_muted
+            } else if state.config.show_taskbar_bar {
                 theme.accent
             } else {
                 theme.text_secondary
@@ -2586,8 +2588,8 @@ unsafe fn paint_settings_view(
                 right: row_rc.right - s(8),
                 bottom: row_rc.bottom - s(4),
             };
-            let idx = push_hit(hits, row_rc, cmd_id, false);
-            let hov = hover == HoverTarget::SettingItem(idx);
+            let hov = cmd_id != 0
+                && hover == HoverTarget::SettingItem(push_hit(hits, row_rc, cmd_id, false));
             draw_fluent_toggle(hdc, &sw_rc, is_on, hov, theme, s);
         };
 
@@ -2657,7 +2659,11 @@ unsafe fn paint_settings_view(
                 y,
                 s_tr.menu_taskbar_bar,
                 state.config.show_taskbar_bar,
-                CMD_TOGGLE_BAR,
+                if state.config.hide_tray_icons {
+                    0
+                } else {
+                    CMD_TOGGLE_BAR
+                },
                 state.hover,
                 &mut state.setting_hits,
             );

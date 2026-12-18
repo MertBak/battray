@@ -607,6 +607,9 @@ impl AppConfig {
         if !saw_taskbar_style && cfg.compact_bar {
             cfg.taskbar_style = TaskbarStyle::Compact;
         }
+        if cfg.hide_tray_icons && !cfg.show_taskbar_bar {
+            cfg.hide_tray_icons = false;
+        }
         cfg
     }
 
@@ -1207,6 +1210,9 @@ mod tests {
         hidden.hide_tray_icons = true;
         let parsed = AppConfig::parse_ini(&hidden.to_ini());
         assert!(parsed.hide_tray_icons);
+        let invalid = AppConfig::parse_ini("show_taskbar_bar=0\nhide_tray_icons=1\n");
+        assert!(!invalid.hide_tray_icons);
+        assert!(!invalid.show_taskbar_bar);
 
         let mut initialized = fresh;
         initialized.autostart_initialized = true;
