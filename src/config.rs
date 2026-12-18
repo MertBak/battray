@@ -289,7 +289,7 @@ pub fn apply_user_device_prefs(devices: &mut [DeviceBattery], cfg: &AppConfig) {
 }
 
 pub fn config_path() -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA")?;
+    let appdata = std::env::var_os("APPDATA").filter(|dir| !dir.is_empty())?;
     let mut path = PathBuf::from(appdata);
     path.push("BatTray");
     path.push("config.ini");
@@ -362,14 +362,22 @@ impl AppConfig {
         changed
     }
 
-    pub fn load() -> Self {
-        let Some(path) = config_path() else {
-            return Self::default();
-        };
-        let Ok(text) = fs::read_to_string(path) else {
-            return Self::default();
-        };
-        Self::parse_ini(&text)
+    pub fn load() -> std::io::Result<Self> {
+        Self::load_at(&required_config_path()?)
+    }
+
+    fn load_at(path: &std::path::Path) -> std::io::Result<Self> {
+        // Startup persists the version and autostart state. Only a missing file
+        // is safe to initialize from defaults.
+        match fs::read_to_string(path) {
+            Ok(text) if text.contains('\0') => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "Unexpected NUL in config.ini",
+            )),
+            Ok(text) => Ok(Self::parse_ini(text.trim_start_matches('\u{feff}'))),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(err),
+        }
     }
 
     pub fn parse_backup(text: &str) -> Option<Self> {
@@ -809,10 +817,6 @@ impl AppConfig {
             .unwrap_or(self.low_battery_threshold)
     }
 
-    pub fn save(&self) {
-        let _ = self.try_save();
-    }
-
     pub fn try_save(&self) -> std::io::Result<()> {
         self.try_save_at(&required_config_path()?)
     }
@@ -1004,7 +1008,6 @@ pub fn ensure_default_autostart(cfg: &mut AppConfig) {
             || set_autostart_enabled(true)
         {
             cfg.autostart_initialized = true;
-            cfg.save();
         }
     } else if is_autostart_enabled() {
         // Keep HKCU\...\Run pointing to the current binary if the user moved battray.exe
@@ -1178,6 +1181,53 @@ pub fn promote_unconfigured_tray_icons() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn config_load_distinguishes_missing_files_from_unreadable_paths() {
+        let root = std::env::temp_dir().join(format!("battray-load-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("config.ini");
+        let fresh = AppConfig::load_at(&path).unwrap();
+        assert_eq!(fresh.to_ini(), AppConfig::default().to_ini());
+        assert!(!path.exists());
+        assert!(AppConfig::load_at(&root).is_err());
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn locked_config_is_not_treated_as_a_first_launch() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("battray-locked-{}.ini", std::process::id()));
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, b"poll_interval_secs=60\n").unwrap();
+        let result = AppConfig::load_at(&path);
+        drop(file);
+        let restored = AppConfig::load_at(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert!(result.is_err());
+        assert_eq!(restored.poll_interval_secs, 60);
+    }
+
+    #[test]
+    fn config_load_preserves_invalid_bytes_and_reads_utf8_bom() {
+        let path =
+            std::env::temp_dir().join(format!("battray-encoding-{}.ini", std::process::id()));
+        for bytes in [b"\xff\xfe".as_slice(), b"a\0b\0"] {
+            fs::write(&path, bytes).unwrap();
+            assert!(
+                matches!(AppConfig::load_at(&path), Err(err) if err.kind() == std::io::ErrorKind::InvalidData)
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        fs::write(&path, "\u{feff}poll_interval_secs=30\n").unwrap();
+        assert_eq!(AppConfig::load_at(&path).unwrap().poll_interval_secs, 30);
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn failed_atomic_replacement_keeps_existing_destination() {
         let root = std::env::temp_dir().join(format!("battray-atomic-test-{}", std::process::id()));

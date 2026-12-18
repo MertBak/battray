@@ -49,11 +49,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DBT_DEVNODES_CHANGED, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, GetMessageW,
-    GetWindowLongPtrW, IsWindow, KillTimer, LoadIconW, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowLongPtrW,
-    TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_COMMAND, WM_DESTROY,
-    WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_MBUTTONUP,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    GetWindowLongPtrW, IsWindow, KillTimer, LoadIconW, MB_ICONERROR, MSG, MessageBoxW,
+    PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SetTimer, SetWindowLongPtrW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_COMMAND, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
 };
 
 use config::{
@@ -268,7 +269,7 @@ impl AppState {
         match result {
             UpdateCheckResult::UpdateAvailable(info) => {
                 self.config.last_update_check_unix = unix_now_secs();
-                self.config.save();
+                self.save_config();
                 let title = format!("{} ({})", s.update_avail_title, info.tag);
                 self.update_retry_at = None;
                 if manual {
@@ -284,7 +285,7 @@ impl AppState {
             }
             UpdateCheckResult::UpToDate { current, .. } => {
                 self.config.last_update_check_unix = unix_now_secs();
-                self.config.save();
+                self.save_config();
                 self.update_retry_at = None;
                 self.available_update = None;
                 if manual {
@@ -354,7 +355,7 @@ impl AppState {
 
     fn update_poll_interval(&mut self, secs: u64) {
         self.config.poll_interval_secs = secs;
-        self.config.save();
+        self.save_config();
         let (lock, cv) = &*self.shared;
         if let Ok(mut ctrl) = lock.lock() {
             ctrl.interval_secs = secs;
@@ -387,7 +388,7 @@ impl AppState {
                 .paused_devices
                 .insert(id.to_owned(), device.name.clone());
         }
-        self.config.save();
+        self.save_config();
         {
             let (lock, cv) = &*self.shared;
             if let Ok(mut ctrl) = lock.lock() {
@@ -464,16 +465,14 @@ impl AppState {
     fn set_ui_font(&mut self, face: &str) {
         if self.config.ui_font != face {
             face.clone_into(&mut self.config.ui_font);
-            self.config.save();
-            self.apply_latest_to_ui();
+            self.save_and_refresh();
         }
     }
 
     fn set_language(&mut self, pref: LangPref) {
         self.config.language = pref;
         set_lang_pref(pref);
-        self.config.save();
-        self.apply_latest_to_ui();
+        self.save_and_refresh();
     }
 
     fn latest_all_devices(&self) -> (Vec<DeviceBattery>, String) {
@@ -488,8 +487,17 @@ impl AppState {
         }
     }
 
+    fn save_config(&mut self) {
+        if self.config.try_save().is_err() {
+            self.last_balloon_release_url = None;
+            let s = tr();
+            self.tray
+                .show_info_balloon(s.settings_title, s.backup_io_failed);
+        }
+    }
+
     fn save_and_refresh(&mut self) {
-        self.config.save();
+        self.save_config();
         self.apply_latest_to_ui();
     }
 
@@ -505,7 +513,7 @@ impl AppState {
             )
         };
         if self.config.migrate_device_ids(&legacy_ids) {
-            self.config.save();
+            self.save_config();
             let (lock, _) = &*self.shared;
             if let Ok(mut ctrl) = lock.lock() {
                 ctrl.paused_devices.clone_from(&self.config.paused_devices);
@@ -823,9 +831,16 @@ fn format_diagnostics(cfg: &AppConfig, devices: &[DeviceBattery], report: &HidRe
     out
 }
 
+fn load_cli_config() -> AppConfig {
+    AppConfig::load().unwrap_or_else(|err| {
+        eprintln!("Unable to read BatTray config.ini: {err}");
+        std::process::exit(1);
+    })
+}
+
 fn run_cli_diagnostics() {
     attach_cli_console();
-    let cfg = AppConfig::load();
+    let cfg = load_cli_config();
     let mut poller = DevicePoller::new_ephemeral();
     let (devices, report) = diagnostics::capture(|| {
         poller.poll_all_with_options(cfg.show_system_battery, &cfg.paused_devices)
@@ -835,9 +850,10 @@ fn run_cli_diagnostics() {
 
 fn run_cli_probe(as_json: bool) {
     attach_cli_console();
+    let cfg = load_cli_config();
     let mut poller = DevicePoller::new_ephemeral();
     let t0 = Instant::now();
-    let devs = poller.poll_all_with_options(false, &AppConfig::load().paused_devices);
+    let devs = poller.poll_all_with_options(false, &cfg.paused_devices);
     if as_json {
         print!("{}", devices_to_json(&devs, &local_time_hms()));
         return;
@@ -946,7 +962,26 @@ fn main() {
 
     cleanup_old_binary();
 
-    let mut config = AppConfig::load();
+    let mut config = match AppConfig::load() {
+        Ok(config) => config,
+        Err(err) => {
+            let message = to_wide(&format!(
+                "{}\n\n%APPDATA%\\BatTray\\config.ini\n{err}",
+                tr().backup_io_failed
+            ));
+            unsafe {
+                CloseHandle(hmutex);
+                MessageBoxW(
+                    null_mut(),
+                    message.as_ptr(),
+                    to_wide("BatTray").as_ptr(),
+                    MB_ICONERROR,
+                );
+            }
+            return;
+        }
+    };
+    let was_initialized = config.autostart_initialized;
     ensure_default_autostart(&mut config);
     set_lang_pref(config.language);
 
@@ -1034,7 +1069,8 @@ fn main() {
 
         let cur_ver = env!("CARGO_PKG_VERSION");
         let mut startup_release_url = None;
-        if config.last_seen_version != cur_ver {
+        let version_changed = config.last_seen_version != cur_ver;
+        if version_changed {
             if !config.last_seen_version.is_empty() {
                 let s = tr();
                 tray.show_info_balloon(
@@ -1047,7 +1083,6 @@ fn main() {
                 ));
             }
             config.last_seen_version = cur_ver.to_string();
-            config.save();
         }
 
         if args.iter().any(|arg| arg == "--update-failed") {
@@ -1075,6 +1110,10 @@ fn main() {
             last_balloon_release_url: startup_release_url,
             last_poll_completed: Instant::now() - Duration::from_secs(60),
         };
+
+        if version_changed || app.config.autostart_initialized != was_initialized {
+            app.save_config();
+        }
 
         // Silent background update check on startup (at most once every 6 hours)
         if app.config.auto_check_updates
@@ -1458,8 +1497,7 @@ fn dispatch_host_message(
                 return 0;
             }
             app.config.show_taskbar_bar = !app.config.show_taskbar_bar;
-            app.config.save();
-            app.apply_latest_to_ui();
+            app.save_and_refresh();
             0
         }
         WM_APP_POPUP_PIN_DEVICE => {
@@ -1472,8 +1510,7 @@ fn dispatch_host_message(
                 } else {
                     app.config.pinned_device_id = Some(dev_id);
                 }
-                app.config.save();
-                app.apply_latest_to_ui();
+                app.save_and_refresh();
             }
             0
         }

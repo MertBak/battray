@@ -154,7 +154,7 @@ impl AppState {
                 ) {
                     self.config.custom_sound_path = path.to_string_lossy().to_string();
                     self.config.low_battery_sound = true;
-                    self.config.save();
+                    self.save_config();
                     tray::play_alert_sound(&self.config.custom_sound_path);
                     self.apply_latest_to_ui();
                 }
@@ -236,7 +236,7 @@ impl AppState {
             }
             CMD_TOGGLE_SYS_BATTERY => {
                 self.config.show_system_battery = !self.config.show_system_battery;
-                self.config.save();
+                self.save_config();
                 {
                     let (lock, _) = &*self.shared;
                     if let Ok(mut ctrl) = lock.lock() {
@@ -358,7 +358,7 @@ impl AppState {
                 set_autostart_enabled(next);
                 if !self.config.autostart_initialized {
                     self.config.autostart_initialized = true;
-                    self.config.save();
+                    self.save_config();
                 }
                 self.apply_latest_to_ui();
             }
