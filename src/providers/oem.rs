@@ -22,6 +22,7 @@ enum Protocol {
     Retro87,
     Darkrim,
     Inphic,
+    AttackSharkX11,
     Areson,
     Gamesir,
     Machenike,
@@ -113,6 +114,16 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
             if crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_03") =>
         {
             ("DARKRIM SHADOW", Mouse, Wireless24G, Darkrim)
+        }
+        (0x1D57, 0xFA60 | 0xFA55)
+            if crate::diagnostics::interface_name(&dev.path_str) == "mi_02&col03" =>
+        {
+            (
+                "Attack Shark X11",
+                Mouse,
+                if dev.pid == 0xFA60 { Wireless24G } else { Usb },
+                AttackSharkX11,
+            )
         }
         (0x1D57, 0xFA65)
             if crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_02") =>
@@ -210,6 +221,15 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         Retro87 => interrupt_collection(dev, 0xFFA0, 1, 64),
         Darkrim => interrupt_collection(dev, 0xFF02, 2, 65),
         Inphic => (dev.usage_page, dev.usage, dev.input_len) == (0x000A, 0, 5),
+        AttackSharkX11 => {
+            (
+                dev.usage_page,
+                dev.usage,
+                dev.input_len,
+                dev.output_len,
+                dev.feature_len,
+            ) == (0x000A, 0, 5, 0, 0)
+        }
         Areson => {
             (dev.usage_page, dev.usage, dev.feature_len) == (0xFF02, 2, 17)
                 && crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_01&col07")
@@ -586,6 +606,36 @@ fn read_inphic(dev: &HidDeviceEntry) -> Option<(&'static str, Reading)> {
         previous = Some(reading);
         None
     })
+}
+
+fn parse_attack_shark_x11(report: &[u8]) -> Option<Reading> {
+    let [3, 0x55, 0x40, state, level @ 0..=100] = report else {
+        return None;
+    };
+    let status = match state {
+        1 => ChargeStatus::Discharging,
+        2 => ChargeStatus::Unknown, // External power, but charge completion is not confirmed.
+        3 => ChargeStatus::Charging,
+        _ => return None,
+    };
+    Some((Some(*level), status))
+}
+
+fn read_attack_shark_x11(dev: &HidDeviceEntry) -> Option<Reading> {
+    let handle = HidHandle::open_read(&dev.path, true)?;
+    let mut previous = None;
+    read_interrupt(
+        &handle,
+        &mut [0; 5],
+        Instant::now() + Duration::from_millis(8700),
+        |report| {
+            // X11 sends a single false 100% after connection before actual readings.
+            let reading = parse_attack_shark_x11(report);
+            let confirmed = reading.is_some() && reading == previous;
+            previous = reading;
+            if confirmed { reading } else { None }
+        },
+    )
 }
 
 fn parse_areson(packet: &[u8]) -> Option<Reading> {
@@ -1089,6 +1139,7 @@ fn read_device(
     }
     let receiver = spec.connection == ConnectionType::Wireless24G;
     let reading = match spec.protocol {
+        AttackSharkX11 => read_attack_shark_x11(dev),
         Areson => read_areson(dev, entries),
         Rapoo => read_rapoo(dev, receiver),
         Machenike => read_machenike(&HidHandle::open_feature(&dev.path)?, receiver),
@@ -1275,6 +1326,59 @@ mod tests {
             Some((Some(65), ChargeStatus::Discharging))
         );
         assert_eq!(parse_hyperx_mouse(&[0x51, 2, 65, 0], Protocol::Dart), None);
+    }
+
+    #[test]
+    fn attack_shark_x11_reads_only_its_battery_reports() {
+        assert_eq!(
+            parse_attack_shark_x11(&[3, 0x55, 0x40, 1, 85]),
+            Some((Some(85), ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            parse_attack_shark_x11(&[3, 0x55, 0x40, 2, 85]),
+            Some((Some(85), ChargeStatus::Unknown))
+        );
+        assert_eq!(
+            parse_attack_shark_x11(&[3, 0x55, 0x40, 3, 100]),
+            Some((Some(100), ChargeStatus::Charging))
+        );
+        for invalid in [
+            [3, 0x55, 1, 0, 0],
+            [3, 0x4E, 0x40, 1, 85],
+            [3, 0x55, 0x40, 1, 101],
+            [3, 0x55, 0x40, 0, 85],
+        ] {
+            assert_eq!(parse_attack_shark_x11(&invalid), None);
+        }
+    }
+
+    #[test]
+    fn attack_shark_x11_claims_only_read_only_battery_collection() {
+        let mut entry = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: "mi_02&col03".into(),
+            vid: 0x1D57,
+            pid: 0xFA60,
+            usage_page: 0x000A,
+            usage: 0,
+            input_len: 5,
+            output_len: 0,
+            feature_len: 0,
+            product: "2.4G Wireless Device".into(),
+            container_id: None,
+        };
+        let spec = profile(&entry).expect("X11 receiver");
+        assert_eq!(spec.connection, ConnectionType::Wireless24G);
+        entry.pid = 0xFA55;
+        assert_eq!(
+            profile(&entry).expect("X11 USB").connection,
+            ConnectionType::Usb
+        );
+        entry.path_str = "mi_02&col04".into();
+        assert!(!claims_collection(&entry));
+        entry.path_str = "mi_02&col03".into();
+        entry.feature_len = 64;
+        assert!(!claims_collection(&entry));
     }
 
     #[test]

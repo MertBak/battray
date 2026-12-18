@@ -64,6 +64,7 @@ The BatTray test suite uses protocol examples to exercise report decoding and de
 | MCHOSE V9 Turbo, first-generation V9/S9/G9/X9, XIBERIA K03S, AULA A7Pro, Dark Project HS5 V2 | `3837:6009/600A/600D`, `291D:385D`, product-gated `36F9:C001`, `38A6:0001`, and `10D6:B011`. Each reply uses that model's state mapping. [Model table][batteryhub] · [K03S captures][xiberia] |
 | VAXEE / ZYGEN | `3057:1002/2001/2002` receivers, `1011/1013/1014/1015` cables. [VAXEE protocol][vaxee] |
 | EWEADN S7/S9 and Royal Kludge M3 | `372E:1026/1033/103D/1055/1027/1029/105E/108D/1019/102A`, with receiver link check. [MousePix protocol][mousepix] |
+| Attack Shark X11 | `1D57:FA60` (2.4 GHz), `1D57:FA55` (USB). Passive 5-byte battery reports on `MI_02&COL03`; confirmed by two matching readings. Added for [#23](https://github.com/MertBak/battray/issues/23), awaiting BatTray hardware confirmation. [Protocol captures](https://github.com/daeoxide/attackshark-battery-windows/blob/main/docs/PROTOCOL.md) |
 | DARKRIM SHADOW, Inphic IN10 and Machenike L7 Mix | `3654:6901`, `1D57:FA65`, `248A:FF4C/FF4E`. [DARKRIM][darkrim] · [Inphic][inphic] · [Machenike][machenike] |
 | Rapoo VT3 Max Gen 2, VT9 Gen 2, Redragon M915 and MonsGeek ROYUAN | `24AE:1414/1417/4614/4617`, `25A7:FA07/FA08`, `3151:4011`. [Rapoo][rapoo] · [Areson][areson] · [ROYUAN][royuan] |
 | NZXT Lift Elite, Pulsar PRO Dongle / ZYWOO / Feinmann | `1E71:2101/2129`, `3710:5404/5405/7401`. [Model table][batteryhub] |
