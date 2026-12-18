@@ -313,10 +313,17 @@ fn cloud3s_control_collection(dev: &HidDeviceEntry) -> bool {
     dev.usage_page == 0x01C0 && dev.usage == 0x0001 && dev.output_len >= 64 && dev.input_len >= 7
 }
 
+const CLOUD3S_LINK_STATE: u8 = 0x02;
 const CLOUD3S_BATTERY: u8 = 0x06;
 const CLOUD3S_CHARGE_STATE: u8 = 0x48;
 
 fn cloud3s_value(resp: &[u8], opcode: u8) -> Option<u8> {
+    if opcode == CLOUD3S_LINK_STATE {
+        if resp.get(3..5) != Some(&[1, 0]) {
+            return None;
+        }
+        return parse_cloud3s_reply(resp, opcode);
+    }
     let event = match opcode {
         CLOUD3S_BATTERY => 0x01,
         CLOUD3S_CHARGE_STATE => 0x0A,
@@ -336,6 +343,7 @@ fn cloud3s_read_value(opcode: u8, mut next: impl FnMut() -> Option<u8>) -> Optio
             CLOUD3S_BATTERY if value <= 100 => return Some(value),
             CLOUD3S_BATTERY if value == 0xFF => offline = Some(value),
             CLOUD3S_CHARGE_STATE if value <= 1 => return Some(value),
+            CLOUD3S_LINK_STATE if value <= 2 => return Some(value),
             _ => {}
         }
     }
@@ -361,7 +369,7 @@ fn cloud3s_query(handle: &HidHandle, dev: &HidDeviceEntry, opcode: u8) -> Option
         buf[..request.len()].copy_from_slice(&request);
         buf
     });
-    cloud3s_retry(|retry| {
+    let attempt = |retry| {
         if retry {
             thread::sleep(Duration::from_millis(120));
         }
@@ -373,8 +381,14 @@ fn cloud3s_query(handle: &HidHandle, dev: &HidDeviceEntry, opcode: u8) -> Option
             return None;
         }
         let in_len = usize::from(dev.input_len);
-        let value = cloud3s_wait_reply(handle, in_len, opcode);
-        if value.is_some_and(|value| value != 0xFF) {
+        let timeout = if opcode == CLOUD3S_LINK_STATE {
+            500
+        } else {
+            1500
+        };
+        let value = cloud3s_wait_reply(handle, in_len, opcode, timeout);
+        // A link GET must be a fresh reply. Do not infer link state from a cached input report.
+        if opcode == CLOUD3S_LINK_STATE || value.is_some_and(|value| value != 0xFF) {
             return value;
         }
         let mut resp = vec![0u8; in_len];
@@ -384,11 +398,22 @@ fn cloud3s_query(handle: &HidHandle, dev: &HidDeviceEntry, opcode: u8) -> Option
             return cloud3s_read_value(opcode, || direct.take()).or(value);
         }
         value
-    })
+    };
+    // Link status is an optional short recovery query, not a prerequisite for battery reads.
+    if opcode == CLOUD3S_LINK_STATE {
+        attempt(false)
+    } else {
+        cloud3s_retry(attempt)
+    }
 }
 
-fn cloud3s_wait_reply(handle: &HidHandle, in_len: usize, opcode: u8) -> Option<u8> {
-    let deadline = Instant::now() + Duration::from_millis(1500);
+fn cloud3s_wait_reply(
+    handle: &HidHandle,
+    in_len: usize,
+    opcode: u8,
+    timeout_ms: u64,
+) -> Option<u8> {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let mut resp = vec![0u8; in_len];
     cloud3s_read_value(opcode, || {
         loop {
@@ -404,13 +429,24 @@ fn cloud3s_wait_reply(handle: &HidHandle, in_len: usize, opcode: u8) -> Option<u
 fn read_cloud3s_battery(
     mut query: impl FnMut(u8) -> Option<u8>,
 ) -> Option<(Option<u8>, ChargeStatus)> {
-    // A battery reply is sufficient. The optional dongle link query can fail independently.
-    let Some(pct) = query(CLOUD3S_BATTERY) else {
-        return Some((None, ChargeStatus::Unknown));
+    // Most reads need no link query. An offline or absent battery reply can be transient
+    // during a manual startup. The receiver's read-only GET 0x02 reports 0x02 when the
+    // headset is linked. If linked, retry battery once before reporting an unknown level.
+    // Protocol: https://github.com/Tomlacko/cloud3s-web-control/blob/main/docs/PROTOCOL.md
+    let initial = query(CLOUD3S_BATTERY);
+    let pct = if let Some(pct @ 0..=100) = initial {
+        pct
+    } else {
+        match query(CLOUD3S_LINK_STATE) {
+            Some(2) => match query(CLOUD3S_BATTERY) {
+                Some(pct @ 0..=100) => pct,
+                _ => return Some((None, ChargeStatus::Unknown)),
+            },
+            Some(0 | 1) => return Some((None, ChargeStatus::Sleeping)),
+            _ if initial == Some(0xFF) => return Some((None, ChargeStatus::Sleeping)),
+            _ => return Some((None, ChargeStatus::Unknown)),
+        }
     };
-    if pct > 100 {
-        return Some((None, ChargeStatus::Sleeping));
-    }
 
     let status = match query(CLOUD3S_CHARGE_STATE) {
         Some(0) => ChargeStatus::Discharging,
@@ -786,11 +822,82 @@ mod tests {
         assert_eq!(battery, Some((Some(68), ChargeStatus::Unknown)));
 
         assert_eq!(
-            read_cloud3s_battery(|op| {
-                assert_eq!(op, CLOUD3S_BATTERY);
-                Some(0xFF)
-            }),
+            read_cloud3s_battery(|op| (op == CLOUD3S_BATTERY).then_some(0xFF)),
             Some((None, ChargeStatus::Sleeping))
+        );
+    }
+
+    #[test]
+    fn cloud3s_recovers_battery_after_connected_startup_offline_reply() {
+        for initial in [None, Some(0xFF)] {
+            let mut replies = [
+                (CLOUD3S_BATTERY, initial),
+                (CLOUD3S_LINK_STATE, Some(2)),
+                (CLOUD3S_BATTERY, Some(67)),
+                (CLOUD3S_CHARGE_STATE, Some(0)),
+            ]
+            .into_iter();
+            assert_eq!(
+                read_cloud3s_battery(|op| {
+                    let (expected, value) = replies.next().unwrap();
+                    assert_eq!(op, expected);
+                    value
+                }),
+                Some((Some(67), ChargeStatus::Discharging))
+            );
+            assert!(replies.next().is_none());
+        }
+    }
+
+    #[test]
+    fn cloud3s_connected_without_percent_is_unknown_but_unlinked_is_sleeping() {
+        let mut calls = Vec::new();
+        let reading = read_cloud3s_battery(|op| {
+            calls.push(op);
+            if op == CLOUD3S_LINK_STATE {
+                Some(2)
+            } else {
+                Some(0xFF)
+            }
+        });
+        assert_eq!(
+            calls,
+            [CLOUD3S_BATTERY, CLOUD3S_LINK_STATE, CLOUD3S_BATTERY]
+        );
+        assert_eq!(reading, Some((None, ChargeStatus::Unknown)));
+        for link in [0, 1] {
+            let mut calls = Vec::new();
+            let reading = read_cloud3s_battery(|op| {
+                calls.push(op);
+                (op == CLOUD3S_LINK_STATE).then_some(link)
+            });
+            assert_eq!(calls, [CLOUD3S_BATTERY, CLOUD3S_LINK_STATE]);
+            assert_eq!(reading, Some((None, ChargeStatus::Sleeping)));
+        }
+    }
+
+    #[test]
+    fn cloud3s_link_query_only_accepts_supported_get_reply() {
+        assert_eq!(
+            cloud3s_value(&[0x0C, 2, 3, 1, 0, 2, 2], CLOUD3S_LINK_STATE),
+            Some(2)
+        );
+        assert_eq!(
+            cloud3s_value(&[0x0D, 2, 3, 0, 12, 1], CLOUD3S_LINK_STATE),
+            None
+        );
+        assert_eq!(
+            cloud3s_value(&[0x0C, 2, 3, 0, 0, 2, 2], CLOUD3S_LINK_STATE),
+            None
+        );
+        assert_eq!(
+            cloud3s_value(&[0x0C, 2, 3, 1, 0, 6, 68], CLOUD3S_LINK_STATE),
+            None
+        );
+        let mut values = [0xFF, 67, 2].into_iter();
+        assert_eq!(
+            cloud3s_read_value(CLOUD3S_LINK_STATE, || values.next()),
+            Some(2)
         );
     }
 
