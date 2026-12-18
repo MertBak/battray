@@ -430,157 +430,135 @@ impl TaskbarWidget {
         let count = self.state.devices.len().min(5);
         let style = self.state.style;
         let offset_scaled = scale(self.state.offset_px);
+        let (start, end) = anchor.axis_span(self.state.monitor_idx, scale);
 
-        let (bar_w, bar_h, screen_x, screen_y, effective_scale, layout_count) = if anchor
-            .dock_edge
-            .is_vertical()
-        {
-            let tb_w = (tb_rc.right - tb_rc.left).max(1);
-            let dock_scale = (tb_w as f32 / scale(56).max(1) as f32).clamp(0.65, 1.30);
-            let eff = sf * dock_scale;
-            let bar_w = if !anchor.has_backdrop {
-                (((tb_w as f32) * sf).round() as i32).clamp(scale(42), scale(88))
-            } else {
-                ((((tb_w - scale(4)).max(scale(42)) as f32) * sf).round() as i32)
-                    .clamp(scale(42), tb_w.max(scale(42)))
-            }
-            .min(tb_w);
-            let (_, chip_h) = vertical_chip_metrics(style, &self.state.device_captions, scale, eff);
-            let pad_y = scale(if use_unified_capsule { 9 } else { 4 });
-            let chip_gap = scale(4);
-            let start = if left_rc.bottom > tb_rc.top && left_rc.bottom < tb_rc.bottom - scale(60) {
-                left_rc.bottom + scale(8)
-            } else {
-                tb_rc.top + scale(8)
-            };
-            let end = if tray_rc.top > tb_rc.top + scale(60) && tray_rc.top < tb_rc.bottom {
-                tray_rc.top - scale(8)
-            } else {
-                tb_rc.bottom - scale(8)
-            };
-            let (start, end) = if !anchor.is_explorer
-                && start > end
-                && left_rc.top == tray_rc.top
-                && left_rc.bottom == tray_rc.bottom
-            {
-                // A single rustyfiles island can be both the top and bottom anchor.
-                // On a full-height dock it acts as the alignment band.
-                single_island_span(
-                    tb_rc.top + scale(8),
-                    tb_rc.bottom - scale(8),
-                    end,
+        let (bar_w, bar_h, screen_x, screen_y, effective_scale, layout_count) =
+            if anchor.dock_edge.is_vertical() {
+                let tb_w = (tb_rc.right - tb_rc.left).max(1);
+                let dock_scale = (tb_w as f32 / scale(56).max(1) as f32).clamp(0.65, 1.30);
+                let eff = sf * dock_scale;
+                let bar_w = if !anchor.has_backdrop {
+                    (((tb_w as f32) * sf).round() as i32).clamp(scale(42), scale(88))
+                } else {
+                    ((((tb_w - scale(4)).max(scale(42)) as f32) * sf).round() as i32)
+                        .clamp(scale(42), tb_w.max(scale(42)))
+                }
+                .min(tb_w);
+                let (_, chip_h) =
+                    vertical_chip_metrics(style, &self.state.device_captions, scale, eff);
+                let pad_y = scale(if use_unified_capsule { 9 } else { 4 });
+                let chip_gap = scale(4);
+                let (start, end) = if !anchor.is_explorer
+                    && start > end
+                    && left_rc.top == tray_rc.top
+                    && left_rc.bottom == tray_rc.bottom
+                {
+                    // A single rustyfiles island can be both the top and bottom anchor.
+                    // On a full-height dock it acts as the alignment band.
+                    single_island_span(
+                        tb_rc.top + scale(8),
+                        tb_rc.bottom - scale(8),
+                        end,
+                        start,
+                        if count == 0 {
+                            scale(20)
+                        } else {
+                            chip_h + 2 * pad_y
+                        },
+                        self.state.position,
+                    )
+                } else {
+                    (start, end)
+                };
+                let (start, end) = span_around_islands(
                     start,
+                    end,
+                    anchor.interior_islands,
+                    scale(8),
                     if count == 0 {
                         scale(20)
                     } else {
                         chip_h + 2 * pad_y
                     },
                     self.state.position,
-                )
-            } else {
-                (start, end)
-            };
-            let (start, end) = span_around_islands(
-                start,
-                end,
-                anchor.interior_islands,
-                scale(8),
-                if count == 0 {
-                    scale(20)
+                );
+                let available = end - start;
+                let (extent, shown) =
+                    fit_chip_extent(available, pad_y, chip_gap, (0..count).map(|_| chip_h));
+                let bar_h = if count == 0 {
+                    scale(48).min(available)
                 } else {
-                    chip_h + 2 * pad_y
-                },
-                self.state.position,
-            );
-            let available = end - start;
-            let (extent, shown) =
-                fit_chip_extent(available, pad_y, chip_gap, (0..count).map(|_| chip_h));
-            let bar_h = if count == 0 {
-                scale(48).min(available)
+                    extent
+                };
+                let base = match self.state.position {
+                    TaskbarPosition::Right => end - bar_h,
+                    TaskbarPosition::Left => start,
+                };
+                let sy = apply_axis_offset(base, offset_scaled, start, end - bar_h);
+                let sx = tb_rc.left + (tb_w - bar_w) / 2;
+                (bar_w, bar_h, sx, sy, eff, shown)
             } else {
-                extent
+                let tb_h = (tb_rc.bottom - tb_rc.top).max(1);
+                let dock_scale = if anchor.is_explorer {
+                    1.0
+                } else {
+                    (tb_h as f32 / scale(48).max(1) as f32).clamp(0.62, 1.35)
+                };
+                let eff = sf * dock_scale;
+                let bar_h = if anchor.is_explorer {
+                    let ref_h = tb_h.min(scale(48));
+                    let raw_bar_h = (((ref_h - scale(10)) as f32) * sf).round() as i32;
+                    raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)))
+                } else if !anchor.has_backdrop {
+                    (((tb_h as f32) * sf).round() as i32).clamp(scale(20), tb_h.max(scale(20)))
+                } else {
+                    ((((tb_h - scale(4)).max(scale(20)) as f32) * sf).round() as i32)
+                        .clamp(scale(20), tb_h.max(scale(20)))
+                }
+                .min(tb_h);
+                let chip_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
+                let pad_x = if use_unified_capsule && !anchor.has_backdrop {
+                    scale(11)
+                } else if use_unified_capsule {
+                    scale(6)
+                } else {
+                    scale(2)
+                };
+                let chip_widths = self
+                    .state
+                    .devices
+                    .iter()
+                    .zip(&self.state.device_captions)
+                    .map(|(device, caption)| {
+                        chip_width_for(device, caption.is_some(), dpi, style, eff)
+                    });
+                let first_chip = chip_widths
+                    .clone()
+                    .next()
+                    .map_or(scale(20), |width| width + 2 * pad_x);
+                let (start, end) = span_around_islands(
+                    start,
+                    end,
+                    anchor.interior_islands,
+                    scale(8),
+                    first_chip,
+                    self.state.position,
+                );
+                let available = end - start;
+                let (extent, shown) = fit_chip_extent(available, pad_x, chip_gap, chip_widths);
+                let bar_w = if count == 0 {
+                    (((scale(74) as f32) * dock_scale).round() as i32).min(available)
+                } else {
+                    extent
+                };
+                let base = match self.state.position {
+                    TaskbarPosition::Right => end - bar_w,
+                    TaskbarPosition::Left => start,
+                };
+                let sx = apply_axis_offset(base, offset_scaled, start, end - bar_w);
+                let sy = tb_rc.top + (tb_h - bar_h) / 2;
+                (bar_w, bar_h, sx, sy, eff, shown)
             };
-            let base = match self.state.position {
-                TaskbarPosition::Right => end - bar_h,
-                TaskbarPosition::Left => start,
-            };
-            let sy = apply_axis_offset(base, offset_scaled, start, end - bar_h);
-            let sx = tb_rc.left + (tb_w - bar_w) / 2;
-            (bar_w, bar_h, sx, sy, eff, shown)
-        } else {
-            let tb_h = (tb_rc.bottom - tb_rc.top).max(1);
-            let dock_scale = if anchor.is_explorer {
-                1.0
-            } else {
-                (tb_h as f32 / scale(48).max(1) as f32).clamp(0.62, 1.35)
-            };
-            let eff = sf * dock_scale;
-            let bar_h = if anchor.is_explorer {
-                let ref_h = tb_h.min(scale(48));
-                let raw_bar_h = (((ref_h - scale(10)) as f32) * sf).round() as i32;
-                raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)))
-            } else if !anchor.has_backdrop {
-                (((tb_h as f32) * sf).round() as i32).clamp(scale(20), tb_h.max(scale(20)))
-            } else {
-                ((((tb_h - scale(4)).max(scale(20)) as f32) * sf).round() as i32)
-                    .clamp(scale(20), tb_h.max(scale(20)))
-            }
-            .min(tb_h);
-            let chip_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
-            let pad_x = if use_unified_capsule && !anchor.has_backdrop {
-                scale(11)
-            } else if use_unified_capsule {
-                scale(6)
-            } else {
-                scale(2)
-            };
-            let start = if left_rc.right > tb_rc.left && left_rc.right < tb_rc.right - scale(60) {
-                left_rc.right + scale(8)
-            } else {
-                tb_rc.left + scale(8)
-            };
-            let end = if tray_rc.left > tb_rc.left + scale(60) && tray_rc.left < tb_rc.right {
-                tray_rc.left - scale(8)
-            } else if anchor.is_explorer && self.state.monitor_idx == 0 {
-                tb_rc.right - scale(180)
-            } else {
-                tb_rc.right - scale(8)
-            };
-            let chip_widths = self
-                .state
-                .devices
-                .iter()
-                .zip(&self.state.device_captions)
-                .map(|(device, caption)| {
-                    chip_width_for(device, caption.is_some(), dpi, style, eff)
-                });
-            let first_chip = chip_widths
-                .clone()
-                .next()
-                .map_or(scale(20), |width| width + 2 * pad_x);
-            let (start, end) = span_around_islands(
-                start,
-                end,
-                anchor.interior_islands,
-                scale(8),
-                first_chip,
-                self.state.position,
-            );
-            let available = end - start;
-            let (extent, shown) = fit_chip_extent(available, pad_x, chip_gap, chip_widths);
-            let bar_w = if count == 0 {
-                (((scale(74) as f32) * dock_scale).round() as i32).min(available)
-            } else {
-                extent
-            };
-            let base = match self.state.position {
-                TaskbarPosition::Right => end - bar_w,
-                TaskbarPosition::Left => start,
-            };
-            let sx = apply_axis_offset(base, offset_scaled, start, end - bar_w);
-            let sy = tb_rc.top + (tb_h - bar_h) / 2;
-            (bar_w, bar_h, sx, sy, eff, shown)
-        };
         if bar_w < scale(20) || bar_h < scale(20) {
             self.state.layout_count = 0;
             self.hide();
@@ -1374,6 +1352,62 @@ unsafe extern "system" fn bar_wnd_proc(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_anchor_rects_leave_space_across_desktop_origin() {
+        for edge in [
+            DockEdge::Top,
+            DockEdge::Bottom,
+            DockEdge::Left,
+            DockEdge::Right,
+        ] {
+            let vertical = edge.is_vertical();
+            let band = |lo, hi| {
+                if vertical {
+                    RECT {
+                        left: -48,
+                        top: lo,
+                        right: 0,
+                        bottom: hi,
+                    }
+                } else {
+                    RECT {
+                        left: lo,
+                        top: -48,
+                        right: hi,
+                        bottom: 0,
+                    }
+                }
+            };
+            let mut anchor = TaskbarAnchor {
+                hwnd: null_mut(),
+                tb_rc: band(-960, 960),
+                tray_rc: unsafe { zeroed() },
+                left_rc: unsafe { zeroed() },
+                interior_islands: None,
+                dpi: 96,
+                is_explorer: true,
+                has_backdrop: true,
+                dock_edge: edge,
+            };
+            let (start, end) = anchor.axis_span(1, |v| v);
+            assert_eq!((start, end), (-952, 952));
+            assert_eq!(fit_chip_extent(end - start, 2, 4, [60]), (64, 1));
+            assert_eq!(
+                anchor.axis_span(0, |v| v).1,
+                if vertical { 952 } else { 780 }
+            );
+            anchor.is_explorer = false;
+            anchor.dpi = 192;
+            assert_eq!(anchor.axis_span(1, |v| v * 2), (-944, 944));
+            // A real island ending or beginning at zero must still reserve space.
+            anchor.left_rc = band(-960, 0);
+            assert_eq!(anchor.axis_span(1, |v| v * 2), (16, 944));
+            anchor.left_rc = unsafe { zeroed() };
+            anchor.tray_rc = band(0, 960);
+            assert_eq!(anchor.axis_span(1, |v| v * 2), (-944, -16));
+        }
+    }
+
     #[test]
     fn single_rustyfiles_island_keeps_vertical_placement_available() {
         assert_eq!(

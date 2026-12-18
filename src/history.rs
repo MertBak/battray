@@ -55,15 +55,8 @@ pub struct BatteryHistory {
     last_saved_unix: u64,
     dirty: bool,
     force_save: bool,
-    ephemeral: bool,
-}
-
-fn history_path() -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA")?;
-    let mut path = PathBuf::from(appdata);
-    path.push("BatTray");
-    path.push("history.ini");
-    Some(path)
+    // Only a successful read or a genuinely missing file enables writes.
+    save_path: Option<PathBuf>,
 }
 
 fn sanitize_key(k: &str) -> String {
@@ -74,19 +67,45 @@ fn sanitize_key(k: &str) -> String {
 
 impl BatteryHistory {
     pub fn load() -> Self {
-        let Some(path) = history_path() else {
+        let Some(path) = crate::config::config_path() else {
             return Self::ephemeral();
         };
-        let Ok(text) = fs::read_to_string(path) else {
-            return Self {
-                entries: HashMap::new(),
-                last_saved_unix: 0,
-                dirty: false,
-                force_save: false,
-                ephemeral: false,
-            };
+        Self::load_at(path.with_file_name("history.ini"))
+    }
+
+    fn load_at(path: PathBuf) -> Self {
+        let mut history = match fs::read_to_string(&path) {
+            Ok(text) => {
+                let Ok(text) = crate::config::validated_ini_text(&text) else {
+                    return Self::ephemeral();
+                };
+                // All supported formats begin each entry with a key and timestamp.
+                for line in text.lines().map(str::trim) {
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    let Some((key, fields)) = line.split_once('=') else {
+                        return Self::ephemeral();
+                    };
+                    if key.trim().is_empty()
+                        || !fields
+                            .split_once('|')
+                            .is_some_and(|(ts, _)| ts.parse::<u64>().is_ok())
+                    {
+                        return Self::ephemeral();
+                    }
+                }
+                Self::parse_ini(text)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::ephemeral(),
+            Err(_) => return Self::ephemeral(),
         };
-        Self::parse_ini(&text)
+        history.save_path = Some(path);
+        history
+    }
+
+    pub fn is_ephemeral(&self) -> bool {
+        self.save_path.is_none()
     }
 
     pub fn ephemeral() -> Self {
@@ -95,7 +114,7 @@ impl BatteryHistory {
             last_saved_unix: 0,
             dirty: false,
             force_save: false,
-            ephemeral: true,
+            save_path: None,
         }
     }
 
@@ -196,10 +215,7 @@ impl BatteryHistory {
         }
         Self {
             entries,
-            last_saved_unix: 0,
-            dirty: false,
-            force_save: false,
-            ephemeral: false,
+            ..Self::ephemeral()
         }
     }
 
@@ -252,7 +268,10 @@ impl BatteryHistory {
     }
 
     pub fn save_if_needed(&mut self, now_unix: u64, force_on_change: bool) {
-        if self.ephemeral || !self.dirty {
+        let Some(path) = &self.save_path else {
+            return;
+        };
+        if !self.dirty {
             return;
         }
         if !force_on_change
@@ -263,10 +282,7 @@ impl BatteryHistory {
         {
             return;
         }
-        let Some(path) = history_path() else {
-            return;
-        };
-        if crate::config::write_atomic(&path, self.to_ini().as_bytes()).is_ok() {
+        if crate::config::write_atomic(path, self.to_ini().as_bytes()).is_ok() {
             self.last_saved_unix = now_unix;
             self.dirty = false;
             self.force_save = false;
@@ -992,9 +1008,88 @@ mod tests {
     use super::*;
 
     #[test]
+    fn transient_history_lock_never_overwrites_previous_samples() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path =
+            std::env::temp_dir().join(format!("battray-history-lock-{}.ini", std::process::id()));
+        let mut initial = BatteryHistory::load_at(path.clone());
+        assert!(!initial.is_ephemeral());
+        initial.record_and_compute(
+            "old",
+            DeviceKind::Mouse,
+            "Old",
+            10000,
+            Some(72),
+            ChargeStatus::Discharging,
+        );
+        initial.save_if_needed(10000, false);
+        let original = fs::read(&path).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let mut session = BatteryHistory::load_at(path.clone());
+        drop(lock);
+        assert!(session.is_ephemeral());
+        session.record_and_compute(
+            "new",
+            DeviceKind::Headset,
+            "New",
+            10100,
+            Some(89),
+            ChargeStatus::Discharging,
+        );
+        assert_eq!(session.last_known_percent("new", 10100, 900), Some(89));
+        session.save_if_needed(10100, false);
+        session.save_if_needed(10100, true);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let restored = BatteryHistory::load_at(path.clone());
+        fs::remove_file(path).unwrap();
+        assert!(!restored.is_ephemeral());
+        assert_eq!(restored.last_known_percent("old", 10100, 900), Some(72));
+    }
+
+    #[test]
+    fn invalid_history_is_preserved_and_legacy_utf8_bom_is_supported() {
+        let path = std::env::temp_dir().join(format!(
+            "battray-history-encoding-{}.ini",
+            std::process::id()
+        ));
+        for bytes in [
+            b"\xff\xfe".as_slice(),
+            b"mouse=0||1000:70\0",
+            b"truncated",
+            b"mouse=oops||1000:70",
+        ] {
+            fs::write(&path, bytes).unwrap();
+            let mut history = BatteryHistory::load_at(path.clone());
+            assert!(history.is_ephemeral());
+            history.record_and_compute(
+                "mouse",
+                DeviceKind::Mouse,
+                "Mouse",
+                1100,
+                Some(69),
+                ChargeStatus::Discharging,
+            );
+            history.save_if_needed(1100, true);
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        fs::write(
+            &path,
+            "\u{feff}mouse=1000|1.500|900:80,1000:79|30.000|1000\n",
+        )
+        .unwrap();
+        let legacy = BatteryHistory::load_at(path.clone());
+        fs::remove_file(path).unwrap();
+        assert!(!legacy.is_ephemeral());
+        assert_eq!(legacy.last_known_percent("mouse", 1100, 900), Some(79));
+    }
+
+    #[test]
     fn ini_roundtrip_preserves_rate_last_charged_and_samples() {
         let mut hist = BatteryHistory::ephemeral();
-        hist.ephemeral = false;
         hist.entries.insert(
             "Mouse:razer viper v3 pro".into(),
             DeviceHistoryEntry {

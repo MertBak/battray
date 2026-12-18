@@ -300,6 +300,16 @@ pub fn reset_config_file() -> std::io::Result<PathBuf> {
     reset_config_at(required_config_path()?)
 }
 
+pub(crate) fn validated_ini_text(text: &str) -> std::io::Result<&str> {
+    if text.contains('\0') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Unexpected NUL in INI file",
+        ));
+    }
+    Ok(text.trim_start_matches('\u{feff}'))
+}
+
 fn required_config_path() -> std::io::Result<PathBuf> {
     config_path()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "APPDATA is unavailable"))
@@ -370,18 +380,14 @@ impl AppConfig {
         // Startup persists the version and autostart state. Only a missing file
         // is safe to initialize from defaults.
         match fs::read_to_string(path) {
-            Ok(text) if text.contains('\0') => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "Unexpected NUL in config.ini",
-            )),
-            Ok(text) => Ok(Self::parse_ini(text.trim_start_matches('\u{feff}'))),
+            Ok(text) => Ok(Self::parse_ini(validated_ini_text(&text)?)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(err) => Err(err),
         }
     }
 
     pub fn parse_backup(text: &str) -> Option<Self> {
-        let text = text.trim_start_matches('\u{feff}');
+        let text = validated_ini_text(text).ok()?;
         let header = text.lines().map(str::trim).find(|line| !line.is_empty())?;
         if header != "# BatTray configuration" {
             return None;
@@ -822,7 +828,8 @@ impl AppConfig {
     }
 
     fn try_save_at(&self, path: &std::path::Path) -> std::io::Result<()> {
-        write_atomic(path, self.to_ini().as_bytes())
+        let text = self.to_ini();
+        write_atomic(path, validated_ini_text(&text)?.as_bytes())
     }
 }
 
@@ -1497,6 +1504,23 @@ mod tests {
         );
         assert!(!saved.hidden_devices.contains("hid:f00d"));
         assert!(!saved.paused_devices.contains_key("hid:beef"));
+    }
+
+    #[test]
+    fn imported_alias_must_survive_restart() {
+        let path = std::env::temp_dir().join(format!("battray-import-{}.ini", std::process::id()));
+        let header = "# BatTray configuration\npoll_interval_secs=180\ndevice_aliases=sys:laptop=";
+        let mut cfg = AppConfig::default()
+            .import_backup(&format!("{header}AB\n"))
+            .unwrap();
+        cfg.try_save_at(&path).unwrap();
+        assert!(cfg.import_backup(&format!("{header}A\0B\n")).is_none());
+        cfg.device_aliases
+            .insert("sys:laptop".into(), "A\0B".into());
+        assert!(cfg.try_save_at(&path).is_err());
+        let restored = AppConfig::load_at(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(restored.device_aliases["sys:laptop"], "AB");
     }
 
     #[test]

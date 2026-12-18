@@ -35,6 +35,37 @@ pub(super) struct RustyDockWin {
     pub(super) edge: DockEdge,
 }
 
+impl TaskbarAnchor {
+    pub(super) fn axis_span(&self, monitor_idx: u8, scale: impl Fn(i32) -> i32) -> (i32, i32) {
+        let vertical = self.dock_edge.is_vertical();
+        let axis = |r: RECT| {
+            if vertical {
+                (r.top, r.bottom)
+            } else {
+                (r.left, r.right)
+            }
+        };
+        // Missing islands use an empty RECT. Zero itself is a valid desktop coordinate.
+        let present = |r: RECT| r.right > r.left && r.bottom > r.top;
+        let (lo, hi) = axis(self.tb_rc);
+        let leading = axis(self.left_rc).1;
+        let trailing = axis(self.tray_rc).0;
+        let start = if present(self.left_rc) && leading > lo && leading < hi - scale(60) {
+            leading
+        } else {
+            lo
+        };
+        let end = if present(self.tray_rc) && trailing > lo + scale(60) && trailing < hi {
+            trailing - scale(8)
+        } else if !vertical && self.is_explorer && monitor_idx == 0 {
+            hi - scale(180)
+        } else {
+            hi - scale(8)
+        };
+        (start + scale(8), end)
+    }
+}
+
 pub(super) fn single_island_span(
     band_start: i32,
     band_end: i32,

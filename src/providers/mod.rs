@@ -209,7 +209,7 @@ pub struct DevicePoller {
 }
 
 impl DevicePoller {
-    pub fn new() -> Self {
+    pub fn new(history: BatteryHistory) -> Self {
         Self {
             last_known: HashMap::new(),
             last_observed: HashMap::new(),
@@ -217,20 +217,12 @@ impl DevicePoller {
             wake_inventory: Vec::new(),
             last_stats: HashMap::new(),
             legacy_ids: Vec::new(),
-            history: BatteryHistory::load(),
+            history,
         }
     }
 
     pub fn new_ephemeral() -> Self {
-        Self {
-            last_known: HashMap::new(),
-            last_observed: HashMap::new(),
-            viper_v3_pro: razer::ViperV3ProIdentity::default(),
-            wake_inventory: Vec::new(),
-            last_stats: HashMap::new(),
-            legacy_ids: Vec::new(),
-            history: BatteryHistory::ephemeral(),
-        }
+        Self::new(BatteryHistory::ephemeral())
     }
 
     pub fn latest_stats(&self) -> HashMap<String, DeviceStats> {

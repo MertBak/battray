@@ -1153,7 +1153,9 @@ fn main() {
         let worker_shared = Arc::clone(&shared);
         let hwnd_raw = hwnd as usize;
         let worker = thread::spawn(move || {
-            let mut poller = DevicePoller::new();
+            let history = history::BatteryHistory::load();
+            let mut warn_history = history.is_ephemeral();
+            let mut poller = DevicePoller::new(history);
             let mut watchers = providers::wake_events::Watchers::default();
             let weak = Arc::downgrade(&worker_shared);
             let wake: Arc<dyn Fn(&HidDeviceEntry) + Send + Sync> = Arc::new(move |hid| {
@@ -1235,7 +1237,15 @@ fn main() {
                         ctrl.legacy_ids = legacy_ids;
                     }
                 }
-                PostMessageW(hwnd_raw as HWND, WM_APP_POLL_DONE, 0, 0);
+                if PostMessageW(
+                    hwnd_raw as HWND,
+                    WM_APP_POLL_DONE,
+                    usize::from(warn_history),
+                    0,
+                ) != 0
+                {
+                    warn_history = false;
+                }
                 if report_ready {
                     PostMessageW(hwnd_raw as HWND, WM_APP_DEVICE_REPORT, 0, 0);
                 }
@@ -1410,6 +1420,11 @@ fn dispatch_host_message(
         WM_APP_POLL_DONE => {
             app.last_poll_completed = Instant::now();
             app.apply_latest_to_ui();
+            if wparam != 0 {
+                app.last_balloon_release_url = None;
+                app.tray
+                    .show_info_balloon("BatTray", tr().history_unavailable);
+            }
             app.acknowledge_update_ready();
             if app.config.auto_check_updates
                 && app
