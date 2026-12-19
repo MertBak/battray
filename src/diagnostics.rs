@@ -26,6 +26,7 @@ struct Observation {
     timeouts: u32,
     io_errors: u32,
     receiver_found: bool,
+    protocol_results: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -130,6 +131,19 @@ pub fn io(key: Option<ProbeKey>, outcome: IoOutcome) {
             }
         });
     }
+}
+
+/// Record protocol-level results for a specific collection only during diagnostics.
+pub fn protocol_result(path: &[u16], describe: impl FnOnce() -> String) {
+    ACTIVE.with_borrow_mut(|active| {
+        if let Some(report) = active.as_mut()
+            && let (Some(provider), Some(index)) = (report.provider, report.by_path.get(path))
+            && let Some(obs) = report.observations.get_mut(&(provider, *index))
+            && obs.protocol_results.len() < 12
+        {
+            obs.protocol_results.push(describe());
+        }
+    });
 }
 
 pub fn interface_name(path: &str) -> String {
@@ -276,6 +290,9 @@ impl HidReport {
                 "  {provider} | {collection} | {result} | opens={} open_errors={} reads={} writes={} timeouts={} io_errors={} | receiver={receiver}\r",
                 obs.opened, obs.open_errors, obs.reads, obs.writes, obs.timeouts, obs.io_errors
             );
+            if !obs.protocol_results.is_empty() {
+                let _ = writeln!(out, "    Protocol: {}\r", obs.protocol_results.join("; "));
+            }
         }
         let _ = writeln!(
             out,
@@ -342,6 +359,7 @@ mod tests {
                 opened(&entry.path, false);
                 let key = opened(&entry.path, true);
                 io(key, IoOutcome::Timeout);
+                protocol_result(&entry.path, || "GET 0x06: no matching reply".into());
                 Vec::new()
             });
         });
@@ -349,6 +367,7 @@ mod tests {
         assert!(text.contains("HyperX | 03F0:06BE | UP=0x01C0"));
         assert!(text.contains("iface=mi_03&col05 | timed out"));
         assert!(text.contains("opens=1 open_errors=1"));
+        assert!(text.contains("Protocol: GET 0x06: no matching reply"));
         assert!(!text.contains("PRIVATE"));
         assert!(!text.contains("secret-guid"));
         assert!(opened(&entry.path, true).is_none());

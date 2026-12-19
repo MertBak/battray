@@ -353,6 +353,7 @@ fn cloud3s_read_value(opcode: u8, mut next: impl FnMut() -> Option<u8>) -> Optio
 struct Cloud3sTelemetry {
     battery: Option<u8>,
     charge: Option<u8>,
+    battery_requested: bool,
 }
 
 impl Cloud3sTelemetry {
@@ -362,6 +363,14 @@ impl Cloud3sTelemetry {
         }
         if let Some(state @ 0..=2) = cloud3s_value(report, CLOUD3S_CHARGE_STATE) {
             self.charge = Some(state);
+        }
+    }
+
+    fn can_retry(&mut self, opcode: u8) -> bool {
+        match opcode {
+            CLOUD3S_BATTERY => !std::mem::replace(&mut self.battery_requested, true),
+            CLOUD3S_CHARGE_STATE => true,
+            _ => false,
         }
     }
 
@@ -390,11 +399,15 @@ fn cloud3s_query(
     telemetry: &mut Cloud3sTelemetry,
 ) -> Option<u8> {
     if let Some(value) = telemetry.value(opcode) {
+        crate::diagnostics::protocol_result(&dev.path, || {
+            format!("GET 0x{opcode:02X}: 0x{value:02X} (earlier input report)")
+        });
         return Some(value);
     }
     let request = [0x0C, 0x02, 0x03, 0x01, 0x00, opcode];
     let mut output = vec![0u8; usize::from(dev.output_len)];
     output[..request.len()].copy_from_slice(&request);
+    let can_retry = telemetry.can_retry(opcode);
     let mut attempt = |retry| {
         if retry {
             thread::sleep(Duration::from_millis(120));
@@ -402,6 +415,9 @@ fn cloud3s_query(
         // The documented protocol uses interrupt output/input reports. Feature
         // requests are ignored and a control GET_INPUT can return stale data.
         if !handle.write_overlapped(&output, 250) {
+            crate::diagnostics::protocol_result(&dev.path, || {
+                format!("GET 0x{opcode:02X}: write failed")
+            });
             return None;
         }
         let timeout = if opcode == CLOUD3S_LINK_STATE {
@@ -409,21 +425,25 @@ fn cloud3s_query(
         } else {
             1500
         };
-        cloud3s_wait_reply(
+        let value = cloud3s_wait_reply(
             handle,
             usize::from(dev.input_len),
             opcode,
             timeout,
             telemetry,
-        )
+        );
+        crate::diagnostics::protocol_result(&dev.path, || match value {
+            Some(value) => format!("GET 0x{opcode:02X}: 0x{value:02X}"),
+            None => format!("GET 0x{opcode:02X}: no matching reply"),
+        });
+        value
     };
-    if opcode == CLOUD3S_LINK_STATE {
-        attempt(false)
-    } else {
+    if can_retry {
         cloud3s_retry(attempt)
+    } else {
+        attempt(false)
     }
 }
-
 fn cloud3s_wait_reply(
     handle: &HidHandle,
     in_len: usize,
@@ -897,6 +917,15 @@ mod tests {
             assert_eq!(calls, [CLOUD3S_BATTERY, CLOUD3S_LINK_STATE]);
             assert_eq!(reading, Some((None, ChargeStatus::Sleeping)));
         }
+    }
+
+    #[test]
+    fn cloud3s_limits_recovery_to_one_additional_battery_request() {
+        let mut telemetry = Cloud3sTelemetry::default();
+        assert!(telemetry.can_retry(CLOUD3S_BATTERY));
+        assert!(!telemetry.can_retry(CLOUD3S_LINK_STATE));
+        assert!(!telemetry.can_retry(CLOUD3S_BATTERY));
+        assert!(telemetry.can_retry(CLOUD3S_CHARGE_STATE));
     }
 
     #[test]
