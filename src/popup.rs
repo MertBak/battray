@@ -72,6 +72,10 @@ use crate::tray::{
 use crate::updater::UpdateInfo;
 
 const VK_ESCAPE: usize = 0x1B;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_TIMER: u32 = 0x0113;
+const POPUP_MOTION_TIMER: usize = 103;
+const POPUP_MOTION_DURATION: Duration = Duration::from_millis(640);
 
 pub const WM_APP_POPUP_REFRESH: u32 = 0x8000 + 20;
 pub const WM_APP_POPUP_TOGGLE_BAR: u32 = 0x8000 + 21;
@@ -278,6 +282,7 @@ enum HoverTarget {
     CardThresh(usize),
     CardExpand(usize),
     ChartRange,
+    ChartSample(i32),
     CardDetail(usize, u32),
     CardHide(usize),
     SettingItem(usize),
@@ -315,6 +320,9 @@ struct PopupState {
     card_rects: Vec<RECT>,
     painted_device_ids: Vec<String>,
     chart_range_rect: Option<RECT>,
+    chart_rect: Option<RECT>,
+    tracking_mouse: bool,
+    motion_started: Option<Instant>,
     detail_hits: Vec<(RECT, usize, u32)>,
     show_week: bool,
     anchor_top: Option<bool>,
@@ -337,6 +345,71 @@ struct PopupState {
 pub struct PopupWindow {
     pub hwnd: HWND,
     state: Rc<RefCell<PopupState>>,
+}
+
+fn start_popup_motion(hwnd: HWND, state: &RefCell<PopupState>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+    let mut state = state.borrow_mut();
+    if state.motion_started.is_some() {
+        if unsafe { SetTimer(hwnd, POPUP_MOTION_TIMER, 32, None) } == 0 {
+            state.motion_started = None;
+        }
+    } else {
+        unsafe {
+            KillTimer(hwnd, POPUP_MOTION_TIMER);
+        }
+    }
+}
+
+fn motion_progress(start: Option<Instant>) -> f32 {
+    start.map_or(1.0, |start| {
+        (start.elapsed().as_secs_f32() / POPUP_MOTION_DURATION.as_secs_f32()).clamp(0.0, 1.0)
+    })
+}
+
+fn charging_started(previous: &[DeviceBattery], current: &[DeviceBattery]) -> bool {
+    current.iter().any(|device| {
+        device.is_charging()
+            && previous
+                .iter()
+                .find(|old| old.id == device.id)
+                .is_none_or(|old| !old.is_charging())
+    })
+}
+
+fn blend_color(from: COLORREF, to: COLORREF, amount: f32) -> COLORREF {
+    let channel = |shift: u32| {
+        let a = ((from >> shift) & 255) as f32;
+        let b = ((to >> shift) & 255) as f32;
+        (a + (b - a) * amount.clamp(0.0, 1.0)).round() as u8
+    };
+    rgb(channel(0), channel(8), channel(16))
+}
+
+fn preview_preferences(state: &PopupState) -> (ThemePref, AccentPref) {
+    let saved = (state.config.theme, state.config.accent);
+    if state.view != PopupView::Settings || state.settings_tab != SettingsTab::Appearance {
+        return saved;
+    }
+    let HoverTarget::SettingItem(index) = state.hover else {
+        return saved;
+    };
+    let Some(hit) = state.setting_hits.get(index) else {
+        return saved;
+    };
+    match hit.cmd_id {
+        CMD_THEME_AUTO => (ThemePref::Auto, saved.1),
+        CMD_THEME_DARK => (ThemePref::Dark, saved.1),
+        CMD_THEME_LIGHT => (ThemePref::Light, saved.1),
+        CMD_THEME_OLED => (ThemePref::Oled, saved.1),
+        CMD_ACCENT_AUTO => (saved.0, AccentPref::Auto),
+        CMD_ACCENT_CYAN => (saved.0, AccentPref::Cyan),
+        CMD_ACCENT_PURPLE => (saved.0, AccentPref::Purple),
+        CMD_ACCENT_GREEN => (saved.0, AccentPref::Green),
+        CMD_ACCENT_ORANGE => (saved.0, AccentPref::Orange),
+        CMD_ACCENT_ROSE => (saved.0, AccentPref::Rose),
+        _ => saved,
+    }
 }
 
 impl PopupWindow {
@@ -408,6 +481,9 @@ impl PopupWindow {
                 card_rects: Vec::new(),
                 painted_device_ids: Vec::new(),
                 chart_range_rect: None,
+                chart_rect: None,
+                tracking_mouse: false,
+                motion_started: None,
                 detail_hits: Vec::new(),
                 show_week: false,
                 anchor_top: None,
@@ -449,8 +525,15 @@ impl PopupWindow {
         installing_update: bool,
         monitor_count: usize,
     ) {
-        let style = {
+        let (style, animate_charge) = {
             let mut state = self.state.borrow_mut();
+            let animate_charge = state.visible
+                && state.view == PopupView::Devices
+                && charging_started(&state.devices, devices)
+                && crate::taskbar_bar::animations_enabled();
+            if animate_charge {
+                state.motion_started = Some(Instant::now());
+            }
             state.devices = devices.to_vec();
             state.device_stats = device_stats.clone();
             state.config = cfg.clone();
@@ -461,16 +544,20 @@ impl PopupWindow {
             state.checking_updates = checking_updates;
             state.installing_update = installing_update;
             state.monitor_count = monitor_count.max(1);
-            state.visible.then(|| {
+            let style = state.visible.then(|| {
                 (
                     !ThemeColors::for_pref(cfg.theme, cfg.accent).light,
                     cfg.glass_effect,
                 )
-            })
+            });
+            (style, animate_charge)
         };
         if let Some((dark, glass)) = style {
             apply_dwm_style(self.hwnd, dark, glass);
             reposition_popup_hwnd(self.hwnd, &self.state, false);
+        }
+        if animate_charge {
+            start_popup_motion(self.hwnd, &self.state);
         }
     }
 
@@ -509,6 +596,10 @@ impl PopupWindow {
             state.hover = HoverTarget::None;
             state.scroll_y = 0;
             state.visible = true;
+            state.motion_started = (state.view == PopupView::Devices
+                && !state.devices.is_empty()
+                && crate::taskbar_bar::animations_enabled())
+            .then(Instant::now);
             (
                 !ThemeColors::for_pref(state.config.theme, state.config.accent).light,
                 state.config.glass_effect,
@@ -521,15 +612,18 @@ impl PopupWindow {
             SetForegroundWindow(self.hwnd);
             InvalidateRect(self.hwnd, null(), 0);
         }
+        start_popup_motion(self.hwnd, &self.state);
     }
 
     pub fn hide(&mut self) {
         {
             let mut state = self.state.borrow_mut();
             state.visible = false;
+            state.motion_started = None;
             state.last_hidden_at = Instant::now();
         }
         unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::KillTimer(self.hwnd, POPUP_MOTION_TIMER);
             ShowWindow(self.hwnd, SW_HIDE);
         }
     }
@@ -798,11 +892,24 @@ unsafe extern "system" fn popup_wnd_proc(
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let new_hover = hit_test(state, x, y);
+            if !state.tracking_mouse {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+                };
+                let mut event = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                state.tracking_mouse = unsafe { TrackMouseEvent(&mut event) != 0 };
+            }
             unsafe {
-                let cursor = if new_hover != HoverTarget::None {
-                    IDC_HAND
-                } else {
+                let cursor = if matches!(new_hover, HoverTarget::None | HoverTarget::ChartSample(_))
+                {
                     IDC_ARROW
+                } else {
+                    IDC_HAND
                 };
                 SetCursor(LoadCursorW(null_mut(), cursor));
             }
@@ -811,6 +918,32 @@ unsafe extern "system" fn popup_wnd_proc(
                 unsafe {
                     InvalidateRect(hwnd, null(), 0);
                 }
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            state.tracking_mouse = false;
+            state.hover = HoverTarget::None;
+            unsafe {
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_TIMER if wparam == POPUP_MOTION_TIMER => {
+            use windows_sys::Win32::UI::WindowsAndMessaging::KillTimer;
+            if !state.visible
+                || state
+                    .motion_started
+                    .is_none_or(|start| start.elapsed() >= POPUP_MOTION_DURATION)
+                || !crate::taskbar_bar::animations_enabled()
+            {
+                state.motion_started = None;
+                unsafe {
+                    KillTimer(hwnd, POPUP_MOTION_TIMER);
+                }
+            }
+            unsafe {
+                InvalidateRect(hwnd, null(), 0);
             }
             0
         }
@@ -857,6 +990,20 @@ unsafe extern "system" fn popup_wnd_proc(
                             state.expanded_device_id = Some(device_id.clone());
                         }
                         state.hover = HoverTarget::None;
+                        state.motion_started =
+                            crate::taskbar_bar::animations_enabled().then(Instant::now);
+                        if state.motion_started.is_some()
+                            && unsafe {
+                                windows_sys::Win32::UI::WindowsAndMessaging::SetTimer(
+                                    hwnd,
+                                    POPUP_MOTION_TIMER,
+                                    32,
+                                    None,
+                                )
+                            } == 0
+                        {
+                            state.motion_started = None;
+                        }
                         unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                     }
                 }
@@ -865,6 +1012,7 @@ unsafe extern "system" fn popup_wnd_proc(
                     state.show_week = !state.show_week;
                     unsafe { InvalidateRect(hwnd, null(), 0) };
                 }
+                HoverTarget::ChartSample(_) => {}
                 HoverTarget::SettingsTab(tab) => {
                     if state.settings_tab != tab {
                         state.settings_tab = tab;
@@ -954,6 +1102,9 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
             }
             if state.chart_range_rect.is_some_and(|r| pt_in_rect(&r, x, y)) {
                 return HoverTarget::ChartRange;
+            }
+            if state.chart_rect.is_some_and(|r| pt_in_rect(&r, x, y)) {
+                return HoverTarget::ChartSample(x);
             }
             for i in 0..state.card_rects.len() {
                 if let Some(Some(r)) = state.card_up_rects.get(i)
@@ -1255,35 +1406,74 @@ unsafe fn draw_sparkline(
     }
 }
 
+fn nearest_chart_sample(
+    points: &[(u64, u8)],
+    now: u64,
+    span: u64,
+    fraction: f64,
+) -> Option<(u64, u8)> {
+    let start = now.saturating_sub(span);
+    let offset = (span as f64 * fraction.clamp(0.0, 1.0)).round() as u64;
+    let sought = start.saturating_add(offset).min(now);
+    points
+        .iter()
+        .copied()
+        .filter(|&(at, _)| at >= start && at <= now)
+        .min_by_key(|&(at, _)| at.abs_diff(sought))
+}
+
+fn chart_sample_label(at: u64, percent: u8, now: u64) -> String {
+    let hours = (at / 3600) % 24;
+    let minutes = (at / 60) % 60;
+    let age = (now.saturating_sub(at) / 60).min(u32::MAX as u64) as u32;
+    format!(
+        "{} · {:02}:{:02} UTC · {}",
+        format_percent(percent),
+        hours,
+        minutes,
+        format_duration_short(age)
+    )
+}
+
 unsafe fn draw_detail_chart(
     hdc: HDC,
     r: &RECT,
     points: &[(u64, u8)],
     time_window: (u64, u64),
-    color: COLORREF,
+    appearance: (COLORREF, Option<i32>),
     theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
-) {
+) -> Option<(u64, u8)> {
     unsafe {
+        let (color, hover_x) = appearance;
         draw_round_box(hdc, r, s(6), theme.track_bg, Some(theme.card_border));
         let pad_x = s(8);
         let pad_y = s(8);
         let cw = (r.right - r.left - pad_x * 2).max(10);
-        let ch = (r.bottom - r.top - pad_y * 2).max(10);
+        let plot_top = r.top + s(25);
+        let ch = (r.bottom - plot_top - pad_y).max(10);
 
         // Faint 50% guide line
         let guide_pen = CreatePen(PS_SOLID, 1, theme.divider);
         let old_p = SelectObject(hdc, guide_pen);
-        let mid_y = r.top + pad_y + ch / 2;
+        let mid_y = plot_top + ch / 2;
         MoveToEx(hdc, r.left + pad_x, mid_y, null_mut());
         LineTo(hdc, r.right - pad_x, mid_y);
         SelectObject(hdc, old_p);
         DeleteObject(guide_pen);
 
+        let (now, span) = time_window;
+        let selected = hover_x.and_then(|x| {
+            nearest_chart_sample(
+                points,
+                now,
+                span,
+                f64::from(x - r.left - pad_x) / f64::from(cw),
+            )
+        });
         if !points.is_empty() {
             let pen = CreatePen(PS_SOLID, s(2).max(2), color);
             let old_p = SelectObject(hdc, pen);
-            let (now, span) = time_window;
             let start = now.saturating_sub(span);
             let mut last_px = r.left + pad_x;
             let mut last_py = r.bottom - pad_y;
@@ -1305,6 +1495,21 @@ unsafe fn draw_detail_chart(
             SelectObject(hdc, old_p);
             DeleteObject(pen);
 
+            if let Some((at, val)) = selected {
+                last_px = r.left
+                    + pad_x
+                    + ((at.saturating_sub(start).min(span) as f64 / span.max(1) as f64)
+                        * f64::from(cw))
+                    .round() as i32;
+                last_py =
+                    r.bottom - pad_y - (f32::from(val.min(100)) / 100.0 * ch as f32).round() as i32;
+                let pen = CreatePen(PS_SOLID, 1, theme.text_muted);
+                let old = SelectObject(hdc, pen);
+                MoveToEx(hdc, last_px, plot_top, null_mut());
+                LineTo(hdc, last_px, r.bottom - pad_y);
+                SelectObject(hdc, old);
+                DeleteObject(pen);
+            }
             let dot_r = s(3).max(2);
             let brush = CreateSolidBrush(color);
             let dpen = CreatePen(PS_SOLID, 1, color);
@@ -1322,6 +1527,7 @@ unsafe fn draw_detail_chart(
             DeleteObject(brush);
             DeleteObject(dpen);
         }
+        selected
     }
 }
 
@@ -1470,7 +1676,8 @@ unsafe fn paint_popup(hwnd: HWND, state: &mut PopupState) {
 
         let dpi = GetDpiForWindow(hwnd).max(96);
         let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
-        let theme = ThemeColors::for_pref(state.config.theme, state.config.accent);
+        let (theme_pref, accent_pref) = preview_preferences(state);
+        let theme = ThemeColors::for_pref(theme_pref, accent_pref);
 
         let bg_brush = CreateSolidBrush(theme.bg);
         FillRect(mem_dc, &rc, bg_brush);
@@ -1549,6 +1756,9 @@ mod tests {
             card_rects: Vec::new(),
             painted_device_ids: Vec::new(),
             chart_range_rect: None,
+            chart_rect: None,
+            tracking_mouse: false,
+            motion_started: None,
             detail_hits: Vec::new(),
             show_week: false,
             anchor_top: None,
@@ -1567,6 +1777,95 @@ mod tests {
             cards_clip_top: 0,
             cards_clip_bottom: 0,
         }
+    }
+
+    #[test]
+    fn chart_hover_selects_actual_sample_and_does_not_pin_card() {
+        let points = [(100, 80), (150, 70), (200, 60), (250, 50)];
+        assert_eq!(
+            nearest_chart_sample(&points, 200, 100, 0.6),
+            Some((150, 70))
+        );
+        assert_eq!(
+            nearest_chart_sample(&points, 200, 100, 1.0),
+            Some((200, 60))
+        );
+        assert_eq!(nearest_chart_sample(&[], 200, 100, 0.5), None);
+        let mut state = state_fixture();
+        state.cards_clip_top = 48;
+        state.cards_clip_bottom = 200;
+        state.chart_rect = Some(RECT {
+            left: 10,
+            top: 80,
+            right: 300,
+            bottom: 160,
+        });
+        state.chart_range_rect = Some(RECT {
+            left: 14,
+            top: 84,
+            right: 108,
+            bottom: 104,
+        });
+        state.card_rects.push(RECT {
+            left: 0,
+            top: 48,
+            right: 310,
+            bottom: 180,
+        });
+        assert!(hit_test(&state, 120, 120) == HoverTarget::ChartSample(120));
+        assert!(hit_test(&state, 20, 90) == HoverTarget::ChartRange);
+        state.cards_clip_bottom = 100;
+        assert!(hit_test(&state, 120, 120) == HoverTarget::None);
+    }
+
+    #[test]
+    fn charging_motion_only_restarts_on_new_charging_state() {
+        let mut device = DeviceBattery {
+            id: "hid:test".into(),
+            name: "Mouse".into(),
+            kind: DeviceKind::Mouse,
+            connection: crate::model::ConnectionType::Wireless24G,
+            percent: Some(30),
+            status: ChargeStatus::Discharging,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
+        };
+        let previous = [device.clone()];
+        device.status = ChargeStatus::Charging;
+        assert!(charging_started(&previous, std::slice::from_ref(&device)));
+        assert!(!charging_started(
+            std::slice::from_ref(&device),
+            std::slice::from_ref(&device)
+        ));
+        assert_eq!(
+            blend_color(rgb(0, 0, 0), rgb(100, 200, 240), 0.5),
+            rgb(50, 100, 120)
+        );
+    }
+
+    #[test]
+    fn theme_and_accent_hover_preview_preserves_saved_preferences() {
+        let mut state = state_fixture();
+        state.view = PopupView::Settings;
+        state.config.theme = ThemePref::Dark;
+        state.config.accent = AccentPref::Cyan;
+        for cmd_id in [CMD_THEME_LIGHT, CMD_ACCENT_ROSE] {
+            state.setting_hits.push(HitBox {
+                rect: unsafe { zeroed() },
+                cmd_id,
+                hides_popup: false,
+            });
+        }
+        state.hover = HoverTarget::SettingItem(0);
+        assert!(preview_preferences(&state) == (ThemePref::Light, AccentPref::Cyan));
+        state.hover = HoverTarget::SettingItem(1);
+        assert!(preview_preferences(&state) == (ThemePref::Dark, AccentPref::Rose));
+        state.hover = HoverTarget::None;
+        assert!(preview_preferences(&state) == (ThemePref::Dark, AccentPref::Cyan));
     }
 
     #[test]

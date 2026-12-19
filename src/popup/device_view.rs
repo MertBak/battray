@@ -104,6 +104,7 @@ pub(super) unsafe fn paint_devices_view(
         state.painted_device_ids.clear();
         state.detail_hits.clear();
         state.chart_range_rect = None;
+        state.chart_rect = None;
         state.card_icon_rects.clear();
         state.card_up_rects.clear();
         state.card_down_rects.clear();
@@ -374,7 +375,28 @@ pub(super) unsafe fn paint_devices_view(
                         right: bar_rc.left + fill_w,
                         bottom: bar_rc.bottom,
                     };
-                    draw_round_box(mem_dc, &fill_rc, s(6), bar_color, None);
+                    let progress = motion_progress(state.motion_started);
+                    let eased = 1.0 - (1.0 - progress).powi(3);
+                    let fill_color = blend_color(theme.track_bg, bar_color, 0.55 + 0.45 * eased);
+                    draw_round_box(mem_dc, &fill_rc, s(6), fill_color, None);
+                    if dev.is_charging() && progress < 1.0 && fill_w >= s(12) {
+                        let shine_w = s(14).min(fill_w);
+                        let start =
+                            fill_rc.left + ((fill_w - shine_w) as f32 * progress).round() as i32;
+                        let shine = RECT {
+                            left: start,
+                            right: start + shine_w,
+                            top: fill_rc.top,
+                            bottom: fill_rc.bottom,
+                        };
+                        draw_round_box(
+                            mem_dc,
+                            &shine,
+                            s(6),
+                            blend_color(fill_color, theme.text_primary, 0.4 * (1.0 - progress)),
+                            None,
+                        );
+                    }
                 }
 
                 if has_spark {
@@ -639,7 +661,26 @@ pub(super) unsafe fn paint_devices_view(
                         right: card_rc.right - s(12),
                         bottom: card_rc.top + s(166),
                     };
-                    draw_detail_chart(mem_dc, &chart_rc, pts, (now, span), bar_color, theme, s);
+                    state.chart_rect = Some(chart_rc);
+                    let hovered_x = match state.hover {
+                        HoverTarget::ChartSample(x) => Some(x),
+                        _ => None,
+                    };
+                    let progress = motion_progress(state.motion_started);
+                    let chart_color = blend_color(
+                        theme.track_bg,
+                        bar_color,
+                        0.55 + 0.45 * (1.0 - (1.0 - progress).powi(3)),
+                    );
+                    let selected = draw_detail_chart(
+                        mem_dc,
+                        &chart_rc,
+                        pts,
+                        (now, span),
+                        (chart_color, hovered_x),
+                        theme,
+                        s,
+                    );
                     let range_rc = RECT {
                         left: chart_rc.left + s(4),
                         top: chart_rc.top + s(3),
@@ -661,6 +702,24 @@ pub(super) unsafe fn paint_devices_view(
                         theme,
                         s,
                     );
+                    if let Some((at, percent)) = selected {
+                        let mut sample_rc = RECT {
+                            left: range_rc.right + s(3),
+                            right: chart_rc.right - s(4),
+                            top: range_rc.top,
+                            bottom: range_rc.bottom,
+                        };
+                        draw_text_fitted(
+                            mem_dc,
+                            &state.config.ui_font,
+                            s(11),
+                            FW_NORMAL as i32,
+                            &chart_sample_label(at, percent, now),
+                            &mut sample_rc,
+                            theme.text_primary,
+                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+                        );
+                    }
 
                     let daily_str = match stats.and_then(|st| st.daily_drain_pct) {
                         Some(d) => format!("~{:.0}%{}", d.min(999.0), s_tr.daily_avg_suffix),

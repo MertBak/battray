@@ -1009,7 +1009,7 @@ fn draw_chip_bg(
     );
 }
 
-fn animations_enabled() -> bool {
+pub(crate) fn animations_enabled() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
     };
