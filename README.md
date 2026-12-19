@@ -16,13 +16,6 @@
 
 <img src="docs/motion-preview.gif" alt="BatTray live taskbar widget opens the flyout, expands battery history, previews themes and closes with smooth animations (simulated device readings)" width="860" />
 
-<details>
-<summary>Animated battery widget demo (simulated readings)</summary>
-
-<img src="docs/battery-demo.gif" alt="Simulated mouse battery falling to 12% and then charging to 92%" width="640" />
-
-</details>
-
 </div>
 
 ---
