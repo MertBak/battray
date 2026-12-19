@@ -14,7 +14,7 @@
 
 <br />
 
-<img src="docs/preview.png" alt="BatTray Taskbar Widget and Windows 11 Flyout Preview" width="860" />
+<img src="docs/motion-preview.gif" alt="BatTray v2.15.0 flyout with animated cards, charging indicator and theme transitions" width="416" />
 
 <details>
 <summary>Animated battery widget demo (simulated readings)</summary>
