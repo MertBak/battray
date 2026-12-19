@@ -67,6 +67,7 @@ Open a device card's details to pause or resume its battery queries, or open a G
 
 - **Windows 11 DWM Z-Order & rustyfiles Shell/Dock Compatibility**: On Windows 11, shell flyouts (Volume, Network, Notification Center) elevate `Shell_TrayWnd` into a privileged DWM Z-order band (`ZBID`), pushing normal `HWND_TOPMOST` popups behind the taskbar. BatTray embeds its layered surface directly inside Explorer's `Shell_TrayWnd` as a `WS_CHILD | WS_EX_LAYERED` window (with automatic `TaskbarCreated` recovery), and automatically detects **[rustyfiles](https://github.com/gelenmedya/rustyfiles)** — anchoring **directly inside rustyfiles's One Bar / 3-Island Dock** (vertically centered with the side islands, next to the Right/Left island via `GetWindowRgnBox`), hiding/showing with dock auto-hide, recognizing `rustyfiles.exe` / `rustyfiles-shellguard.exe` in fullscreen checks, handling `trayhost` (`NIN_SELECT` / `WM_CONTEXTMENU`) callbacks, and shipping a `battray-x.y.z-x64.zip` package + [packaging/rustyfiles-addon.json](packaging/rustyfiles-addon.json) manifest.
 - **Per-Pixel Alpha Software Compositing**: GDI text and 2×-supersampled vector device glyphs are rendered into grayscale alpha masks and composited onto a premultiplied 32-bit BGRA canvas pushed via `UpdateLayeredWindow`, achieving anti-aliased visuals on translucent taskbars.
+- **Smooth Battery Fill**: Full-style widget bars ease toward new battery readings in 240 ms while percentages update immediately. Animations honor the Windows accessibility setting and the short-lived timer stops after the transition. Try the simulated dock and battery controls on the [website](https://mertbak.github.io/battray/#demo).
 - **Non-Blocking Hardware Telemetry**: All HID/SetupAPI/BLE GATT queries execute on a dedicated background worker using overlapped async I/O (`CreateFileW` with `FILE_FLAG_OVERLAPPED`) and `HidD_FlushQueue` so the UI message loop never stalls.
 
 ---
@@ -77,7 +78,7 @@ Open a device card's details to pause or resume its battery queries, or open a G
 > Check **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)** for the full brand & protocol matrix or open **Settings (`⚙`) → Report Device** in BatTray to prepare a support request.
 
 ### Download & Run
-1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.12.17-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
+1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.13.0-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
    - **Scoop:** `scoop bucket add battray https://github.com/MertBak/battray` then `scoop install battray`
    - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.

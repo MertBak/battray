@@ -84,6 +84,27 @@
       background: #0f1420;
     }
     .preview-wrap img { display: block; width: 100%; height: auto; }
+    .demo { text-align: left; display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 0.45fr); gap: 18px; }
+    .demo-screen { position: relative; min-height: 290px; overflow: hidden; border-radius: 12px; border: 1px solid var(--border); background: radial-gradient(ellipse at 35% 30%, #24758a, #172b49 48%, #101827 80%); }
+    .demo-dock { position: absolute; display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid #ffffff26; border-radius: 12px; background: #101827d9; box-shadow: 0 8px 25px #0005; max-width: calc(100% - 20px); }
+    .demo-dock[data-edge="bottom"] { bottom: 10px; left: 50%; transform: translateX(-50%); }
+    .demo-dock[data-edge="top"] { top: 10px; left: 50%; transform: translateX(-50%); }
+    .demo-dock[data-edge="left"] { left: 10px; top: 50%; transform: translateY(-50%); flex-direction: column; }
+    .demo-dock[data-edge="right"] { right: 10px; top: 50%; transform: translateY(-50%); flex-direction: column; }
+    .demo-chip { width: 106px; padding: 6px 8px; border: 1px solid #ffffff22; background: #ffffff0d; border-radius: 8px; font-size: 0.76rem; color: #e2e8f0; }
+    .demo-chip strong { display: block; font-size: 0.94rem; font-variant-numeric: tabular-nums; color: #fff; }
+    .demo-track { display: block; margin-top: 5px; height: 4px; overflow: hidden; background: #ffffff22; border-radius: 999px; }
+    .demo-fill { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--green); transform-origin: left; transform: scaleX(var(--level)); transition: transform 240ms cubic-bezier(.22,.61,.36,1), background-color 160ms; }
+    .demo-chip[data-state="low"] .demo-fill { background: #f87171; }
+    .demo-chip[data-state="charging"] .demo-fill { background: var(--accent); }
+    .demo-chip[data-state="sleeping"] { opacity: .55; }
+    .demo-controls { display: grid; gap: 12px; align-content: start; }
+    .demo-controls label { display: grid; gap: 4px; font-size: .9rem; color: var(--muted); }
+    .demo-controls select { width: 100%; font: inherit; padding: 8px; border: 1px solid var(--border); color: var(--text); background: #121a28; border-radius: 8px; }
+    .demo-controls input { width: 100%; accent-color: var(--accent); }
+    .demo-caption { color: var(--muted); font-size: .85rem; margin-bottom: 14px; }
+    @media (max-width: 650px) { .demo { grid-template-columns: 1fr; } .demo-screen { min-height: 250px; } header { flex-wrap: wrap; gap: 12px; } nav { flex-wrap: wrap; gap: 12px; } }
+    @media (prefers-reduced-motion: reduce) { .demo-fill, .btn, .card { transition: none; } .btn:hover { transform: none; } }
     .metrics {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -159,6 +180,7 @@
       </a>
       <nav>
         <a href="#features">Features</a>
+        <a href="#demo">Demo</a>
         <a href="#install">Install</a>
         <a href="https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md">Supported Devices</a>
         <a href="https://github.com/MertBak/battray">GitHub</a>
@@ -169,7 +191,7 @@
       <section class="hero">
         <div class="pill">
           <span class="dot"></span>
-          <span id="version-badge">Latest Release: v2.12.19 · Pure Rust + Win32</span>
+          <span id="version-badge">Latest Release: v2.13.0 · Pure Rust + Win32</span>
         </div>
         <h1>Wireless Battery Telemetry.<br />Zero Vendor Bloat.</h1>
         <p class="subtitle">
@@ -178,7 +200,7 @@
         <div class="cta-row">
           <a id="dl-setup" class="btn btn-primary" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download Installer (.exe)</a>
           <a id="dl-portable" class="btn" href="https://github.com/MertBak/battray/releases/latest/download/battray.exe">Portable battray.exe</a>
-          <a id="dl-zip" class="btn" href="https://github.com/MertBak/battray/releases/download/v2.12.19/battray-2.12.19-x64.zip">rustyfiles Add-on (.zip)</a>
+          <a id="dl-zip" class="btn" href="https://github.com/MertBak/battray/releases/download/v2.13.0/battray-2.13.0-x64.zip">rustyfiles Add-on (.zip)</a>
         </div>
         <div class="sub-links">
           <a id="dl-release" href="https://github.com/MertBak/battray/releases/latest">Release Notes &amp; SHA-256 Checksums</a>
@@ -225,6 +247,32 @@
         </div>
       </section>
 
+      <section id="demo" aria-labelledby="demo-title">
+        <h2 id="demo-title">Try the battery widget</h2>
+        <p class="demo-caption">Interactive illustration with simulated battery readings. Change the level, device state and dock edge.</p>
+        <div class="demo">
+          <div class="demo-screen">
+            <div class="demo-dock" id="demo-dock" data-edge="bottom">
+              <div class="demo-chip" id="demo-mouse" data-state="normal">
+                Mouse <strong id="demo-value">76%</strong>
+                <span class="demo-track" aria-hidden="true"><span class="demo-fill" id="demo-fill" style="--level: .76"></span></span>
+              </div>
+              <div class="demo-chip"><span>Headset</span><strong>91%</strong><span class="demo-track" aria-hidden="true"><span class="demo-fill" style="--level: .91"></span></span></div>
+            </div>
+          </div>
+          <div class="demo-controls card">
+            <label for="demo-level">Mouse battery <input id="demo-level" type="range" min="0" max="100" value="76" /></label>
+            <label for="demo-state">Device state
+              <select id="demo-state"><option value="normal">Discharging</option><option value="charging">Charging</option><option value="sleeping">Sleeping</option></select>
+            </label>
+            <label for="demo-edge">Dock position
+              <select id="demo-edge"><option value="bottom">Bottom</option><option value="top">Top</option><option value="left">Left</option><option value="right">Right</option></select>
+            </label>
+            <p id="demo-status" aria-live="polite" class="demo-caption">Discharging · 76%</p>
+          </div>
+        </div>
+      </section>
+
       <section id="install">
         <h2>Quick Install</h2>
         <div class="grid">
@@ -264,6 +312,23 @@ battray.exe --dump-hid</pre>
   </div>
 
   <script>
+    const demoLevel = document.getElementById("demo-level");
+    const demoState = document.getElementById("demo-state");
+    const demoEdge = document.getElementById("demo-edge");
+    function updateDemo() {
+      const level = Number(demoLevel.value);
+      const state = demoState.value;
+      const label = state === "charging" ? "⚡" : "";
+      document.getElementById("demo-value").textContent = label + level + "%";
+      document.getElementById("demo-fill").style.setProperty("--level", level / 100);
+      document.getElementById("demo-mouse").dataset.state = state === "normal" && level <= 20 ? "low" : state;
+      document.getElementById("demo-dock").dataset.edge = demoEdge.value;
+      document.getElementById("demo-status").textContent = demoState.selectedOptions[0].textContent + " · " + level + "%";
+    }
+    demoLevel.addEventListener("input", updateDemo);
+    demoState.addEventListener("change", updateDemo);
+    demoEdge.addEventListener("change", updateDemo);
+
     fetch("https://api.github.com/repos/MertBak/battray/releases/latest")
       .then(r => r.ok ? r.json() : null)
       .then(rel => {

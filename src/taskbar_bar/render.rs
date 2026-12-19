@@ -703,6 +703,7 @@ pub(super) fn paint_layered_bar(
     };
 
     let count = state.layout_count;
+    let frame_time = Instant::now();
     let style = state.style;
     let compact = style != TaskbarStyle::Full;
     let low_thresh = state.low_battery_threshold;
@@ -1016,7 +1017,11 @@ pub(super) fn paint_layered_bar(
                 canvas.fill_rounded_rect(bar_x0, bar_y0, bar_x1, bar_y1, 1.0, tkr, tkg, tkb, tka);
                 if let Some(p) = dev.percent {
                     let full_w = bar_x1 - bar_x0;
-                    let fill_w = (full_w * (p as f32 / 100.0)).max(3.0).min(full_w);
+                    let level = state
+                        .fill_transitions
+                        .get(&dev.id)
+                        .map_or(f32::from(p), |t| t.value(frame_time));
+                    let fill_w = (full_w * (level / 100.0)).max(3.0).min(full_w);
                     canvas.fill_rounded_rect(
                         bar_x0,
                         bar_y0,
@@ -1212,7 +1217,11 @@ pub(super) fn paint_layered_bar(
                 canvas.fill_rounded_rect(bar_x0, bar_y0, bar_x1, bar_y1, 1.5, tkr, tkg, tkb, tka);
                 if let Some(p) = dev.percent {
                     let full_w = bar_x1 - bar_x0;
-                    let fill_w = (full_w * (p as f32 / 100.0)).max(3.0).min(full_w);
+                    let level = state
+                        .fill_transitions
+                        .get(&dev.id)
+                        .map_or(f32::from(p), |t| t.value(frame_time));
+                    let fill_w = (full_w * (level / 100.0)).max(3.0).min(full_w);
                     canvas.fill_rounded_rect(
                         bar_x0,
                         bar_y0,

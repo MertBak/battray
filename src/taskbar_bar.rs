@@ -1,4 +1,6 @@
 mod anchor;
+mod animation;
+use animation::FillTransition;
 
 use anchor::*;
 pub use anchor::{is_fullscreen_game_active, taskbar_monitor_count};
@@ -12,6 +14,7 @@ use render::{Canvas, measure_text_width, paint_layered_bar, render_text_mask};
 use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
@@ -62,6 +65,7 @@ use crate::model::{ChargeStatus, DeviceBattery, DeviceKind};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_HOVER_TIP: usize = 101;
+const TIMER_FILL: usize = 102;
 const SW_SHOWNOACTIVATE: i32 = 4;
 
 pub const WM_APP_BAR_LEFT_CLICK: u32 = 0x8000 + 30;
@@ -97,6 +101,7 @@ struct BarState {
     pill_bg: bool,
     glass_effect: bool,
     pulse_phase: bool,
+    fill_transitions: HashMap<String, FillTransition>,
     visible: bool,
     hovered_chip: Option<usize>,
     tracking_mouse: bool,
@@ -222,6 +227,7 @@ impl TaskbarWidget {
                 pill_bg: true,
                 glass_effect: false,
                 pulse_phase: false,
+                fill_transitions: HashMap::new(),
                 visible: false,
                 hovered_chip: None,
                 tracking_mouse: false,
@@ -273,9 +279,20 @@ impl TaskbarWidget {
         self.state.offset_px = config.taskbar_offset_px.clamp(-200, 200);
         self.state.monitor_idx = config.taskbar_monitor;
 
+        self.update_fill_transitions(devices);
         self.state.device_captions = device_captions(&devices[..devices.len().min(5)]);
         self.state.devices = devices.to_vec();
         self.redraw_and_anchor(true);
+        if self.state.visible && !self.state.fill_transitions.is_empty() {
+            if unsafe { SetTimer(self.hwnd, TIMER_FILL, 32, None) } == 0 {
+                self.state.fill_transitions.clear();
+                self.redraw_and_anchor(true);
+            }
+        } else {
+            unsafe {
+                KillTimer(self.hwnd, TIMER_FILL);
+            }
+        }
         if self.state.tip_visible {
             if let Some(idx) = self.state.hovered_chip
                 && idx < self.state.devices.len()
@@ -283,6 +300,53 @@ impl TaskbarWidget {
                 show_hover_tooltip(self.hwnd, &mut self.state, idx);
             } else {
                 hide_hover_tooltip(self.hwnd, &mut self.state);
+            }
+        }
+    }
+
+    fn update_fill_transitions(&mut self, devices: &[DeviceBattery]) {
+        let previous = std::mem::take(&mut self.state.fill_transitions);
+        if !self.state.visible
+            || !self.state.enabled
+            || self.state.style != TaskbarStyle::Full
+            || !animations_enabled()
+        {
+            return;
+        }
+        let now = Instant::now();
+        for device in devices.iter().take(5).filter(|d| !d.is_inactive()) {
+            let Some(target) = device.percent else {
+                continue;
+            };
+            let Some(old) = self
+                .state
+                .devices
+                .iter()
+                .find(|d| d.id == device.id && !d.is_inactive())
+                .and_then(|d| d.percent)
+            else {
+                continue;
+            };
+            if let Some(transition) = previous
+                .get(&device.id)
+                .copied()
+                .filter(|t| !t.finished(now))
+            {
+                if transition.to == target {
+                    self.state
+                        .fill_transitions
+                        .insert(device.id.clone(), transition);
+                } else {
+                    self.state.fill_transitions.insert(
+                        device.id.clone(),
+                        FillTransition::new(transition.value(now), target, now),
+                    );
+                }
+            } else if old != target {
+                self.state.fill_transitions.insert(
+                    device.id.clone(),
+                    FillTransition::new(f32::from(old), target, now),
+                );
             }
         }
     }
@@ -301,12 +365,13 @@ impl TaskbarWidget {
             .any(|d| {
                 !d.is_charging() && !d.is_inactive() && matches!(d.percent, Some(p) if p <= 10)
             });
-        if has_critical {
+        let was_pulsing = self.state.pulse_phase;
+        if has_critical && animations_enabled() {
             self.state.pulse_phase = !self.state.pulse_phase;
         } else {
             self.state.pulse_phase = false;
         }
-        self.redraw_and_anchor(theme_changed || has_critical);
+        self.redraw_and_anchor(theme_changed || was_pulsing != self.state.pulse_phase);
     }
 
     /// Ultra-fast Z-order guard triggered immediately by WinEvent hook.
@@ -365,6 +430,10 @@ impl TaskbarWidget {
     }
 
     pub fn hide(&mut self) {
+        self.state.fill_transitions.clear();
+        unsafe {
+            KillTimer(self.hwnd, TIMER_FILL);
+        }
         hide_hover_tooltip(self.hwnd, &mut self.state);
         if self.state.visible && self.is_alive() {
             self.state.visible = false;
@@ -940,6 +1009,22 @@ fn draw_chip_bg(
     );
 }
 
+fn animations_enabled() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    let mut enabled = 0i32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        ) != 0
+            && enabled != 0
+    }
+}
+
 pub(crate) fn format_tooltip_lines(dev: &DeviceBattery) -> (String, String) {
     let s = tr();
     let pct_str = match dev.percent {
@@ -1303,6 +1388,39 @@ unsafe extern "system" fn bar_wnd_proc(
                 }
                 if let Some(idx) = state.hovered_chip {
                     show_hover_tooltip(hwnd, state, idx);
+                }
+            } else if wparam == TIMER_FILL {
+                if !state.enabled || !state.visible || unsafe { IsWindowVisible(hwnd) } == 0 {
+                    state.fill_transitions.clear();
+                    unsafe {
+                        KillTimer(hwnd, TIMER_FILL);
+                    }
+                    return 0;
+                }
+                let now = Instant::now();
+                if animations_enabled() {
+                    state
+                        .fill_transitions
+                        .retain(|_, transition| !transition.finished(now));
+                } else {
+                    state.fill_transitions.clear();
+                }
+                if state.fill_transitions.is_empty() {
+                    unsafe {
+                        KillTimer(hwnd, TIMER_FILL);
+                    }
+                }
+                let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
+                let (x, y, w, h, light, docked) = (
+                    state.last_x,
+                    state.last_y,
+                    state.last_w,
+                    state.last_h,
+                    state.last_light,
+                    !state.docked_parent.is_null(),
+                );
+                if w > 0 && h > 0 {
+                    paint_layered_bar(hwnd, state, x, y, w, h, dpi, light, docked);
                 }
             }
             0
