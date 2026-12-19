@@ -61,6 +61,39 @@ impl TaskbarStyle {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimationPref {
+    System,
+    On,
+    Off,
+}
+
+impl AnimationPref {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "on" => Self::On,
+            "off" => Self::Off,
+            _ => Self::System,
+        }
+    }
+
+    pub fn enabled(self) -> bool {
+        match self {
+            Self::System => crate::taskbar_bar::animations_enabled(),
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemePref {
     Auto,
     Dark,
@@ -178,6 +211,7 @@ pub struct AppConfig {
     pub hide_sleeping_bar: bool,
     pub hide_disconnected_bar: bool,
     pub theme: ThemePref,
+    pub animations: AnimationPref,
     pub accent: AccentPref,
     pub glass_effect: bool,
     pub taskbar_position: TaskbarPosition,
@@ -224,6 +258,7 @@ impl Default for AppConfig {
             hide_sleeping_bar: false,
             hide_disconnected_bar: false,
             theme: ThemePref::Auto,
+            animations: AnimationPref::System,
             accent: AccentPref::Auto,
             glass_effect: false,
             taskbar_position: TaskbarPosition::Right,
@@ -460,6 +495,7 @@ impl AppConfig {
                     cfg.hide_disconnected_bar = v == "1" || v.eq_ignore_ascii_case("true")
                 }
                 "theme" => cfg.theme = ThemePref::from_str(v),
+                "animations" => cfg.animations = AnimationPref::from_str(v),
                 "accent" => cfg.accent = AccentPref::from_str(v),
                 "glass_effect" => cfg.glass_effect = v == "1" || v.eq_ignore_ascii_case("true"),
                 "taskbar_position" => cfg.taskbar_position = TaskbarPosition::from_str(v),
@@ -663,6 +699,7 @@ impl AppConfig {
             u8::from(self.hide_disconnected_bar)
         ));
         out.push_str(&format!("theme={}\n", self.theme.as_str()));
+        out.push_str(&format!("animations={}\n", self.animations.as_str()));
         out.push_str(&format!("accent={}\n", self.accent.as_str()));
         out.push_str(&format!(
             "glass_effect={}\n",
@@ -1188,6 +1225,19 @@ pub fn promote_unconfigured_tray_icons() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn animation_preference_roundtrips_and_can_override_system() {
+        assert_eq!(AppConfig::default().animations, AnimationPref::System);
+        for mode in [AnimationPref::System, AnimationPref::On, AnimationPref::Off] {
+            let cfg = AppConfig {
+                animations: mode,
+                ..Default::default()
+            };
+            assert_eq!(AppConfig::parse_ini(&cfg.to_ini()).animations, mode);
+        }
+        assert!(AnimationPref::On.enabled());
+        assert!(!AnimationPref::Off.enabled());
+    }
     #[test]
     fn config_load_distinguishes_missing_files_from_unreadable_paths() {
         let root = std::env::temp_dir().join(format!("battray-load-{}", std::process::id()));

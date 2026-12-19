@@ -54,6 +54,14 @@ impl AppState {
                 self.config.theme = ThemePref::Auto;
                 self.save_and_refresh();
             }
+            crate::tray::CMD_ANIM_SYSTEM | crate::tray::CMD_ANIM_ON | crate::tray::CMD_ANIM_OFF => {
+                self.config.animations = match cmd {
+                    crate::tray::CMD_ANIM_ON => crate::config::AnimationPref::On,
+                    crate::tray::CMD_ANIM_OFF => crate::config::AnimationPref::Off,
+                    _ => crate::config::AnimationPref::System,
+                };
+                self.save_and_refresh();
+            }
             CMD_THEME_DARK => {
                 self.config.theme = ThemePref::Dark;
                 self.save_and_refresh();

@@ -15,6 +15,7 @@ pub(super) unsafe fn paint_settings_view(
         let font_sym = create_ui_font(crate::font::DEFAULT_FACE, s(15), FW_SEMIBOLD as i32);
 
         let s_tr = tr();
+        let hover_blend = state.hover_blend();
         let pad_x = s(14);
         let header_h = s(48);
 
@@ -26,9 +27,14 @@ pub(super) unsafe fn paint_settings_view(
             bottom: s(38),
         };
         state.back_rect = bbtn;
-        if state.hover == HoverTarget::BackBtn {
-            draw_round_box(mem_dc, &bbtn, s(8), theme.btn_hover, None);
-        }
+        draw_hover_box(
+            mem_dc,
+            &bbtn,
+            s(8),
+            theme.bg,
+            theme.btn_hover,
+            hover_blend.amount(HoverTarget::BackBtn),
+        );
         let old_font = SelectObject(mem_dc, font_sym);
         let mut b_txt = bbtn;
         draw_text(
@@ -110,7 +116,7 @@ pub(super) unsafe fn paint_settings_view(
                     &tr,
                     lbl,
                     state.settings_tab == tab,
-                    state.hover == HoverTarget::SettingsTab(tab),
+                    hover_blend.amount(HoverTarget::SettingsTab(tab)),
                     theme,
                     s,
                 );
@@ -141,7 +147,7 @@ pub(super) unsafe fn paint_settings_view(
                                label: &str,
                                is_on: bool,
                                cmd_id: u32,
-                               hover: HoverTarget,
+                               hover: HoverBlend,
                                hits: &mut Vec<HitBox>| {
             let row_rc = RECT {
                 left: pad_x,
@@ -170,8 +176,13 @@ pub(super) unsafe fn paint_settings_view(
                 right: row_rc.right - s(8),
                 bottom: row_rc.bottom - s(4),
             };
-            let hov = cmd_id != 0
-                && hover == HoverTarget::SettingItem(push_hit(hits, row_rc, cmd_id, false));
+            let hov = if cmd_id != 0 {
+                hover.amount(HoverTarget::SettingItem(push_hit(
+                    hits, row_rc, cmd_id, false,
+                )))
+            } else {
+                0.0
+            };
             draw_fluent_toggle(hdc, &sw_rc, is_on, hov, theme, s);
         };
 
@@ -204,7 +215,7 @@ pub(super) unsafe fn paint_settings_view(
                 &more,
                 s_tr.font_choose,
                 false,
-                state.hover == HoverTarget::SettingItem(more_idx),
+                hover_blend.amount(HoverTarget::SettingItem(more_idx)),
                 theme,
                 s,
             );
@@ -228,7 +239,7 @@ pub(super) unsafe fn paint_settings_view(
                     &rect,
                     face,
                     state.config.ui_font.eq_ignore_ascii_case(face),
-                    state.hover == HoverTarget::SettingItem(idx),
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
                     theme,
                     s,
                 );
@@ -246,7 +257,7 @@ pub(super) unsafe fn paint_settings_view(
                 } else {
                     CMD_TOGGLE_BAR
                 },
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -256,7 +267,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.menu_hide_tray_icons,
                 state.config.hide_tray_icons,
                 CMD_TOGGLE_HIDE_TRAY,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -313,7 +324,7 @@ pub(super) unsafe fn paint_settings_view(
                         &pr,
                         lbl,
                         state.config.taskbar_style == st,
-                        state.hover == HoverTarget::SettingItem(idx),
+                        hover_blend.amount(HoverTarget::SettingItem(idx)),
                         theme,
                         s,
                     );
@@ -370,7 +381,7 @@ pub(super) unsafe fn paint_settings_view(
                         &pr,
                         lbl,
                         state.config.taskbar_scale == sc,
-                        state.hover == HoverTarget::SettingItem(idx),
+                        hover_blend.amount(HoverTarget::SettingItem(idx)),
                         theme,
                         s,
                     );
@@ -384,7 +395,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.bar_pill_label,
                 state.config.taskbar_pill_bg,
                 CMD_TOGGLE_BAR_PILL,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -438,11 +449,79 @@ pub(super) unsafe fn paint_settings_view(
                         &pr,
                         lbl,
                         state.config.theme == pref,
-                        state.hover == HoverTarget::SettingItem(idx),
+                        hover_blend.amount(HoverTarget::SettingItem(idx)),
                         theme,
                         s,
                     );
                     rx = pr.left - s(4);
+                }
+                y += s(34);
+            }
+            // Animation preference (system / on / off).
+            {
+                let row_rc = RECT {
+                    left: pad_x,
+                    top: y,
+                    right: w - pad_x,
+                    bottom: y + s(30),
+                };
+                draw_round_box(
+                    mem_dc,
+                    &row_rc,
+                    s(8),
+                    theme.card_bg,
+                    Some(theme.card_border),
+                );
+                SelectObject(mem_dc, font_row);
+                let mut label = RECT {
+                    left: row_rc.left + s(10),
+                    top: row_rc.top,
+                    right: row_rc.right - s(180),
+                    bottom: row_rc.bottom,
+                };
+                draw_text(
+                    mem_dc,
+                    s_tr.animations_label,
+                    &mut label,
+                    theme.text_primary,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                SelectObject(mem_dc, font_pill);
+                let mut right = row_rc.right - s(8);
+                for (cmd, pref, name) in [
+                    (
+                        crate::tray::CMD_ANIM_OFF,
+                        AnimationPref::Off,
+                        s_tr.animations_off,
+                    ),
+                    (
+                        crate::tray::CMD_ANIM_ON,
+                        AnimationPref::On,
+                        s_tr.animations_on,
+                    ),
+                    (
+                        crate::tray::CMD_ANIM_SYSTEM,
+                        AnimationPref::System,
+                        s_tr.animations_system,
+                    ),
+                ] {
+                    let rect = RECT {
+                        left: right - s(53),
+                        right,
+                        top: row_rc.top + s(4),
+                        bottom: row_rc.bottom - s(4),
+                    };
+                    let idx = push_hit(&mut state.setting_hits, rect, cmd, false);
+                    draw_pill_btn(
+                        mem_dc,
+                        &rect,
+                        name,
+                        state.config.animations == pref,
+                        hover_blend.amount(HoverTarget::SettingItem(idx)),
+                        theme,
+                        s,
+                    );
+                    right = rect.left - s(4);
                 }
                 y += s(34);
             }
@@ -494,17 +573,19 @@ pub(super) unsafe fn paint_settings_view(
                     };
                     let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
                     let active = state.config.accent == apref;
-                    let hovered = state.hover == HoverTarget::SettingItem(idx);
+                    let hovered = hover_blend.amount(HoverTarget::SettingItem(idx));
                     let border_col = if active {
                         theme.text_primary
-                    } else if hovered {
-                        theme.text_secondary
                     } else {
-                        theme.card_border
+                        blend_color(theme.card_border, theme.text_secondary, hovered)
                     };
                     let pen = CreatePen(
                         PS_SOLID,
-                        if active || hovered { s(2).max(2) } else { 1 },
+                        if active || hovered > 0.5 {
+                            s(2).max(2)
+                        } else {
+                            1
+                        },
                         border_col,
                     );
                     let brush = CreateSolidBrush(rgb(sr, sg, sb));
@@ -525,7 +606,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.glass_effect_label,
                 state.config.glass_effect,
                 CMD_TOGGLE_GLASS,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -535,7 +616,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.hide_sleeping_label,
                 state.config.hide_sleeping_bar,
                 CMD_TOGGLE_HIDE_SLEEPING,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -545,7 +626,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.hide_disconnected_label,
                 state.config.hide_disconnected_bar,
                 CMD_TOGGLE_HIDE_DISCONNECTED,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -555,7 +636,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.monochrome_bar_label,
                 state.config.monochrome_bar,
                 CMD_TOGGLE_MONOCHROME,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -609,7 +690,7 @@ pub(super) unsafe fn paint_settings_view(
                     &l_pill,
                     s_tr.pos_left,
                     state.config.taskbar_position == TaskbarPosition::Left,
-                    state.hover == HoverTarget::SettingItem(li),
+                    hover_blend.amount(HoverTarget::SettingItem(li)),
                     theme,
                     s,
                 );
@@ -619,7 +700,7 @@ pub(super) unsafe fn paint_settings_view(
                     &r_pill,
                     s_tr.pos_right,
                     state.config.taskbar_position == TaskbarPosition::Right,
-                    state.hover == HoverTarget::SettingItem(ri),
+                    hover_blend.amount(HoverTarget::SettingItem(ri)),
                     theme,
                     s,
                 );
@@ -677,7 +758,7 @@ pub(super) unsafe fn paint_settings_view(
                         &pr,
                         lbl,
                         state.config.taskbar_offset_px == val,
-                        state.hover == HoverTarget::SettingItem(idx),
+                        hover_blend.amount(HoverTarget::SettingItem(idx)),
                         theme,
                         s,
                     );
@@ -748,7 +829,7 @@ pub(super) unsafe fn paint_settings_view(
                         &pr,
                         &lbl,
                         state.config.taskbar_monitor as usize == m,
-                        state.hover == HoverTarget::SettingItem(idx),
+                        hover_blend.amount(HoverTarget::SettingItem(idx)),
                         theme,
                         s,
                     );
@@ -796,7 +877,7 @@ pub(super) unsafe fn paint_settings_view(
                     mem_dc,
                     &sw_rc,
                     state.config.low_battery_notify,
-                    state.hover == HoverTarget::SettingItem(sw_idx),
+                    hover_blend.amount(HoverTarget::SettingItem(sw_idx)),
                     theme,
                     s,
                 );
@@ -821,7 +902,7 @@ pub(super) unsafe fn paint_settings_view(
                         &pr,
                         &format_percent(val),
                         state.config.low_battery_threshold == val,
-                        state.hover == HoverTarget::SettingItem(idx),
+                        hover_blend.amount(HoverTarget::SettingItem(idx)),
                         theme,
                         s,
                     );
@@ -836,7 +917,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.full_notify_label,
                 state.config.full_battery_notify,
                 CMD_TOGGLE_FULL_NOTIFY,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -846,7 +927,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.quiet_games_label,
                 state.config.quiet_in_games,
                 CMD_TOGGLE_QUIET_GAMES,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -856,7 +937,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.low_sound_label,
                 state.config.low_battery_sound,
                 CMD_TOGGLE_SOUND,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -866,7 +947,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.repeat_critical_label,
                 state.config.repeat_critical_notify,
                 CMD_TOGGLE_REPEAT_CRITICAL,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -876,7 +957,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.connect_notify_label,
                 state.config.connect_notify,
                 CMD_TOGGLE_CONNECT_NOTIFY,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -920,7 +1001,7 @@ pub(super) unsafe fn paint_settings_view(
                         &clr_rc,
                         s_tr.btn_reset,
                         false,
-                        state.hover == HoverTarget::SettingItem(idx),
+                        hover_blend.amount(HoverTarget::SettingItem(idx)),
                         theme,
                         s,
                     );
@@ -938,7 +1019,7 @@ pub(super) unsafe fn paint_settings_view(
                     &brw_rc,
                     s_tr.btn_browse,
                     false,
-                    state.hover == HoverTarget::SettingItem(idx),
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
                     theme,
                     s,
                 );
@@ -955,7 +1036,7 @@ pub(super) unsafe fn paint_settings_view(
                     &tst_rc,
                     s_tr.btn_test,
                     false,
-                    state.hover == HoverTarget::SettingItem(tidx),
+                    hover_blend.amount(HoverTarget::SettingItem(tidx)),
                     theme,
                     s,
                 );
@@ -1025,7 +1106,7 @@ pub(super) unsafe fn paint_settings_view(
                         &pr,
                         lbl,
                         state.config.poll_interval_secs == secs,
-                        state.hover == HoverTarget::SettingItem(idx),
+                        hover_blend.amount(HoverTarget::SettingItem(idx)),
                         theme,
                         s,
                     );
@@ -1077,7 +1158,7 @@ pub(super) unsafe fn paint_settings_view(
                         &pr,
                         lbl,
                         state.config.language == pref,
-                        state.hover == HoverTarget::SettingItem(idx),
+                        hover_blend.amount(HoverTarget::SettingItem(idx)),
                         theme,
                         s,
                     );
@@ -1092,7 +1173,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.hotkey_label,
                 state.hotkey_active,
                 CMD_TOGGLE_HOTKEY,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -1102,7 +1183,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.export_json_label,
                 state.config.export_status_json,
                 CMD_TOGGLE_EXPORT_JSON,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -1112,7 +1193,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.menu_autostart,
                 state.autostart_on,
                 CMD_TOGGLE_AUTOSTART,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -1122,7 +1203,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.sys_battery_label,
                 state.config.show_system_battery,
                 CMD_TOGGLE_SYS_BATTERY,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -1132,7 +1213,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.auto_update_label,
                 state.config.auto_check_updates,
                 CMD_TOGGLE_AUTO_UPDATE,
-                state.hover,
+                hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -1185,7 +1266,7 @@ pub(super) unsafe fn paint_settings_view(
                     &exp_rc,
                     s_tr.btn_export,
                     false,
-                    state.hover == HoverTarget::SettingItem(ei),
+                    hover_blend.amount(HoverTarget::SettingItem(ei)),
                     theme,
                     s,
                 );
@@ -1195,7 +1276,7 @@ pub(super) unsafe fn paint_settings_view(
                     &imp_rc,
                     s_tr.btn_import,
                     false,
-                    state.hover == HoverTarget::SettingItem(ii),
+                    hover_blend.amount(HoverTarget::SettingItem(ii)),
                     theme,
                     s,
                 );
@@ -1234,7 +1315,7 @@ pub(super) unsafe fn paint_settings_view(
                     &show_rc,
                     s_tr.btn_show_all,
                     false,
-                    state.hover == HoverTarget::SettingItem(si),
+                    hover_blend.amount(HoverTarget::SettingItem(si)),
                     theme,
                     s,
                 );
@@ -1289,7 +1370,7 @@ pub(super) unsafe fn paint_settings_view(
             &rep_btn,
             s_tr.btn_report_device,
             false,
-            state.hover == HoverTarget::SettingItem(rep_idx),
+            hover_blend.amount(HoverTarget::SettingItem(rep_idx)),
             theme,
             s,
         );
@@ -1299,7 +1380,7 @@ pub(super) unsafe fn paint_settings_view(
             } else {
                 s_tr.menu_checking_updates
             };
-            draw_pill_btn(mem_dc, &upd_btn, label, false, false, theme, s);
+            draw_pill_btn(mem_dc, &upd_btn, label, false, 0.0, theme, s);
         } else if let Some(ref info) = state.available_update {
             let lbl = format!("{} ({})", s_tr.menu_update_available, info.tag);
             let idx = push_hit(&mut state.setting_hits, upd_btn, CMD_OPEN_UPDATE, false);
@@ -1308,7 +1389,7 @@ pub(super) unsafe fn paint_settings_view(
                 &upd_btn,
                 &lbl,
                 true,
-                state.hover == HoverTarget::SettingItem(idx),
+                hover_blend.amount(HoverTarget::SettingItem(idx)),
                 theme,
                 s,
             );
@@ -1320,7 +1401,7 @@ pub(super) unsafe fn paint_settings_view(
                 &upd_btn,
                 lbl,
                 false,
-                state.hover == HoverTarget::SettingItem(idx),
+                hover_blend.amount(HoverTarget::SettingItem(idx)),
                 theme,
                 s,
             );

@@ -27,6 +27,7 @@ pub(super) unsafe fn paint_devices_view(
             bottom: s(38),
         };
         let s_tr = tr();
+        let hover = state.hover_blend();
         let header_title = if state.devices.is_empty() {
             s_tr.title.to_string()
         } else {
@@ -53,9 +54,14 @@ pub(super) unsafe fn paint_devices_view(
             bottom: s(38),
         };
         state.settings_rect = sbtn;
-        if state.hover == HoverTarget::SettingsBtn {
-            draw_round_box(mem_dc, &sbtn, s(8), theme.btn_hover, None);
-        }
+        draw_hover_box(
+            mem_dc,
+            &sbtn,
+            s(8),
+            theme.bg,
+            theme.btn_hover,
+            hover.amount(HoverTarget::SettingsBtn),
+        );
         SelectObject(mem_dc, font_sym);
         let mut sbtn_txt = sbtn;
         draw_text(
@@ -74,9 +80,14 @@ pub(super) unsafe fn paint_devices_view(
             bottom: s(38),
         };
         state.refresh_rect = rbtn;
-        if state.hover == HoverTarget::RefreshBtn {
-            draw_round_box(mem_dc, &rbtn, s(8), theme.btn_hover, None);
-        }
+        draw_hover_box(
+            mem_dc,
+            &rbtn,
+            s(8),
+            theme.bg,
+            theme.btn_hover,
+            hover.amount(HoverTarget::RefreshBtn),
+        );
         let mut rbtn_txt = rbtn;
         draw_text(
             mem_dc,
@@ -115,6 +126,7 @@ pub(super) unsafe fn paint_devices_view(
         let card_h = s(92);
         let gap = s(8);
         let dev_count = state.devices.len();
+        let frame_time = Instant::now();
         let total_cards_h = if dev_count == 0 {
             s(78)
         } else {
@@ -122,11 +134,9 @@ pub(super) unsafe fn paint_devices_view(
                 .devices
                 .iter()
                 .map(|d| {
-                    if state.expanded_device_id.as_deref() == Some(d.id.as_str()) {
-                        card_h + s(expanded_extra(d))
-                    } else {
-                        card_h
-                    }
+                    card_h
+                        + (s(expanded_extra(d)) as f32 * state.card_level(&d.id, frame_time))
+                            .round() as i32
                 })
                 .sum();
             sum_h + ((dev_count as i32 - 1).max(0)) * gap
@@ -166,11 +176,8 @@ pub(super) unsafe fn paint_devices_view(
             let pinned_id = state.config.pinned_device_id.as_deref();
             for (idx, dev) in state.devices.iter().enumerate() {
                 let is_expanded = state.expanded_device_id.as_deref() == Some(dev.id.as_str());
-                let this_card_h = if is_expanded {
-                    card_h + s(expanded_extra(dev))
-                } else {
-                    card_h
-                };
+                let level = state.card_level(&dev.id, frame_time);
+                let this_card_h = card_h + (s(expanded_extra(dev)) as f32 * level).round() as i32;
                 let card_rc = RECT {
                     left: pad_x,
                     top: y,
@@ -181,22 +188,20 @@ pub(super) unsafe fn paint_devices_view(
                 state.painted_device_ids.push(dev.id.clone());
 
                 let is_pinned = pinned_id == Some(dev.id.as_str());
-                let is_hovered = matches!(
-                    state.hover,
-                    HoverTarget::Card(i)
-                        | HoverTarget::CardIcon(i)
-                        | HoverTarget::CardUp(i)
-                        | HoverTarget::CardDown(i)
-                        | HoverTarget::CardRename(i)
-                        | HoverTarget::CardThresh(i)
-                        | HoverTarget::CardExpand(i)
-                        | HoverTarget::CardHide(i) if i == idx
-                );
-                let fill = if is_hovered {
-                    theme.card_hover
-                } else {
-                    theme.card_bg
-                };
+                let hover_amount = hover.amount_for(|target| {
+                    matches!(
+                        target,
+                        HoverTarget::Card(i)
+                            | HoverTarget::CardIcon(i)
+                            | HoverTarget::CardUp(i)
+                            | HoverTarget::CardDown(i)
+                            | HoverTarget::CardRename(i)
+                            | HoverTarget::CardThresh(i)
+                            | HoverTarget::CardExpand(i)
+                            | HoverTarget::CardHide(i) if i == idx
+                    )
+                });
+                let fill = blend_color(theme.card_bg, theme.card_hover, hover_amount);
                 let border = if is_pinned {
                     theme.card_pinned_border
                 } else {
@@ -375,27 +380,35 @@ pub(super) unsafe fn paint_devices_view(
                         right: bar_rc.left + fill_w,
                         bottom: bar_rc.bottom,
                     };
-                    let progress = motion_progress(state.motion_started);
-                    let eased = 1.0 - (1.0 - progress).powi(3);
-                    let fill_color = blend_color(theme.track_bg, bar_color, 0.55 + 0.45 * eased);
-                    draw_round_box(mem_dc, &fill_rc, s(6), fill_color, None);
-                    if dev.is_charging() && progress < 1.0 && fill_w >= s(12) {
-                        let shine_w = s(14).min(fill_w);
-                        let start =
-                            fill_rc.left + ((fill_w - shine_w) as f32 * progress).round() as i32;
-                        let shine = RECT {
-                            left: start,
-                            right: start + shine_w,
-                            top: fill_rc.top,
-                            bottom: fill_rc.bottom,
-                        };
-                        draw_round_box(
-                            mem_dc,
-                            &shine,
-                            s(6),
-                            blend_color(fill_color, theme.text_primary, 0.4 * (1.0 - progress)),
-                            None,
-                        );
+                    draw_round_box(mem_dc, &fill_rc, s(6), bar_color, None);
+                    if dev.is_charging()
+                        && let Some(progress) = charge_progress(state.motion_started)
+                    {
+                        let band = s(34).max(6);
+                        let start = fill_rc.left - band
+                            + ((fill_w + band) as f32 * progress).round() as i32;
+                        for (segment, brightness) in
+                            [0.22, 0.52, 0.85, 0.52, 0.22].into_iter().enumerate()
+                        {
+                            let left = (start + band * segment as i32 / 5).max(fill_rc.left);
+                            let right =
+                                (start + band * (segment as i32 + 1) / 5).min(fill_rc.right);
+                            if right > left {
+                                let shine = RECT {
+                                    left,
+                                    right,
+                                    top: fill_rc.top,
+                                    bottom: fill_rc.bottom,
+                                };
+                                draw_round_box(
+                                    mem_dc,
+                                    &shine,
+                                    s(3),
+                                    blend_color(bar_color, rgb(255, 255, 255), brightness),
+                                    None,
+                                );
+                            }
+                        }
                     }
                 }
 
@@ -456,9 +469,14 @@ pub(super) unsafe fn paint_devices_view(
                     right: card_rc.right - s(12),
                     bottom: card_rc.top + s(68) + btn_sz,
                 };
-                if state.hover == HoverTarget::CardRename(idx) {
-                    draw_round_box(mem_dc, &ren_rc, s(4), theme.btn_hover, None);
-                }
+                draw_hover_box(
+                    mem_dc,
+                    &ren_rc,
+                    s(4),
+                    fill,
+                    theme.btn_hover,
+                    hover.amount(HoverTarget::CardRename(idx)),
+                );
                 let mut r_txt = ren_rc;
                 draw_text(
                     mem_dc,
@@ -478,9 +496,14 @@ pub(super) unsafe fn paint_devices_view(
                         right: ren_rc.left - s(2),
                         bottom: ren_rc.bottom,
                     };
-                    if state.hover == HoverTarget::CardDown(idx) {
-                        draw_round_box(mem_dc, &dn_rc, s(4), theme.btn_hover, None);
-                    }
+                    draw_hover_box(
+                        mem_dc,
+                        &dn_rc,
+                        s(4),
+                        fill,
+                        theme.btn_hover,
+                        hover.amount(HoverTarget::CardDown(idx)),
+                    );
                     let mut d_txt = dn_rc;
                     draw_text(
                         mem_dc,
@@ -506,9 +529,14 @@ pub(super) unsafe fn paint_devices_view(
                         right: prev_left - s(2),
                         bottom: ren_rc.bottom,
                     };
-                    if state.hover == HoverTarget::CardUp(idx) {
-                        draw_round_box(mem_dc, &up_rc, s(4), theme.btn_hover, None);
-                    }
+                    draw_hover_box(
+                        mem_dc,
+                        &up_rc,
+                        s(4),
+                        fill,
+                        theme.btn_hover,
+                        hover.amount(HoverTarget::CardUp(idx)),
+                    );
                     let mut u_txt = up_rc;
                     draw_text(
                         mem_dc,
@@ -540,10 +568,12 @@ pub(super) unsafe fn paint_devices_view(
                 let th_val = state.config.low_threshold_for(&dev.id);
                 let th_bg = if is_custom_th {
                     theme.pill_active_bg
-                } else if state.hover == HoverTarget::CardThresh(idx) {
-                    theme.btn_hover
                 } else {
-                    theme.pill_bg
+                    blend_color(
+                        theme.pill_bg,
+                        theme.btn_hover,
+                        hover.amount(HoverTarget::CardThresh(idx)),
+                    )
                 };
                 let th_fg = if is_custom_th {
                     theme.pill_active_fg
@@ -569,9 +599,14 @@ pub(super) unsafe fn paint_devices_view(
                     right: th_rc.left - s(4),
                     bottom: ren_rc.bottom,
                 };
-                if state.hover == HoverTarget::CardExpand(idx) {
-                    draw_round_box(mem_dc, &exp_rc, s(4), theme.btn_hover, None);
-                }
+                draw_hover_box(
+                    mem_dc,
+                    &exp_rc,
+                    s(4),
+                    fill,
+                    theme.btn_hover,
+                    hover.amount(HoverTarget::CardExpand(idx)),
+                );
                 let mut e_txt = exp_rc;
                 draw_text(
                     mem_dc,
@@ -592,9 +627,14 @@ pub(super) unsafe fn paint_devices_view(
                     right: exp_rc.left - s(2),
                     bottom: ren_rc.bottom,
                 };
-                if state.hover == HoverTarget::CardHide(idx) {
-                    draw_round_box(mem_dc, &hide_rc, s(4), theme.btn_hover, None);
-                }
+                draw_hover_box(
+                    mem_dc,
+                    &hide_rc,
+                    s(4),
+                    fill,
+                    theme.btn_hover,
+                    hover.amount(HoverTarget::CardHide(idx)),
+                );
                 let mut h_txt = hide_rc;
                 draw_text(
                     mem_dc,
@@ -632,7 +672,17 @@ pub(super) unsafe fn paint_devices_view(
                     );
                 }
 
-                if is_expanded {
+                if this_card_h > card_h {
+                    let detail_dc = SaveDC(mem_dc);
+                    IntersectClipRect(
+                        mem_dc,
+                        card_rc.left,
+                        card_rc.top + card_h,
+                        card_rc.right,
+                        card_rc.bottom,
+                    );
+                    let detail_begin = state.detail_hits.len();
+                    let ready = level >= 1.0 && is_expanded;
                     let sep_rc = RECT {
                         left: card_rc.left + s(12),
                         top: card_rc.top + s(94),
@@ -661,17 +711,14 @@ pub(super) unsafe fn paint_devices_view(
                         right: card_rc.right - s(12),
                         bottom: card_rc.top + s(166),
                     };
-                    state.chart_rect = Some(chart_rc);
+                    if ready {
+                        state.chart_rect = Some(chart_rc);
+                    }
                     let hovered_x = match state.hover {
                         HoverTarget::ChartSample(x) => Some(x),
                         _ => None,
                     };
-                    let progress = motion_progress(state.motion_started);
-                    let chart_color = blend_color(
-                        theme.track_bg,
-                        bar_color,
-                        0.55 + 0.45 * (1.0 - (1.0 - progress).powi(3)),
-                    );
+                    let chart_color = bar_color;
                     let selected = draw_detail_chart(
                         mem_dc,
                         &chart_rc,
@@ -687,7 +734,9 @@ pub(super) unsafe fn paint_devices_view(
                         right: chart_rc.left + s(CHART_RANGE_PILL_W + 4),
                         bottom: chart_rc.top + s(23),
                     };
-                    state.chart_range_rect = Some(range_rc);
+                    if ready {
+                        state.chart_range_rect = Some(range_rc);
+                    }
                     let period = if state.show_week {
                         s_tr.chart_range_7d_24h
                     } else {
@@ -698,7 +747,7 @@ pub(super) unsafe fn paint_devices_view(
                         &range_rc,
                         period,
                         false,
-                        state.hover == HoverTarget::ChartRange,
+                        hover.amount(HoverTarget::ChartRange),
                         theme,
                         s,
                     );
@@ -915,11 +964,15 @@ pub(super) unsafe fn paint_devices_view(
                             &rect,
                             text,
                             false,
-                            state.hover == HoverTarget::CardDetail(idx, command),
+                            hover.amount(HoverTarget::CardDetail(idx, command)),
                             theme,
                             s,
                         );
                     }
+                    if !ready {
+                        state.detail_hits.truncate(detail_begin);
+                    }
+                    RestoreDC(mem_dc, detail_dc);
                 }
 
                 y += this_card_h + gap;
@@ -980,8 +1033,15 @@ pub(super) unsafe fn paint_devices_view(
             bottom: h - s(7),
         };
         state.bar_toggle_rect = mbtn;
-        if !state.config.hide_tray_icons && state.hover == HoverTarget::MultiToggle {
-            draw_round_box(mem_dc, &mbtn, s(6), theme.btn_hover, None);
+        if !state.config.hide_tray_icons {
+            draw_hover_box(
+                mem_dc,
+                &mbtn,
+                s(6),
+                theme.bg,
+                theme.btn_hover,
+                hover.amount(HoverTarget::MultiToggle),
+            );
         }
         let toggle_txt = if state.config.show_taskbar_bar {
             s_tr.taskbar_bar_on

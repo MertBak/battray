@@ -1,7 +1,9 @@
 mod device_view;
+mod motion;
 mod settings_view;
 
 use device_view::paint_devices_view;
+use motion::{CardTransition, HoverBlend, Slide, ThemeTransition};
 use settings_view::paint_settings_view;
 
 use std::cell::RefCell;
@@ -40,7 +42,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{
-    AccentPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, ThemePref,
+    AccentPref, AnimationPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, ThemePref,
     is_apps_light_theme, windows_accent_rgb,
 };
 use crate::history::{BatteryHealthTrend, DeviceStats, ONE_DAY_SECS, SEVEN_DAYS_SECS};
@@ -75,7 +77,6 @@ const VK_ESCAPE: usize = 0x1B;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_TIMER: u32 = 0x0113;
 const POPUP_MOTION_TIMER: usize = 103;
-const POPUP_MOTION_DURATION: Duration = Duration::from_millis(640);
 
 pub const WM_APP_POPUP_REFRESH: u32 = 0x8000 + 20;
 pub const WM_APP_POPUP_TOGGLE_BAR: u32 = 0x8000 + 21;
@@ -101,6 +102,7 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct ThemeColors {
     light: bool,
     bg: COLORREF,
@@ -323,6 +325,12 @@ struct PopupState {
     chart_rect: Option<RECT>,
     tracking_mouse: bool,
     motion_started: Option<Instant>,
+    slide: Option<Slide>,
+    card_transition: Option<CardTransition>,
+    hover_transition: Option<(HoverTarget, Instant)>,
+    theme_transition: Option<ThemeTransition>,
+    displayed_theme: Option<ThemeColors>,
+    motion_timer_interval: u32,
     detail_hits: Vec<(RECT, usize, u32)>,
     show_week: bool,
     anchor_top: Option<bool>,
@@ -347,24 +355,246 @@ pub struct PopupWindow {
     state: Rc<RefCell<PopupState>>,
 }
 
-fn start_popup_motion(hwnd: HWND, state: &RefCell<PopupState>) {
+impl PopupState {
+    fn card_level(&self, id: &str, now: Instant) -> f32 {
+        let expanded = self.expanded_device_id.as_deref() == Some(id);
+        self.card_transition
+            .as_ref()
+            .map_or(if expanded { 1.0 } else { 0.0 }, |transition| {
+                transition.level(id, expanded, now)
+            })
+    }
+
+    fn set_expanded(&mut self, id: &str) {
+        let now = Instant::now();
+        let from = self
+            .devices
+            .iter()
+            .map(|device| (device.id.clone(), self.card_level(&device.id, now)))
+            .collect();
+        self.expanded_device_id = if self.expanded_device_id.as_deref() == Some(id) {
+            None
+        } else {
+            Some(id.to_owned())
+        };
+        self.card_transition = self
+            .config
+            .animations
+            .enabled()
+            .then_some(CardTransition { from, start: now });
+    }
+
+    fn hover_blend(&self) -> HoverBlend {
+        let (previous, progress) =
+            self.hover_transition
+                .map_or((self.hover, 1.0), |(previous, started)| {
+                    (
+                        previous,
+                        motion::ease(motion::progress(
+                            started,
+                            Instant::now(),
+                            motion::HOVER_DURATION,
+                        )),
+                    )
+                });
+        HoverBlend {
+            current: self.hover,
+            previous,
+            progress,
+        }
+    }
+
+    fn set_hover(&mut self, target: HoverTarget) {
+        if target != self.hover {
+            self.hover_transition = (self.config.animations.enabled()
+                && !matches!(target, HoverTarget::ChartSample(_))
+                && !matches!(self.hover, HoverTarget::ChartSample(_)))
+            .then_some((self.hover, Instant::now()));
+            self.hover = target;
+        }
+    }
+
+    fn update_charge_motion(&mut self) {
+        if self.visible
+            && self.view == PopupView::Devices
+            && self.config.animations.enabled()
+            && self.devices.iter().any(DeviceBattery::is_charging)
+        {
+            if self.motion_started.is_none() {
+                self.motion_started = Some(Instant::now());
+            }
+        } else {
+            self.motion_started = None;
+        }
+    }
+
+    fn animated_theme(&mut self) -> ThemeColors {
+        let (pref, accent) = preview_preferences(self);
+        let target = ThemeColors::for_pref(pref, accent);
+        let now = Instant::now();
+        if !self.config.animations.enabled() {
+            self.theme_transition = None;
+        } else if self
+            .theme_transition
+            .as_ref()
+            .map_or(self.displayed_theme, |t| Some(t.to))
+            .is_some_and(|previous| previous != target)
+        {
+            self.theme_transition = self.displayed_theme.map(|from| ThemeTransition {
+                from,
+                to: target,
+                start: now,
+            });
+        }
+        let colors = self
+            .theme_transition
+            .as_ref()
+            .map_or(target, |t| t.colors(now));
+        self.displayed_theme = Some(colors);
+        colors
+    }
+
+    fn has_motion(&self) -> bool {
+        self.slide.is_some()
+            || (self.visible
+                && (self.card_transition.is_some()
+                    || self.hover_transition.is_some()
+                    || self.theme_transition.is_some()
+                    || self.motion_started.is_some()))
+    }
+}
+
+fn update_motion_timer(hwnd: HWND, state: &mut PopupState) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
-    let mut state = state.borrow_mut();
-    if state.motion_started.is_some() {
-        if unsafe { SetTimer(hwnd, POPUP_MOTION_TIMER, 32, None) } == 0 {
+    let transient = state.slide.is_some()
+        || state.card_transition.is_some()
+        || state.hover_transition.is_some()
+        || state.theme_transition.is_some();
+    let interval = if !state.has_motion() {
+        0
+    } else if transient {
+        16
+    } else {
+        33
+    };
+    if interval != 0 && interval != state.motion_timer_interval {
+        state.motion_timer_interval =
+            if unsafe { SetTimer(hwnd, POPUP_MOTION_TIMER, interval, None) } != 0 {
+                interval
+            } else {
+                0
+            };
+        if state.motion_timer_interval == 0 {
+            state.slide = None;
+            state.card_transition = None;
+            state.hover_transition = None;
+            state.theme_transition = None;
             state.motion_started = None;
         }
-    } else {
+    } else if interval == 0 && state.motion_timer_interval != 0 {
         unsafe {
             KillTimer(hwnd, POPUP_MOTION_TIMER);
+        }
+        state.motion_timer_interval = 0;
+    }
+}
+
+fn start_popup_motion(hwnd: HWND, state: &RefCell<PopupState>) {
+    update_motion_timer(hwnd, &mut state.borrow_mut());
+}
+
+fn charge_progress(start: Option<Instant>) -> Option<f32> {
+    start.map(|start| (start.elapsed().as_secs_f32() / 1.25).fract())
+}
+
+fn begin_close(hwnd: HWND, state: &mut PopupState) {
+    if !state.visible {
+        return;
+    }
+    state.visible = false;
+    state.last_hidden_at = Instant::now();
+    state.motion_started = None;
+    state.card_transition = None;
+    state.hover_transition = None;
+    state.theme_transition = None;
+    let now = Instant::now();
+    state.slide = state.config.animations.enabled().then(|| Slide {
+        from: state.slide.map_or(0.0, |s| s.offset(now)),
+        to: motion::SLIDE_DISTANCE,
+        start: now,
+        closing: true,
+    });
+    update_motion_timer(hwnd, state);
+    if state.slide.is_none() {
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
         }
     }
 }
 
-fn motion_progress(start: Option<Instant>) -> f32 {
-    start.map_or(1.0, |start| {
-        (start.elapsed().as_secs_f32() / POPUP_MOTION_DURATION.as_secs_f32()).clamp(0.0, 1.0)
-    })
+fn tick_popup_motion(hwnd: HWND, cell: &RefCell<PopupState>) {
+    let (geometry, close) = {
+        let Ok(mut state) = cell.try_borrow_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        let enabled = state.config.animations.enabled();
+        let geometry = state.slide.is_some() || state.card_transition.is_some();
+        let mut close = false;
+        if let Some(slide) = state.slide
+            && (!enabled || now.saturating_duration_since(slide.start) >= motion::SLIDE_DURATION)
+        {
+            close = slide.closing;
+            state.slide = None;
+        }
+        if !enabled
+            || !state.visible
+            || state
+                .card_transition
+                .as_ref()
+                .is_some_and(|t| now.duration_since(t.start) >= motion::CARD_DURATION)
+        {
+            state.card_transition = None;
+        }
+        if !enabled
+            || !state.visible
+            || state
+                .hover_transition
+                .is_some_and(|(_, start)| now.duration_since(start) >= motion::HOVER_DURATION)
+        {
+            state.hover_transition = None;
+        }
+        if (!enabled
+            || !state.visible
+            || state
+                .theme_transition
+                .as_ref()
+                .is_some_and(|t| now.duration_since(t.start) >= motion::THEME_DURATION))
+            && let Some(transition) = state.theme_transition.take()
+        {
+            state.displayed_theme = Some(transition.to);
+        }
+        if !enabled
+            || !state.visible
+            || state.view != PopupView::Devices
+            || !state.devices.iter().any(DeviceBattery::is_charging)
+        {
+            state.motion_started = None;
+        }
+        update_motion_timer(hwnd, &mut state);
+        (geometry, close)
+    };
+    if close {
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    } else if geometry {
+        reposition_popup_hwnd(hwnd, cell, false);
+    } else {
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
 }
 
 fn charging_started(previous: &[DeviceBattery], current: &[DeviceBattery]) -> bool {
@@ -484,6 +714,12 @@ impl PopupWindow {
                 chart_rect: None,
                 tracking_mouse: false,
                 motion_started: None,
+                slide: None,
+                card_transition: None,
+                hover_transition: None,
+                theme_transition: None,
+                displayed_theme: None,
+                motion_timer_interval: 0,
                 detail_hits: Vec::new(),
                 show_week: false,
                 anchor_top: None,
@@ -525,14 +761,18 @@ impl PopupWindow {
         installing_update: bool,
         monitor_count: usize,
     ) {
-        let (style, animate_charge) = {
+        let style = {
             let mut state = self.state.borrow_mut();
             let animate_charge = state.visible
                 && state.view == PopupView::Devices
-                && charging_started(&state.devices, devices)
-                && crate::taskbar_bar::animations_enabled();
-            if animate_charge {
+                && devices.iter().any(DeviceBattery::is_charging)
+                && cfg.animations.enabled();
+            if animate_charge
+                && (state.motion_started.is_none() || charging_started(&state.devices, devices))
+            {
                 state.motion_started = Some(Instant::now());
+            } else if !animate_charge {
+                state.motion_started = None;
             }
             state.devices = devices.to_vec();
             state.device_stats = device_stats.clone();
@@ -544,21 +784,18 @@ impl PopupWindow {
             state.checking_updates = checking_updates;
             state.installing_update = installing_update;
             state.monitor_count = monitor_count.max(1);
-            let style = state.visible.then(|| {
+            state.visible.then(|| {
                 (
                     !ThemeColors::for_pref(cfg.theme, cfg.accent).light,
                     cfg.glass_effect,
                 )
-            });
-            (style, animate_charge)
+            })
         };
         if let Some((dark, glass)) = style {
             apply_dwm_style(self.hwnd, dark, glass);
             reposition_popup_hwnd(self.hwnd, &self.state, false);
         }
-        if animate_charge {
-            start_popup_motion(self.hwnd, &self.state);
-        }
+        start_popup_motion(self.hwnd, &self.state);
     }
 
     pub fn take_clicked_pin_device_id(&mut self) -> Option<String> {
@@ -593,13 +830,25 @@ impl PopupWindow {
     fn show(&mut self) {
         let (dark, glass) = {
             let mut state = self.state.borrow_mut();
+            let was_visible = state.visible;
             state.hover = HoverTarget::None;
+            state.hover_transition = None;
+            state.theme_transition = None;
+            state.displayed_theme = None;
+            state.card_transition = None;
             state.scroll_y = 0;
             state.visible = true;
+            let animations = state.config.animations.enabled();
+            state.slide = (!was_visible && animations).then(|| Slide {
+                from: motion::SLIDE_DISTANCE,
+                to: 0.0,
+                start: Instant::now(),
+                closing: false,
+            });
             state.motion_started = (state.view == PopupView::Devices
-                && !state.devices.is_empty()
-                && crate::taskbar_bar::animations_enabled())
-            .then(Instant::now);
+                && state.devices.iter().any(DeviceBattery::is_charging)
+                && animations)
+                .then(Instant::now);
             (
                 !ThemeColors::for_pref(state.config.theme, state.config.accent).light,
                 state.config.glass_effect,
@@ -613,19 +862,11 @@ impl PopupWindow {
             InvalidateRect(self.hwnd, null(), 0);
         }
         start_popup_motion(self.hwnd, &self.state);
+        reposition_popup_hwnd(self.hwnd, &self.state, false);
     }
 
     pub fn hide(&mut self) {
-        {
-            let mut state = self.state.borrow_mut();
-            state.visible = false;
-            state.motion_started = None;
-            state.last_hidden_at = Instant::now();
-        }
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::KillTimer(self.hwnd, POPUP_MOTION_TIMER);
-            ShowWindow(self.hwnd, SW_HIDE);
-        }
+        begin_close(self.hwnd, &mut self.state.borrow_mut());
     }
 }
 
@@ -666,11 +907,10 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
                     .devices
                     .iter()
                     .map(|d| {
-                        if state.expanded_device_id.as_deref() == Some(d.id.as_str()) {
-                            card_h + s(expanded_extra(d))
-                        } else {
-                            card_h
-                        }
+                        card_h
+                            + (s(expanded_extra(d)) as f32
+                                * state.card_level(&d.id, Instant::now()))
+                            .round() as i32
                     })
                     .sum();
                 sum_cards + ((count as i32 - 1).max(0)) * gap
@@ -698,7 +938,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
         s(34)
     };
     match state.settings_tab {
-        SettingsTab::Appearance => s(718) + extra_mon,
+        SettingsTab::Appearance => s(752) + extra_mon,
         SettingsTab::Notifications => s(382),
         SettingsTab::System => s(412) + extra_hidden,
     }
@@ -763,6 +1003,9 @@ fn reposition_popup_hwnd(hwnd: HWND, state: &RefCell<PopupState>, use_cursor: bo
             state_ref.anchor_top = Some(pt.y < wa.top + (wa.bottom - wa.top) / 2);
         }
         let preferred_edge = state_ref.anchor_top;
+        let slide_offset = state_ref.slide.map_or(0, |slide| {
+            (slide.offset(Instant::now()) * dpi as f32 / 96.0).round() as i32
+        });
         drop(state_ref);
         let w = w.min((wa.right - wa.left - margin * 2).max(1));
 
@@ -775,6 +1018,10 @@ fn reposition_popup_hwnd(hwnd: HWND, state: &RefCell<PopupState>, use_cursor: bo
             Some(true) => wa.top + margin,
             Some(false) => (wa.bottom - h - margin).max(wa.top + margin),
             None => inferred_y,
+        } + if preferred_edge == Some(true) {
+            -slide_offset
+        } else {
+            slide_offset
         };
 
         if cur_opt.is_none_or(|r| {
@@ -854,20 +1101,28 @@ unsafe extern "system" fn popup_wnd_proc(
         unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
         return 0;
     }
+    if msg == WM_TIMER && wparam == POPUP_MOTION_TIMER {
+        tick_popup_motion(hwnd, state_cell);
+        return 0;
+    }
     let Ok(mut state) = state_cell.try_borrow_mut() else {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
     let state = &mut *state;
+    if !state.visible
+        && matches!(
+            msg,
+            WM_MOUSEMOVE | WM_LBUTTONUP | WM_MOUSEWHEEL | WM_KEYDOWN
+        )
+    {
+        return 0;
+    }
 
     match msg {
         WM_ERASEBKGND => 1,
         WM_ACTIVATE => {
             if (wparam & 0xFFFF) == WA_INACTIVE as usize {
-                state.visible = false;
-                state.last_hidden_at = Instant::now();
-                unsafe {
-                    ShowWindow(hwnd, SW_HIDE);
-                }
+                begin_close(hwnd, state);
             }
             0
         }
@@ -877,13 +1132,12 @@ unsafe extern "system" fn popup_wnd_proc(
                     state.view = PopupView::Devices;
                     state.scroll_y = 0;
                     state.hover = HoverTarget::None;
+                    state.hover_transition = None;
+                    state.update_charge_motion();
+                    update_motion_timer(hwnd, state);
                     unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                 } else {
-                    state.visible = false;
-                    state.last_hidden_at = Instant::now();
-                    unsafe {
-                        ShowWindow(hwnd, SW_HIDE);
-                    }
+                    begin_close(hwnd, state);
                 }
             }
             0
@@ -914,7 +1168,8 @@ unsafe extern "system" fn popup_wnd_proc(
                 SetCursor(LoadCursorW(null_mut(), cursor));
             }
             if new_hover != state.hover {
-                state.hover = new_hover;
+                state.set_hover(new_hover);
+                update_motion_timer(hwnd, state);
                 unsafe {
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -923,25 +1178,8 @@ unsafe extern "system" fn popup_wnd_proc(
         }
         WM_MOUSELEAVE => {
             state.tracking_mouse = false;
-            state.hover = HoverTarget::None;
-            unsafe {
-                InvalidateRect(hwnd, null(), 0);
-            }
-            0
-        }
-        WM_TIMER if wparam == POPUP_MOTION_TIMER => {
-            use windows_sys::Win32::UI::WindowsAndMessaging::KillTimer;
-            if !state.visible
-                || state
-                    .motion_started
-                    .is_none_or(|start| start.elapsed() >= POPUP_MOTION_DURATION)
-                || !crate::taskbar_bar::animations_enabled()
-            {
-                state.motion_started = None;
-                unsafe {
-                    KillTimer(hwnd, POPUP_MOTION_TIMER);
-                }
-            }
+            state.set_hover(HoverTarget::None);
+            update_motion_timer(hwnd, state);
             unsafe {
                 InvalidateRect(hwnd, null(), 0);
             }
@@ -958,12 +1196,18 @@ unsafe extern "system" fn popup_wnd_proc(
                     state.view = PopupView::Settings;
                     state.scroll_y = 0;
                     state.hover = HoverTarget::None;
+                    state.hover_transition = None;
+                    state.update_charge_motion();
+                    update_motion_timer(hwnd, state);
                     unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                 }
                 HoverTarget::BackBtn => {
                     state.view = PopupView::Devices;
                     state.scroll_y = 0;
                     state.hover = HoverTarget::None;
+                    state.hover_transition = None;
+                    state.update_charge_motion();
+                    update_motion_timer(hwnd, state);
                     unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                 }
                 HoverTarget::MultiToggle => unsafe {
@@ -983,27 +1227,11 @@ unsafe extern "system" fn popup_wnd_proc(
                 HoverTarget::CardHide(idx) => post_device_action(state, idx, CMD_DEV_HIDE_BASE),
                 HoverTarget::CardThresh(idx) => post_device_action(state, idx, CMD_DEV_THRESH_BASE),
                 HoverTarget::CardExpand(idx) => {
-                    if let Some(device_id) = state.painted_device_ids.get(idx) {
-                        if state.expanded_device_id.as_deref() == Some(device_id.as_str()) {
-                            state.expanded_device_id = None;
-                        } else {
-                            state.expanded_device_id = Some(device_id.clone());
-                        }
+                    if let Some(device_id) = state.painted_device_ids.get(idx).cloned() {
+                        state.set_expanded(&device_id);
                         state.hover = HoverTarget::None;
-                        state.motion_started =
-                            crate::taskbar_bar::animations_enabled().then(Instant::now);
-                        if state.motion_started.is_some()
-                            && unsafe {
-                                windows_sys::Win32::UI::WindowsAndMessaging::SetTimer(
-                                    hwnd,
-                                    POPUP_MOTION_TIMER,
-                                    32,
-                                    None,
-                                )
-                            } == 0
-                        {
-                            state.motion_started = None;
-                        }
+                        state.hover_transition = None;
+                        update_motion_timer(hwnd, state);
                         unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                     }
                 }
@@ -1018,6 +1246,7 @@ unsafe extern "system" fn popup_wnd_proc(
                         state.settings_tab = tab;
                         state.scroll_y = 0;
                         state.hover = HoverTarget::None;
+                        state.hover_transition = None;
                         unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                     }
                 }
@@ -1055,6 +1284,7 @@ unsafe extern "system" fn popup_wnd_proc(
                 if next != state.scroll_y {
                     state.scroll_y = next;
                     state.hover = HoverTarget::None;
+                    state.hover_transition = None;
                     unsafe {
                         InvalidateRect(hwnd, null(), 0);
                     }
@@ -1282,21 +1512,34 @@ unsafe fn draw_round_box(
     }
 }
 
+unsafe fn draw_hover_box(
+    hdc: HDC,
+    rect: &RECT,
+    radius: i32,
+    base: COLORREF,
+    hovered: COLORREF,
+    amount: f32,
+) {
+    if amount > 0.0 {
+        unsafe {
+            draw_round_box(hdc, rect, radius, blend_color(base, hovered, amount), None);
+        }
+    }
+}
+
 unsafe fn draw_fluent_toggle(
     hdc: HDC,
     r: &RECT,
     is_on: bool,
-    hovered: bool,
+    hovered: f32,
     theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
 ) {
     let h = r.bottom - r.top;
     let fill = if is_on {
         theme.accent
-    } else if hovered {
-        theme.btn_hover
     } else {
-        theme.track_bg
+        blend_color(theme.track_bg, theme.btn_hover, hovered)
     };
     let border = if is_on { None } else { Some(theme.text_muted) };
     unsafe {
@@ -1338,16 +1581,14 @@ unsafe fn draw_pill_btn(
     r: &RECT,
     label: &str,
     active: bool,
-    hovered: bool,
+    hovered: f32,
     theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
 ) {
     let bg = if active {
         theme.pill_active_bg
-    } else if hovered {
-        theme.btn_hover
     } else {
-        theme.pill_bg
+        blend_color(theme.pill_bg, theme.btn_hover, hovered)
     };
     let fg = if active {
         theme.pill_active_fg
@@ -1676,8 +1917,7 @@ unsafe fn paint_popup(hwnd: HWND, state: &mut PopupState) {
 
         let dpi = GetDpiForWindow(hwnd).max(96);
         let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
-        let (theme_pref, accent_pref) = preview_preferences(state);
-        let theme = ThemeColors::for_pref(theme_pref, accent_pref);
+        let theme = state.animated_theme();
 
         let bg_brush = CreateSolidBrush(theme.bg);
         FillRect(mem_dc, &rc, bg_brush);
@@ -1693,6 +1933,7 @@ unsafe fn paint_popup(hwnd: HWND, state: &mut PopupState) {
         DeleteObject(mem_bmp);
         DeleteDC(mem_dc);
         EndPaint(hwnd, &ps);
+        update_motion_timer(hwnd, state);
     }
 }
 
@@ -1759,6 +2000,12 @@ mod tests {
             chart_rect: None,
             tracking_mouse: false,
             motion_started: None,
+            slide: None,
+            card_transition: None,
+            hover_transition: None,
+            theme_transition: None,
+            displayed_theme: None,
+            motion_timer_interval: 0,
             detail_hits: Vec::new(),
             show_week: false,
             anchor_top: None,
@@ -1776,6 +2023,57 @@ mod tests {
             max_scroll_y: 0,
             cards_clip_top: 0,
             cards_clip_bottom: 0,
+        }
+    }
+
+    #[test]
+    fn popup_animation_moves_a_real_window_and_keeps_bottom_anchor() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let mut state = state_fixture();
+        state.config.animations = AnimationPref::On;
+        state.anchor_top = Some(false);
+        state.visible = true;
+        let cell = RefCell::new(state);
+        unsafe {
+            let class = to_wide("STATIC");
+            let hwnd = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                null(),
+                WS_POPUP,
+                100,
+                100,
+                368,
+                200,
+                null_mut(),
+                null_mut(),
+                GetModuleHandleW(null()),
+                null_mut(),
+            );
+            assert!(!hwnd.is_null());
+            let read_rect = || {
+                let mut rect = zeroed();
+                assert_ne!(GetWindowRect(hwnd, &mut rect), 0);
+                rect
+            };
+            reposition_popup_hwnd(hwnd, &cell, false);
+            let settled: RECT = read_rect();
+            cell.borrow_mut().slide = Some(Slide {
+                from: motion::SLIDE_DISTANCE,
+                to: 0.0,
+                start: Instant::now() + Duration::from_millis(100),
+                closing: false,
+            });
+            reposition_popup_hwnd(hwnd, &cell, false);
+            let opening: RECT = read_rect();
+            assert!(opening.top > settled.top);
+            assert_eq!(opening.bottom - opening.top, settled.bottom - settled.top);
+            cell.borrow_mut().slide = None;
+            reposition_popup_hwnd(hwnd, &cell, false);
+            let final_rect: RECT = read_rect();
+            assert_eq!(final_rect.top, settled.top);
+            assert_eq!(final_rect.bottom, settled.bottom);
+            DestroyWindow(hwnd);
         }
     }
 

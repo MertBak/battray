@@ -101,6 +101,7 @@ struct BarState {
     pill_bg: bool,
     glass_effect: bool,
     pulse_phase: bool,
+    animations: crate::config::AnimationPref,
     fill_transitions: HashMap<String, FillTransition>,
     visible: bool,
     hovered_chip: Option<usize>,
@@ -227,6 +228,7 @@ impl TaskbarWidget {
                 pill_bg: true,
                 glass_effect: false,
                 pulse_phase: false,
+                animations: crate::config::AnimationPref::System,
                 fill_transitions: HashMap::new(),
                 visible: false,
                 hovered_chip: None,
@@ -264,6 +266,7 @@ impl TaskbarWidget {
     }
 
     pub fn update(&mut self, config: &AppConfig, devices: &[DeviceBattery]) {
+        self.state.animations = config.animations;
         self.state.enabled = config.show_taskbar_bar;
         self.state.style = config.taskbar_style;
         self.state.bar_scale = config.taskbar_scale;
@@ -309,7 +312,7 @@ impl TaskbarWidget {
         if !self.state.visible
             || !self.state.enabled
             || self.state.style != TaskbarStyle::Full
-            || !animations_enabled()
+            || !self.state.animations.enabled()
         {
             return;
         }
@@ -366,7 +369,7 @@ impl TaskbarWidget {
                 !d.is_charging() && !d.is_inactive() && matches!(d.percent, Some(p) if p <= 10)
             });
         let was_pulsing = self.state.pulse_phase;
-        if has_critical && animations_enabled() {
+        if has_critical && self.state.animations.enabled() {
             self.state.pulse_phase = !self.state.pulse_phase;
         } else {
             self.state.pulse_phase = false;
@@ -1398,7 +1401,7 @@ unsafe extern "system" fn bar_wnd_proc(
                     return 0;
                 }
                 let now = Instant::now();
-                if animations_enabled() {
+                if state.animations.enabled() {
                     state
                         .fill_transitions
                         .retain(|_, transition| !transition.finished(now));
