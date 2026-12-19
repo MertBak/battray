@@ -14,7 +14,7 @@
 
 <br />
 
-<img src="docs/motion-preview.gif" alt="BatTray v2.15.0 flyout with animated cards, charging indicator and theme transitions" width="416" />
+<img src="docs/motion-preview.gif" alt="BatTray live taskbar widget opens the flyout, expands battery history, previews themes and closes with smooth animations (simulated device readings)" width="860" />
 
 <details>
 <summary>Animated battery widget demo (simulated readings)</summary>
