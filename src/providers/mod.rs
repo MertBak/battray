@@ -23,10 +23,11 @@ pub mod vendor_gamepads;
 pub mod wake_events;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::diagnostics;
-use crate::hid_util::{enumerate_hid_devices, physical_id_hash};
+use crate::hid_util::{enumerate_hid_devices, physical_id_hash, poll_stopped};
 use crate::history::{BatteryHistory, DeviceStats};
 use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 
@@ -205,7 +206,17 @@ pub struct DevicePoller {
     wake_inventory: Vec<crate::hid_util::HidDeviceEntry>,
     last_stats: HashMap<String, DeviceStats>,
     legacy_ids: Vec<(String, String)>,
-    history: BatteryHistory,
+    history: Arc<Mutex<BatteryHistory>>,
+}
+
+fn poll_provider(
+    name: &'static str,
+    poll: impl FnOnce() -> Vec<DeviceBattery>,
+) -> Vec<DeviceBattery> {
+    if poll_stopped() {
+        return Vec::new();
+    }
+    diagnostics::probe(name, poll)
 }
 
 impl DevicePoller {
@@ -217,7 +228,7 @@ impl DevicePoller {
             wake_inventory: Vec::new(),
             last_stats: HashMap::new(),
             legacy_ids: Vec::new(),
-            history,
+            history: Arc::new(Mutex::new(history)),
         }
     }
 
@@ -233,12 +244,18 @@ impl DevicePoller {
         self.legacy_ids.clone()
     }
 
+    pub fn history_handle(&self) -> Arc<Mutex<BatteryHistory>> {
+        Arc::clone(&self.history)
+    }
+
     pub fn flush_history(&mut self) {
         let now_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        self.history.save_if_needed(now_unix, true);
+        if let Ok(mut history) = self.history.lock() {
+            history.save_if_needed(now_unix, true);
+        }
     }
 
     pub fn take_wake_inventory(&mut self) -> Vec<crate::hid_util::HidDeviceEntry> {
@@ -274,47 +291,48 @@ impl DevicePoller {
             .collect();
         let mut devices = Vec::new();
         // Specific HID hardware providers first (richer telemetry: charging state, DualSense BT report, etc.)
-        devices.extend(diagnostics::probe("Razer", || {
+        devices.extend(poll_provider("Razer", || {
             razer::poll_razer(&hid_devices, &mut self.viper_v3_pro)
         }));
-        devices.extend(diagnostics::probe("ASUS", || asus::poll_asus(&hid_devices)));
-        devices.extend(diagnostics::probe("OEM", || oem::poll(&hid_devices)));
-        devices.extend(diagnostics::probe("SONiX", || sonix::poll(&hid_devices)));
-        devices.extend(diagnostics::probe("CompX", || {
-            compx::poll_compx(&hid_devices)
-        }));
-        devices.extend(diagnostics::probe("SteelSeries", || {
+        devices.extend(poll_provider("ASUS", || asus::poll_asus(&hid_devices)));
+        devices.extend(poll_provider("OEM", || oem::poll(&hid_devices)));
+        devices.extend(poll_provider("SONiX", || sonix::poll(&hid_devices)));
+        devices.extend(poll_provider("CompX", || compx::poll_compx(&hid_devices)));
+        devices.extend(poll_provider("SteelSeries", || {
             steelseries::poll_steelseries(&hid_devices)
         }));
-        devices.extend(diagnostics::probe("Corsair", || {
+        devices.extend(poll_provider("Corsair", || {
             corsair::poll_corsair(&hid_devices)
         }));
-        devices.extend(diagnostics::probe("HyperX", || {
+        devices.extend(poll_provider("HyperX", || {
             hyperx::poll_hyperx(&hid_devices)
         }));
-        devices.extend(diagnostics::probe("Sony", || sony::poll_sony(&hid_devices)));
-        devices.extend(diagnostics::probe("Logitech", || {
+        devices.extend(poll_provider("Sony", || sony::poll_sony(&hid_devices)));
+        devices.extend(poll_provider("Logitech", || {
             logitech::poll_logitech(&hid_devices, blocked)
         }));
-        devices.extend(diagnostics::probe("Meetion", || {
+        devices.extend(poll_provider("Meetion", || {
             meetion::poll_meetion(&hid_devices)
         }));
-        devices.extend(diagnostics::probe("Community", || {
+        devices.extend(poll_provider("Community", || {
             community::poll_community(&hid_devices)
         }));
         if include_system_power {
-            devices.extend(diagnostics::probe("USB power", || {
+            devices.extend(poll_provider("USB power", || {
                 power::poll_power(&hid_devices, !blocked.contains("sys:laptop"))
             }));
         }
 
-        devices.extend(diagnostics::probe("Vendor gamepads", || {
+        devices.extend(poll_provider("Vendor gamepads", || {
             vendor_gamepads::poll(&hid_devices)
         }));
 
-        devices.extend(diagnostics::probe("Controllers", || {
+        devices.extend(poll_provider("Controllers", || {
             controllers::poll_controllers(&hid_devices)
         }));
+        if poll_stopped() {
+            return Vec::new();
+        }
         for bt in bluetooth::poll_bluetooth(blocked) {
             if bt.status == ChargeStatus::Disconnected
                 && bt.container_id.as_deref().is_none_or(|id| {
@@ -328,16 +346,22 @@ impl DevicePoller {
             devices.push(bt);
         }
 
-        let standard = diagnostics::probe("Standard HID", || {
+        let standard = poll_provider("Standard HID", || {
             standard_hid::poll(&hid_devices, &devices)
         });
         devices.extend(standard);
+        if poll_stopped() {
+            return Vec::new();
+        }
         devices.extend(phone_link::poll().filter(|dev| !blocked.contains(dev.id.as_str())));
+        if poll_stopped() {
+            return Vec::new();
+        }
         let viper_migrations = self.viper_v3_pro.reconcile(&mut devices);
         self.legacy_ids = assign_physical_ids(&mut devices);
+        let mut history = self.history.lock().unwrap_or_else(|err| err.into_inner());
         for (old, new) in bluetooth_migrations.iter().chain(&viper_migrations) {
-            self.history
-                .merge_device_history(&format!("device:{old}"), &format!("device:{new}"));
+            history.merge_device_history(&format!("device:{old}"), &format!("device:{new}"));
         }
         self.legacy_ids.extend(bluetooth_migrations.iter().cloned());
         self.legacy_ids.extend(viper_migrations);
@@ -383,18 +407,12 @@ impl DevicePoller {
             let history_key = format!("device:{}", dev.id);
             if model_counts.get(&key) == Some(&1) {
                 let old_key = format!("{:?}:{}", key.0, key.1);
-                self.history.migrate_device_key(&old_key, &history_key);
+                history.migrate_device_key(&old_key, &history_key);
             }
             let fresh_percent = dev.percent;
-            apply_sleep_cache(
-                dev,
-                &mut self.last_known,
-                &self.history,
-                &history_key,
-                now_unix,
-            );
+            apply_sleep_cache(dev, &mut self.last_known, &history, &history_key, now_unix);
 
-            let (eta, since_charge, sparkline) = self.history.record_and_compute(
+            let (eta, since_charge, sparkline) = history.record_and_compute(
                 &history_key,
                 dev.kind,
                 &dev.name,
@@ -407,8 +425,7 @@ impl DevicePoller {
             dev.history_points = sparkline;
             self.last_stats.insert(
                 dev.id.clone(),
-                self.history
-                    .stats_for(&history_key, dev.kind, &dev.name, now_unix),
+                history.stats_for(&history_key, dev.kind, &dev.name, now_unix),
             );
         }
         for dev in devices
@@ -417,7 +434,7 @@ impl DevicePoller {
         {
             self.last_observed.insert(dev.id.clone(), dev.clone());
         }
-        self.history.save_if_needed(now_unix, false);
+        history.save_if_needed(now_unix, false);
 
         // Sort deterministically: Mouse -> Headset -> Gamepad -> Keyboard -> Speaker -> Phone -> Bluetooth, then by name
         devices.sort_by(|a, b| {

@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -168,6 +168,7 @@ struct PollControl {
     interval_secs: u64,
     refresh_now: bool,
     stop: bool,
+    history: Option<Arc<Mutex<history::BatteryHistory>>>,
     show_system_battery: bool,
     latest_devices: Vec<DeviceBattery>,
     latest_stats: HashMap<String, DeviceStats>,
@@ -990,6 +991,7 @@ fn main() {
             interval_secs: config.poll_interval_secs,
             refresh_now: true,
             stop: false,
+            history: None,
             show_system_battery: config.show_system_battery,
             latest_devices: Vec::new(),
             latest_stats: HashMap::new(),
@@ -1151,11 +1153,17 @@ fn main() {
 
         // Wait on the condition variable between polls and wake deadlines
         let worker_shared = Arc::clone(&shared);
+        let poll_stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&poll_stop);
         let hwnd_raw = hwnd as usize;
         let worker = thread::spawn(move || {
+            crate::hid_util::set_poll_stop(worker_stop);
             let history = history::BatteryHistory::load();
             let mut warn_history = history.is_ephemeral();
             let mut poller = DevicePoller::new(history);
+            if let Ok(mut ctrl) = worker_shared.0.lock() {
+                ctrl.history = Some(poller.history_handle());
+            }
             let mut watchers = providers::wake_events::Watchers::default();
             let weak = Arc::downgrade(&worker_shared);
             let wake: Arc<dyn Fn(&HidDeviceEntry) + Send + Sync> = Arc::new(move |hid| {
@@ -1212,6 +1220,9 @@ fn main() {
                 } else {
                     (poller.poll_all_with_options(include_sys, &paused), None)
                 };
+                if crate::hid_util::poll_stopped() {
+                    break;
+                }
                 watchers.reconcile(poller.take_wake_inventory(), Arc::clone(&wake));
                 let report_ready = report.is_some();
                 let stats = poller.latest_stats();
@@ -1274,8 +1285,8 @@ fn main() {
                     break;
                 }
             }
-            drop(watchers);
             poller.flush_history();
+            drop(watchers);
         });
 
         let mut msg: MSG = zeroed();
@@ -1284,6 +1295,7 @@ fn main() {
             DispatchMessageW(&msg);
         }
 
+        poll_stop.store(true, Ordering::Relaxed);
         update_status_export(&[], "", false);
         sync_global_hotkey(hwnd, false);
         KillTimer(hwnd, TIMER_BAR_ANCHOR);
@@ -1308,6 +1320,13 @@ fn main() {
         }
         if worker.is_finished() {
             let _ = worker.join();
+        } else {
+            let history = shared.0.lock().ok().and_then(|ctrl| ctrl.history.clone());
+            if let Some(history) = history
+                && let Ok(mut history) = history.try_lock()
+            {
+                history.save_if_needed(unix_now_secs(), true);
+            }
         }
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -1336,6 +1355,10 @@ unsafe extern "system" fn host_wnd_proc(
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
     let host = unsafe { &*ptr };
+    if msg == WM_DESTROY {
+        unsafe { PostQuitMessage(0) };
+        return 0;
+    }
     let taskbar_created = host.taskbar_created != 0 && msg == host.taskbar_created;
     let Ok(mut app) = host.app.try_borrow_mut() else {
         // File dialogs and shell menus dispatch their own messages while a command is active.
@@ -1350,18 +1373,19 @@ unsafe extern "system" fn host_wnd_proc(
                     | WM_APP_SELF_UPDATE_DONE
                     | WM_APP_DEVICE_REPORT
                     | WM_APP_POPUP_DEVICE_ACTION
+                    | WM_APP_POPUP_PIN_DEVICE
+                    | WM_APP_POPUP_COMMAND
                     | WM_APP_BAR_ZORDER
                     | WM_DEVICECHANGE
                     | WM_POWERBROADCAST
                     | WM_SETTINGCHANGE
                     | WM_DISPLAYCHANGE
                     | WM_ENDSESSION
-                    | WM_DESTROY
             )
         {
             let mut pending = host.pending.borrow_mut();
             let message = (msg, wparam, 0);
-            if !pending.contains(&message) {
+            if msg == WM_APP_POPUP_COMMAND || !pending.contains(&message) {
                 pending.push(message);
             }
             return 0;
@@ -1516,10 +1540,14 @@ fn dispatch_host_message(
             0
         }
         WM_APP_POPUP_PIN_DEVICE => {
-            if let Some(ref mut popup) = app.popup
-                && let Some(dev_id) = popup.take_clicked_pin_device_id()
-                && crate::model::is_persistent_device_id(&dev_id)
+            while let Some(dev_id) = app
+                .popup
+                .as_mut()
+                .and_then(PopupWindow::take_clicked_pin_device_id)
             {
+                if !crate::model::is_persistent_device_id(&dev_id) {
+                    continue;
+                }
                 if app.config.pinned_device_id.as_deref() == Some(dev_id.as_str()) {
                     app.config.pinned_device_id = None;
                 } else {
@@ -1621,10 +1649,6 @@ fn dispatch_host_message(
             }
             0
         }
-        WM_DESTROY => unsafe {
-            PostQuitMessage(0);
-            0
-        },
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }

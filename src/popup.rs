@@ -342,7 +342,7 @@ struct PopupState {
     card_expand_rects: Vec<Option<RECT>>,
     card_hide_rects: Vec<Option<RECT>>,
     setting_hits: Vec<HitBox>,
-    clicked_pin_id: Option<String>,
+    clicked_pin_ids: VecDeque<String>,
     device_actions: VecDeque<(u32, String)>,
     scroll_y: i32,
     max_scroll_y: i32,
@@ -719,7 +719,7 @@ impl PopupWindow {
                 card_expand_rects: Vec::new(),
                 card_hide_rects: Vec::new(),
                 setting_hits: Vec::new(),
-                clicked_pin_id: None,
+                clicked_pin_ids: VecDeque::new(),
                 device_actions: VecDeque::new(),
                 scroll_y: 0,
                 max_scroll_y: 0,
@@ -787,7 +787,7 @@ impl PopupWindow {
     }
 
     pub fn take_clicked_pin_device_id(&mut self) -> Option<String> {
-        self.state.borrow_mut().clicked_pin_id.take()
+        self.state.borrow_mut().clicked_pin_ids.pop_front()
     }
 
     pub fn take_device_action(&mut self) -> Option<(u32, String)> {
@@ -1239,9 +1239,11 @@ unsafe extern "system" fn popup_wnd_proc(
                     }
                 }
                 HoverTarget::Card(idx) => {
-                    state.clicked_pin_id = state.painted_device_ids.get(idx).cloned();
-                    unsafe {
-                        PostMessageW(state.owner_hwnd, WM_APP_POPUP_PIN_DEVICE, idx, 0);
+                    if let Some(id) = state.painted_device_ids.get(idx).cloned()
+                        && unsafe { PostMessageW(state.owner_hwnd, WM_APP_POPUP_PIN_DEVICE, 0, 0) }
+                            != 0
+                    {
+                        state.clicked_pin_ids.push_back(id);
                     }
                 }
                 HoverTarget::SettingItem(idx) => {
@@ -2005,7 +2007,7 @@ mod tests {
             card_expand_rects: Vec::new(),
             card_hide_rects: Vec::new(),
             setting_hits: Vec::new(),
-            clicked_pin_id: None,
+            clicked_pin_ids: VecDeque::new(),
             device_actions: VecDeque::new(),
             scroll_y: 0,
             max_scroll_y: 0,

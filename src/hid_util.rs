@@ -1,9 +1,11 @@
 use crate::diagnostics::{self, IoOutcome, ProbeKey};
-use std::cell::UnsafeCell;
+use std::cell::{RefCell, UnsafeCell};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Instant;
 
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
@@ -28,6 +30,42 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows_sys::core::GUID;
+
+thread_local! {
+    static POLL_STOP: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+pub fn set_poll_stop(stop: Arc<AtomicBool>) {
+    POLL_STOP.with(|slot| *slot.borrow_mut() = Some(stop));
+}
+
+pub fn poll_stopped() -> bool {
+    POLL_STOP.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|stop| stop.load(Ordering::Relaxed))
+    })
+}
+
+fn wait_for_poll_io(event: HANDLE, timeout_ms: u32) -> u32 {
+    POLL_STOP.with(|slot| {
+        let slot = slot.borrow();
+        let Some(stop) = slot.as_ref() else {
+            return unsafe { WaitForSingleObject(event, timeout_ms) };
+        };
+        let started = Instant::now();
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return WAIT_TIMEOUT;
+            }
+            let remaining = timeout_ms.saturating_sub(started.elapsed().as_millis() as u32);
+            let wait = unsafe { WaitForSingleObject(event, remaining.min(50)) };
+            if wait != WAIT_TIMEOUT || remaining <= 50 {
+                return wait;
+            }
+        }
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct HidDeviceEntry {
@@ -271,6 +309,9 @@ impl HidHandle {
     }
 
     pub fn open_feature(path: &[u16]) -> Option<Self> {
+        if poll_stopped() {
+            return None;
+        }
         Self::opened(path, Self::metadata_handle(path))
     }
 
@@ -280,6 +321,9 @@ impl HidHandle {
     }
 
     pub fn open_read(path: &[u16], overlapped: bool) -> Option<Self> {
+        if poll_stopped() {
+            return None;
+        }
         let flags = if overlapped { FILE_FLAG_OVERLAPPED } else { 0 };
         let h = unsafe {
             CreateFileW(
@@ -296,6 +340,9 @@ impl HidHandle {
     }
 
     pub fn open_rw_overlapped(path: &[u16]) -> Option<Self> {
+        if poll_stopped() {
+            return None;
+        }
         let h = unsafe {
             CreateFileW(
                 path.as_ptr(),
@@ -316,6 +363,9 @@ impl HidHandle {
     }
 
     pub fn set_feature(&self, buf: &[u8]) -> bool {
+        if poll_stopped() {
+            return false;
+        }
         let ok = unsafe {
             HidD_SetFeature(self.raw, buf.as_ptr() as *const c_void, buf.len() as u32) != 0
         };
@@ -328,6 +378,9 @@ impl HidHandle {
     }
 
     pub fn get_feature(&self, buf: &mut [u8]) -> bool {
+        if poll_stopped() {
+            return false;
+        }
         let ok = unsafe {
             HidD_GetFeature(self.raw, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) != 0
         };
@@ -340,6 +393,9 @@ impl HidHandle {
     }
 
     pub fn get_input_report(&self, buf: &mut [u8]) -> bool {
+        if poll_stopped() {
+            return false;
+        }
         let ok = unsafe {
             HidD_GetInputReport(self.raw, buf.as_mut_ptr() as *mut c_void, buf.len() as u32) != 0
         };
@@ -356,6 +412,9 @@ impl HidHandle {
     }
 
     pub fn write_overlapped(&self, data: &[u8], timeout_ms: u32) -> bool {
+        if poll_stopped() {
+            return false;
+        }
         let result = PendingIo::new(data.to_vec()).and_then(|request| {
             let immediate = unsafe {
                 WriteFile(
@@ -391,6 +450,9 @@ impl HidHandle {
     }
 
     fn read_result(&self, buf: &mut [u8], timeout_ms: u32) -> Result<usize, IoOutcome> {
+        if poll_stopped() {
+            return Err(IoOutcome::Error);
+        }
         let result = PendingIo::new(vec![0; buf.len()]).and_then(|request| {
             let immediate = unsafe {
                 ReadFile(
@@ -471,7 +533,7 @@ impl PendingIo {
                 if GetLastError() != ERROR_IO_PENDING {
                     return Err(IoOutcome::Error);
                 }
-                let wait = WaitForSingleObject(self.event, timeout_ms);
+                let wait = wait_for_poll_io(self.event, timeout_ms);
                 if wait != WAIT_OBJECT_0 {
                     CancelIoEx(device, self.overlapped.get());
                     if WaitForSingleObject(self.event, 0) != WAIT_OBJECT_0 {
@@ -525,5 +587,30 @@ impl Drop for HidHandle {
                 CloseHandle(self.raw);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod poll_stop_tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_is_thread_local_and_interrupts_pending_waits() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let worker = std::thread::spawn(move || {
+            set_poll_stop(worker_stop);
+            let event = unsafe { CreateEventW(null(), 1, 0, null()) };
+            assert!(!event.is_null());
+            let started = Instant::now();
+            let result = wait_for_poll_io(event, 5000);
+            unsafe { CloseHandle(event) };
+            assert_eq!(result, WAIT_TIMEOUT);
+            assert!(started.elapsed() < std::time::Duration::from_secs(2));
+            assert!(poll_stopped());
+        });
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+        assert!(!poll_stopped());
     }
 }
