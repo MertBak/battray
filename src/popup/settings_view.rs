@@ -147,7 +147,7 @@ pub(super) unsafe fn paint_settings_view(
                                label: &str,
                                is_on: bool,
                                cmd_id: u32,
-                               hover: HoverBlend,
+                               hover: &HoverBlend,
                                hits: &mut Vec<HitBox>| {
             let row_rc = RECT {
                 left: pad_x,
@@ -257,7 +257,7 @@ pub(super) unsafe fn paint_settings_view(
                 } else {
                     CMD_TOGGLE_BAR
                 },
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -267,7 +267,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.menu_hide_tray_icons,
                 state.config.hide_tray_icons,
                 CMD_TOGGLE_HIDE_TRAY,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -395,7 +395,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.bar_pill_label,
                 state.config.taskbar_pill_bg,
                 CMD_TOGGLE_BAR_PILL,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -606,7 +606,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.glass_effect_label,
                 state.config.glass_effect,
                 CMD_TOGGLE_GLASS,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -616,7 +616,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.hide_sleeping_label,
                 state.config.hide_sleeping_bar,
                 CMD_TOGGLE_HIDE_SLEEPING,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -626,7 +626,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.hide_disconnected_label,
                 state.config.hide_disconnected_bar,
                 CMD_TOGGLE_HIDE_DISCONNECTED,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -636,7 +636,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.monochrome_bar_label,
                 state.config.monochrome_bar,
                 CMD_TOGGLE_MONOCHROME,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -917,7 +917,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.full_notify_label,
                 state.config.full_battery_notify,
                 CMD_TOGGLE_FULL_NOTIFY,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -927,7 +927,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.quiet_games_label,
                 state.config.quiet_in_games,
                 CMD_TOGGLE_QUIET_GAMES,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -937,7 +937,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.low_sound_label,
                 state.config.low_battery_sound,
                 CMD_TOGGLE_SOUND,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -947,7 +947,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.repeat_critical_label,
                 state.config.repeat_critical_notify,
                 CMD_TOGGLE_REPEAT_CRITICAL,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -957,7 +957,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.connect_notify_label,
                 state.config.connect_notify,
                 CMD_TOGGLE_CONNECT_NOTIFY,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -1173,7 +1173,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.hotkey_label,
                 state.hotkey_active,
                 CMD_TOGGLE_HOTKEY,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -1183,7 +1183,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.export_json_label,
                 state.config.export_status_json,
                 CMD_TOGGLE_EXPORT_JSON,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(34);
@@ -1193,7 +1193,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.menu_autostart,
                 state.autostart_on,
                 CMD_TOGGLE_AUTOSTART,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -1203,7 +1203,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.sys_battery_label,
                 state.config.show_system_battery,
                 CMD_TOGGLE_SYS_BATTERY,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);
@@ -1213,7 +1213,7 @@ pub(super) unsafe fn paint_settings_view(
                 s_tr.auto_update_label,
                 state.config.auto_check_updates,
                 CMD_TOGGLE_AUTO_UPDATE,
-                hover_blend,
+                &hover_blend,
                 &mut state.setting_hits,
             );
             y += s(32);

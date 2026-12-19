@@ -191,7 +191,7 @@
       <section class="hero">
         <div class="pill">
           <span class="dot"></span>
-          <span id="version-badge">Latest Release: v2.15.0 · Pure Rust + Win32</span>
+          <span id="version-badge">Latest Release: v2.15.1 · Pure Rust + Win32</span>
         </div>
         <h1>Wireless Battery Telemetry.<br />Zero Vendor Bloat.</h1>
         <p class="subtitle">
@@ -200,7 +200,7 @@
         <div class="cta-row">
           <a id="dl-setup" class="btn btn-primary" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download Installer (.exe)</a>
           <a id="dl-portable" class="btn" href="https://github.com/MertBak/battray/releases/latest/download/battray.exe">Portable battray.exe</a>
-          <a id="dl-zip" class="btn" href="https://github.com/MertBak/battray/releases/download/v2.15.0/battray-2.15.0-x64.zip">rustyfiles Add-on (.zip)</a>
+          <a id="dl-zip" class="btn" href="https://github.com/MertBak/battray/releases/download/v2.15.1/battray-2.15.1-x64.zip">rustyfiles Add-on (.zip)</a>
         </div>
         <div class="sub-links">
           <a id="dl-release" href="https://github.com/MertBak/battray/releases/latest">Release Notes &amp; SHA-256 Checksums</a>
@@ -213,7 +213,7 @@
       </section>
 
       <div class="metrics">
-        <div class="metric"><strong>~697.5 KB</strong><span>Standalone Binary</span></div>
+        <div class="metric"><strong id="binary-size">~1 MiB</strong><span>Standalone Binary</span></div>
         <div class="metric"><strong>8 Languages</strong><span>EN · TR · DE · ES · RU · JA · ZH</span></div>
       </div>
 
@@ -338,6 +338,10 @@ battray.exe --dump-hid</pre>
         const ver = tag.replace(/^v/, "");
         document.getElementById("version-badge").textContent = `Latest Release: ${tag} · Pure Rust + Win32`;
         document.getElementById("dl-release").href = rel.html_url;
+        const binary = (rel.assets || []).find(a => a.name === "battray.exe");
+        if (Number.isFinite(binary?.size) && binary.size > 0) {
+          document.getElementById("binary-size").textContent = Math.round(binary.size / 1024).toLocaleString("en-US") + " KiB";
+        }
         const zipAsset = (rel.assets || []).find(a => a.name.endsWith(".zip"));
         if (zipAsset) document.getElementById("dl-zip").href = zipAsset.browser_download_url;
         else document.getElementById("dl-zip").href = `https://github.com/MertBak/battray/releases/download/${tag}/battray-${ver}-x64.zip`;

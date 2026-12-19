@@ -3,7 +3,7 @@ mod motion;
 mod settings_view;
 
 use device_view::paint_devices_view;
-use motion::{CardTransition, HoverBlend, Slide, ThemeTransition};
+use motion::{CardTransition, HoverBlend, HoverTransition, Slide, ThemeTransition};
 use settings_view::paint_settings_view;
 
 use std::cell::RefCell;
@@ -319,7 +319,7 @@ struct PopupState {
     back_rect: RECT,
     bar_toggle_rect: RECT,
     tab_rects: [RECT; 3],
-    card_rects: Vec<RECT>,
+    card_pin_rects: Vec<RECT>,
     painted_device_ids: Vec<String>,
     chart_range_rect: Option<RECT>,
     chart_rect: Option<RECT>,
@@ -327,7 +327,7 @@ struct PopupState {
     motion_started: Option<Instant>,
     slide: Option<Slide>,
     card_transition: Option<CardTransition>,
-    hover_transition: Option<(HoverTarget, Instant)>,
+    hover_transition: Option<HoverTransition>,
     theme_transition: Option<ThemeTransition>,
     displayed_theme: Option<ThemeColors>,
     motion_timer_interval: u32,
@@ -385,33 +385,21 @@ impl PopupState {
     }
 
     fn hover_blend(&self) -> HoverBlend {
-        let (previous, progress) =
-            self.hover_transition
-                .map_or((self.hover, 1.0), |(previous, started)| {
-                    (
-                        previous,
-                        motion::ease(motion::progress(
-                            started,
-                            Instant::now(),
-                            motion::HOVER_DURATION,
-                        )),
-                    )
-                });
-        HoverBlend {
-            current: self.hover,
-            previous,
-            progress,
-        }
+        self.hover_transition.as_ref().map_or_else(
+            || HoverBlend::immediate(self.hover),
+            |transition| transition.blend(self.hover, Instant::now()),
+        )
     }
 
     fn set_hover(&mut self, target: HoverTarget) {
-        if target != self.hover {
-            self.hover_transition = (self.config.animations.enabled()
-                && !matches!(target, HoverTarget::ChartSample(_))
-                && !matches!(self.hover, HoverTarget::ChartSample(_)))
-            .then_some((self.hover, Instant::now()));
-            self.hover = target;
+        if motion::visual_hover(target) != motion::visual_hover(self.hover) {
+            self.hover_transition = self
+                .config
+                .animations
+                .enabled()
+                .then(|| self.hover_blend().retarget(Instant::now()));
         }
+        self.hover = target;
     }
 
     fn update_charge_motion(&mut self) {
@@ -558,9 +546,9 @@ fn tick_popup_motion(hwnd: HWND, cell: &RefCell<PopupState>) {
         }
         if !enabled
             || !state.visible
-            || state
-                .hover_transition
-                .is_some_and(|(_, start)| now.duration_since(start) >= motion::HOVER_DURATION)
+            || state.hover_transition.as_ref().is_some_and(|transition| {
+                now.saturating_duration_since(transition.start) >= motion::HOVER_DURATION
+            })
         {
             state.hover_transition = None;
         }
@@ -708,7 +696,7 @@ impl PopupWindow {
                 back_rect: zeroed(),
                 bar_toggle_rect: zeroed(),
                 tab_rects: [zeroed(); 3],
-                card_rects: Vec::new(),
+                card_pin_rects: Vec::new(),
                 painted_device_ids: Vec::new(),
                 chart_range_rect: None,
                 chart_rect: None,
@@ -1336,7 +1324,7 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
             if state.chart_rect.is_some_and(|r| pt_in_rect(&r, x, y)) {
                 return HoverTarget::ChartSample(x);
             }
-            for i in 0..state.card_rects.len() {
+            for i in 0..state.card_pin_rects.len() {
                 if let Some(Some(r)) = state.card_up_rects.get(i)
                     && pt_in_rect(r, x, y)
                 {
@@ -1372,7 +1360,7 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
                 {
                     return HoverTarget::CardIcon(i);
                 }
-                if pt_in_rect(&state.card_rects[i], x, y) {
+                if pt_in_rect(&state.card_pin_rects[i], x, y) {
                     return HoverTarget::Card(i);
                 }
             }
@@ -1994,7 +1982,7 @@ mod tests {
             back_rect: unsafe { zeroed() },
             bar_toggle_rect: unsafe { zeroed() },
             tab_rects: [unsafe { zeroed() }; 3],
-            card_rects: Vec::new(),
+            card_pin_rects: Vec::new(),
             painted_device_ids: Vec::new(),
             chart_range_rect: None,
             chart_rect: None,
@@ -2023,6 +2011,66 @@ mod tests {
             max_scroll_y: 0,
             cards_clip_top: 0,
             cards_clip_bottom: 0,
+        }
+    }
+
+    #[test]
+    fn rapid_hover_exit_and_chart_motion_preserve_fading_background() {
+        let mut state = state_fixture();
+        state.config.animations = AnimationPref::On;
+        state.set_hover(HoverTarget::SettingsBtn);
+        state.hover_transition.as_mut().unwrap().start = Instant::now() + Duration::from_secs(1);
+        let before = state.hover_blend().amount(HoverTarget::SettingsBtn);
+        state.set_hover(HoverTarget::ChartSample(100));
+        let after = state.hover_blend().amount(HoverTarget::SettingsBtn);
+        assert!((before - after).abs() < 0.1);
+        let start = state.hover_transition.as_ref().unwrap().start;
+        state.set_hover(HoverTarget::ChartSample(120));
+        assert_eq!(state.hover_transition.as_ref().unwrap().start, start);
+        state.set_hover(HoverTarget::None);
+        assert_eq!(state.hover_transition.as_ref().unwrap().start, start);
+    }
+
+    #[test]
+    fn partially_expanded_details_never_pin_the_device() {
+        let mut state = state_fixture();
+        state.config.animations = AnimationPref::On;
+        let id = "hid:mouse".to_owned();
+        state.devices.push(DeviceBattery {
+            id: id.clone(),
+            name: "Mouse".into(),
+            kind: DeviceKind::Mouse,
+            connection: crate::model::ConnectionType::Wireless24G,
+            percent: Some(72),
+            status: ChargeStatus::Discharging,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: vec![72, 71],
+            last_seen: Instant::now(),
+        });
+        state.expanded_device_id = Some(id.clone());
+        state.card_transition = Some(CardTransition {
+            from: [(id, 0.75)].into(),
+            start: Instant::now() + Duration::from_secs(2),
+        });
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            let theme = ThemeColors::for_pref(ThemePref::Dark, AccentPref::Cyan);
+            paint_devices_view(dc, 368, 420, &|v| v, &theme, &mut state);
+            let header = state.card_pin_rects[0];
+            let x = (header.left + header.right) / 2;
+            assert!(hit_test(&state, x, header.top + 20) == HoverTarget::Card(0));
+            assert!(hit_test(&state, x, header.top + 120) == HoverTarget::None);
+            state.card_transition = None;
+            paint_devices_view(dc, 368, 420, &|v| v, &theme, &mut state);
+            assert!(matches!(
+                hit_test(&state, x, header.top + 120),
+                HoverTarget::ChartSample(_)
+            ));
+            DeleteDC(dc);
         }
     }
 
@@ -2104,7 +2152,7 @@ mod tests {
             right: 108,
             bottom: 104,
         });
-        state.card_rects.push(RECT {
+        state.card_pin_rects.push(RECT {
             left: 0,
             top: 48,
             right: 310,

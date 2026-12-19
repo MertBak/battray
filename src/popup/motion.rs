@@ -43,25 +43,69 @@ impl CardTransition {
     }
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct HoverBlend {
-    pub current: HoverTarget,
-    pub previous: HoverTarget,
-    pub progress: f32,
+    levels: Vec<(HoverTarget, f32)>,
+}
+
+pub(super) struct HoverTransition {
+    from: HoverBlend,
+    pub start: Instant,
+}
+
+pub(super) fn visual_hover(target: HoverTarget) -> HoverTarget {
+    match target {
+        HoverTarget::ChartSample(_) => HoverTarget::None,
+        _ => target,
+    }
 }
 
 impl HoverBlend {
-    pub fn amount(self, target: HoverTarget) -> f32 {
+    pub fn immediate(target: HoverTarget) -> Self {
+        let mut blend = Self { levels: Vec::new() };
+        blend.add(visual_hover(target), 1.0);
+        blend
+    }
+
+    fn add(&mut self, target: HoverTarget, amount: f32) {
+        if target == HoverTarget::None || amount < 0.001 {
+            return;
+        }
+        if let Some((_, level)) = self.levels.iter_mut().find(|(key, _)| *key == target) {
+            *level = (*level + amount).min(1.0);
+        } else {
+            self.levels.push((target, amount));
+        }
+    }
+
+    pub fn amount(&self, target: HoverTarget) -> f32 {
         self.amount_for(|candidate| candidate == target)
     }
 
-    pub fn amount_for(self, matches: impl Fn(HoverTarget) -> bool) -> f32 {
-        match (matches(self.previous), matches(self.current)) {
-            (true, true) => 1.0,
-            (false, true) => self.progress,
-            (true, false) => 1.0 - self.progress,
-            _ => 0.0,
+    pub fn amount_for(&self, matches: impl Fn(HoverTarget) -> bool) -> f32 {
+        self.levels
+            .iter()
+            .filter(|(target, _)| matches(*target))
+            .map(|(_, amount)| *amount)
+            .sum::<f32>()
+            .min(1.0)
+    }
+
+    pub fn retarget(self, start: Instant) -> HoverTransition {
+        HoverTransition { from: self, start }
+    }
+}
+
+impl HoverTransition {
+    pub fn blend(&self, target: HoverTarget, now: Instant) -> HoverBlend {
+        let t = ease(progress(self.start, now, HOVER_DURATION));
+        let mut blend = HoverBlend {
+            levels: Vec::with_capacity(self.from.levels.len() + 1),
+        };
+        for &(key, amount) in &self.from.levels {
+            blend.add(key, amount * (1.0 - t));
         }
+        blend.add(visual_hover(target), t);
+        blend
     }
 }
 
@@ -106,6 +150,33 @@ impl ThemeTransition {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hover_retarget_preserves_the_current_opacity() {
+        let start = Instant::now();
+        let button = HoverTarget::SettingsBtn;
+        let first = HoverBlend::immediate(HoverTarget::None).retarget(start);
+        let midway = start + HOVER_DURATION / 4;
+        let before = first.blend(button, midway);
+        let opacity = before.amount(button);
+        assert!(opacity > 0.0 && opacity < 1.0);
+        let reverse = before.retarget(midway);
+        assert_eq!(
+            reverse.blend(HoverTarget::None, midway).amount(button),
+            opacity
+        );
+        let third = midway + HOVER_DURATION / 4;
+        let partial = reverse.blend(HoverTarget::RefreshBtn, third);
+        let old = partial.amount(button);
+        let new = partial.amount(HoverTarget::RefreshBtn);
+        let next = partial.retarget(third);
+        let blend = next.blend(button, third);
+        assert_eq!(blend.amount(button), old);
+        assert_eq!(blend.amount(HoverTarget::RefreshBtn), new);
+        assert_eq!(
+            next.blend(button, third + HOVER_DURATION).amount(button),
+            1.0
+        );
+    }
     #[test]
     fn geometry_moves_and_reaches_exact_endpoints() {
         let start = Instant::now();

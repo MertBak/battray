@@ -111,7 +111,7 @@ pub(super) unsafe fn paint_devices_view(
         let footer_top = h - s(42);
         state.cards_clip_top = header_h;
         state.cards_clip_bottom = footer_top;
-        state.card_rects.clear();
+        state.card_pin_rects.clear();
         state.painted_device_ids.clear();
         state.detail_hits.clear();
         state.chart_range_rect = None;
@@ -184,7 +184,12 @@ pub(super) unsafe fn paint_devices_view(
                     right: w - pad_x,
                     bottom: y + this_card_h,
                 };
-                state.card_rects.push(card_rc);
+                // Only the fixed portion of the card selects/pins the device.
+                // Animated details must not fall through to the pin action.
+                state.card_pin_rects.push(RECT {
+                    bottom: card_rc.top + card_h,
+                    ..card_rc
+                });
                 state.painted_device_ids.push(dev.id.clone());
 
                 let is_pinned = pinned_id == Some(dev.id.as_str());
