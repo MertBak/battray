@@ -110,6 +110,10 @@ impl AppState {
                 self.config.hide_disconnected_bar = !self.config.hide_disconnected_bar;
                 self.save_and_refresh();
             }
+            CMD_TOGGLE_ONLY_LOW_CHARGING_BAR => {
+                self.config.only_low_or_charging_bar = !self.config.only_low_or_charging_bar;
+                self.save_and_refresh();
+            }
             CMD_TOGGLE_HIDE_TRAY => {
                 self.config.hide_tray_icons = !self.config.hide_tray_icons;
                 if self.config.hide_tray_icons {
@@ -169,6 +173,24 @@ impl AppState {
             }
             CMD_CLEAR_SOUND => {
                 self.config.custom_sound_path.clear();
+                self.save_and_refresh();
+            }
+            CMD_PICK_LOW_CMD => {
+                let s = tr();
+                if let Some(path) = file_dialog::pick_open_file(
+                    hwnd,
+                    s.low_action_label,
+                    &[
+                        (s.filter_scripts, "*.ps1;*.bat;*.cmd;*.exe"),
+                        (s.filter_all, "*.*"),
+                    ],
+                ) {
+                    self.config.low_battery_command = path.to_string_lossy().to_string();
+                    self.save_and_refresh();
+                }
+            }
+            CMD_CLEAR_LOW_CMD => {
+                self.config.low_battery_command.clear();
                 self.save_and_refresh();
             }
             CMD_TEST_NOTIFY => {
@@ -293,6 +315,15 @@ impl AppState {
             }
             CMD_TOGGLE_FULL_NOTIFY => {
                 self.config.full_battery_notify = !self.config.full_battery_notify;
+                self.save_and_refresh();
+            }
+            CMD_FULL_TARGET_80 | CMD_FULL_TARGET_90 | CMD_FULL_TARGET_100 => {
+                self.config.full_battery_target = match cmd {
+                    CMD_FULL_TARGET_80 => 80,
+                    CMD_FULL_TARGET_90 => 90,
+                    _ => 100,
+                };
+                self.config.full_battery_notify = true;
                 self.save_and_refresh();
             }
             CMD_TOGGLE_QUIET_GAMES => {

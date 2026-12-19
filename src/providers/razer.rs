@@ -267,6 +267,63 @@ const KNOWN_RAZER_DEVICES: &[RazerSpec] = &[
         tx_id: 0x1F,
         connection: ConnectionType::Wireless24G,
     },
+    // Basilisk V3 X HyperSpeed / DeathAdder V2 X HyperSpeed
+    RazerSpec {
+        pid: 0x00B9,
+        name: "Razer Basilisk V3 X HyperSpeed",
+        tx_id: 0x1F,
+        connection: ConnectionType::Wireless24G,
+    },
+    RazerSpec {
+        pid: 0x009C,
+        name: "Razer DeathAdder V2 X HyperSpeed",
+        tx_id: 0x1F,
+        connection: ConnectionType::Wireless24G,
+    },
+    // BlackWidow V3 Pro / V3 Mini HyperSpeed
+    RazerSpec {
+        pid: 0x025A,
+        name: "Razer BlackWidow V3 Pro",
+        tx_id: 0x1F,
+        connection: ConnectionType::Usb,
+    },
+    RazerSpec {
+        pid: 0x025C,
+        name: "Razer BlackWidow V3 Pro",
+        tx_id: 0x1F,
+        connection: ConnectionType::Wireless24G,
+    },
+    RazerSpec {
+        pid: 0x0258,
+        name: "Razer BlackWidow V3 Mini HyperSpeed",
+        tx_id: 0x1F,
+        connection: ConnectionType::Usb,
+    },
+    RazerSpec {
+        pid: 0x0271,
+        name: "Razer BlackWidow V3 Mini HyperSpeed",
+        tx_id: 0x1F,
+        connection: ConnectionType::Wireless24G,
+    },
+    // DeathStalker V2 Pro / TKL
+    RazerSpec {
+        pid: 0x0292,
+        name: "Razer DeathStalker V2 Pro",
+        tx_id: 0x1F,
+        connection: ConnectionType::Usb,
+    },
+    RazerSpec {
+        pid: 0x0290,
+        name: "Razer DeathStalker V2 Pro",
+        tx_id: 0x1F,
+        connection: ConnectionType::Wireless24G,
+    },
+    RazerSpec {
+        pid: 0x0296,
+        name: "Razer DeathStalker V2 Pro TKL",
+        tx_id: 0x1F,
+        connection: ConnectionType::Wireless24G,
+    },
 ];
 
 fn razer_feature_response(
@@ -721,5 +778,21 @@ mod tests {
         assert_eq!(viper_serial_hash(&response, 0xFF), None);
         response[1] = 5;
         assert_eq!(viper_serial_hash(&response, 0x1F), None);
+    }
+
+    #[test]
+    fn classifies_wireless_razer_keyboards_and_mice() {
+        assert_eq!(
+            guess_razer_kind(0x0290, "Razer DeathStalker V2 Pro"),
+            DeviceKind::Keyboard
+        );
+        assert_eq!(
+            guess_razer_kind(0x025C, "Razer BlackWidow V3 Pro"),
+            DeviceKind::Keyboard
+        );
+        assert_eq!(
+            guess_razer_kind(0x00B9, "Razer Basilisk V3 X HyperSpeed"),
+            DeviceKind::Mouse
+        );
     }
 }

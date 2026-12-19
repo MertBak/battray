@@ -30,7 +30,7 @@ For a confirmation, include the BatTray version, connection mode, VID:PID if app
 
 | Brand / Ecosystem | Examples & Coverage | Telemetry Method |
 | :--- | :--- | :--- |
-| **Razer** | Viper V2/V3 Pro, DeathAdder V3 Pro, Basilisk V3 Pro, Naga, Cobra Pro, BlackShark / Barracuda | Native Razer USB HID Feature Reports (`0x1532`) |
+| **Razer** | Viper V2/V3 Pro, DeathAdder V2 X / V3 / V4 Pro, Basilisk V3 Pro / V3 X HyperSpeed, Naga, Cobra Pro, BlackWidow V3 Pro / Mini, DeathStalker V2 Pro / TKL, BlackShark / Barracuda | Native Razer USB HID Feature Reports (`0x1532`) |
 | **ASUS ROG** | Harpe Ace, Keris II Ace, Gladius III Wireless, Chakram, Azoth, Delta / Cetra | ASUS ROG USB HID (`0x0B05`) |
 | **Logitech** | G Pro X Superlight / 2, G305, G502 X, G915, G733 / G Pro X 2, MX Master / MX Keys (Bolt/Unifying/Lightspeed) | Logitech HID++ 2.0 (`0x046D`) |
 | **SteelSeries** | Aerox 3/5/9 Wireless, Rival Wireless, Arctis Nova 7 / Nova 7 Gen 2 / Pro Wireless | SteelSeries HID (`0x1038`) |

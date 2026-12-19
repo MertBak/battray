@@ -633,6 +633,16 @@ pub(super) unsafe fn paint_settings_view(
             draw_toggle_row(
                 mem_dc,
                 y,
+                s_tr.only_low_charging_bar_label,
+                state.config.only_low_or_charging_bar,
+                CMD_TOGGLE_ONLY_LOW_CHARGING_BAR,
+                &hover_blend,
+                &mut state.setting_hits,
+            );
+            y += s(34);
+            draw_toggle_row(
+                mem_dc,
+                y,
                 s_tr.monochrome_bar_label,
                 state.config.monochrome_bar,
                 CMD_TOGGLE_MONOCHROME,
@@ -911,16 +921,85 @@ pub(super) unsafe fn paint_settings_view(
                 y += s(36);
             }
 
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.full_notify_label,
-                state.config.full_battery_notify,
-                CMD_TOGGLE_FULL_NOTIFY,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(34);
+            // Charge target toggle + 80% / 90% / 100% pills
+            {
+                let row_rc = RECT {
+                    left: pad_x,
+                    top: y,
+                    right: w - pad_x,
+                    bottom: y + s(32),
+                };
+                draw_round_box(
+                    mem_dc,
+                    &row_rc,
+                    s(8),
+                    theme.card_bg,
+                    Some(theme.card_border),
+                );
+                let sw_rc = RECT {
+                    left: row_rc.right - s(46),
+                    top: row_rc.top + s(6),
+                    right: row_rc.right - s(8),
+                    bottom: row_rc.bottom - s(6),
+                };
+                let sw_idx = push_hit(
+                    &mut state.setting_hits,
+                    sw_rc,
+                    CMD_TOGGLE_FULL_NOTIFY,
+                    false,
+                );
+                draw_fluent_toggle(
+                    mem_dc,
+                    &sw_rc,
+                    state.config.full_battery_notify,
+                    hover_blend.amount(HoverTarget::SettingItem(sw_idx)),
+                    theme,
+                    s,
+                );
+
+                SelectObject(mem_dc, font_pill);
+                let mut rx = sw_rc.left - s(8);
+                for (cmd, val) in [
+                    (CMD_FULL_TARGET_100, 100u8),
+                    (CMD_FULL_TARGET_90, 90u8),
+                    (CMD_FULL_TARGET_80, 80u8),
+                ] {
+                    let pw = if val == 100 { s(38) } else { s(32) };
+                    let pr = RECT {
+                        left: rx - pw,
+                        top: row_rc.top + s(5),
+                        right: rx,
+                        bottom: row_rc.bottom - s(5),
+                    };
+                    let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                    draw_pill_btn(
+                        mem_dc,
+                        &pr,
+                        &format_percent(val),
+                        state.config.full_battery_target == val,
+                        hover_blend.amount(HoverTarget::SettingItem(idx)),
+                        theme,
+                        s,
+                    );
+                    rx = pr.left - s(3);
+                }
+
+                SelectObject(mem_dc, font_row);
+                let mut l_rc = RECT {
+                    left: row_rc.left + s(10),
+                    top: row_rc.top,
+                    right: rx - s(4),
+                    bottom: row_rc.bottom,
+                };
+                draw_text(
+                    mem_dc,
+                    s_tr.full_notify_label,
+                    &mut l_rc,
+                    theme.text_primary,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                y += s(36);
+            }
             draw_toggle_row(
                 mem_dc,
                 y,
@@ -1050,6 +1129,85 @@ pub(super) unsafe fn paint_settings_view(
                 draw_text(
                     mem_dc,
                     &sound_lbl,
+                    &mut l_rc,
+                    theme.text_primary,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+            }
+            y += s(32);
+            // Low Battery Action row (script/exe picker + reset)
+            {
+                let row_rc = RECT {
+                    left: pad_x,
+                    top: y,
+                    right: w - pad_x,
+                    bottom: y + s(28),
+                };
+                draw_round_box(
+                    mem_dc,
+                    &row_rc,
+                    s(8),
+                    theme.card_bg,
+                    Some(theme.card_border),
+                );
+                let has_cmd = !state.config.low_battery_command.trim().is_empty();
+                let cmd_lbl = if has_cmd {
+                    let trimmed = state.config.low_battery_command.trim();
+                    let short = Path::new(trimmed)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(trimmed);
+                    format!("{}: {}", s_tr.low_action_label, short)
+                } else {
+                    format!("{}: {}", s_tr.low_action_label, s_tr.low_action_none)
+                };
+                SelectObject(mem_dc, font_pill);
+                let mut rx = row_rc.right - s(8);
+                if has_cmd {
+                    let clr_rc = RECT {
+                        left: rx - s(52),
+                        top: row_rc.top + s(4),
+                        right: rx,
+                        bottom: row_rc.bottom - s(4),
+                    };
+                    let idx = push_hit(&mut state.setting_hits, clr_rc, CMD_CLEAR_LOW_CMD, false);
+                    draw_pill_btn(
+                        mem_dc,
+                        &clr_rc,
+                        s_tr.btn_reset,
+                        false,
+                        hover_blend.amount(HoverTarget::SettingItem(idx)),
+                        theme,
+                        s,
+                    );
+                    rx = clr_rc.left - s(4);
+                }
+                let brw_rc = RECT {
+                    left: rx - s(58),
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, brw_rc, CMD_PICK_LOW_CMD, true);
+                draw_pill_btn(
+                    mem_dc,
+                    &brw_rc,
+                    s_tr.btn_browse,
+                    false,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                SelectObject(mem_dc, font_row);
+                let mut l_rc = RECT {
+                    left: row_rc.left + s(10),
+                    top: row_rc.top,
+                    right: brw_rc.left - s(6),
+                    bottom: row_rc.bottom,
+                };
+                draw_text(
+                    mem_dc,
+                    &cmd_lbl,
                     &mut l_rc,
                     theme.text_primary,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,

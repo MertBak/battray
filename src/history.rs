@@ -30,6 +30,7 @@ pub struct DeviceStats {
     pub weekly_charges: u16,
     pub avg_charge_days: Option<f32>,
     pub daily_drain_pct: Option<f32>,
+    pub full_charge_hours: Option<f32>,
     pub health_trend: Option<BatteryHealthTrend>,
     pub initial_drain_pct_per_hour: Option<f32>,
     pub current_drain_pct_per_hour: Option<f32>,
@@ -691,6 +692,7 @@ impl BatteryHistory {
         let eff_rate = entry
             .drain_pct_per_hour
             .unwrap_or_else(|| Self::baseline_drain_rate(kind, name));
+        let full_charge_hours = (eff_rate > 0.0).then_some((100.0 / eff_rate).clamp(1.0, 999.0));
         let health_trend = Some(compute_health_trend(
             entry.initial_drain_pct_per_hour,
             entry.drain_pct_per_hour,
@@ -703,6 +705,7 @@ impl BatteryHistory {
             weekly_charges,
             avg_charge_days,
             daily_drain_pct: Some(eff_rate * 24.0),
+            full_charge_hours,
             health_trend,
             initial_drain_pct_per_hour: entry.initial_drain_pct_per_hour,
             current_drain_pct_per_hour: entry.drain_pct_per_hour,
@@ -1596,5 +1599,7 @@ mod tests {
             stats.avg_charge_days, None,
             "39- and 36-day-old events still report an average"
         );
+        let full_h = stats.full_charge_hours.expect("full charge hours");
+        assert!((1.0..=999.0).contains(&full_h));
     }
 }

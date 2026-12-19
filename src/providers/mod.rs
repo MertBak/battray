@@ -4,6 +4,7 @@ pub mod community;
 pub mod compx;
 pub mod controllers;
 pub mod corsair;
+pub mod custom_profiles;
 pub mod galaxy_buds;
 pub mod hyperx;
 pub mod logitech;
@@ -316,6 +317,9 @@ impl DevicePoller {
         }));
         devices.extend(poll_provider("Community", || {
             community::poll_community(&hid_devices)
+        }));
+        devices.extend(poll_provider("Custom profiles", || {
+            custom_profiles::poll_custom_profiles(&hid_devices)
         }));
         if include_system_power {
             devices.extend(poll_provider("USB power", || {

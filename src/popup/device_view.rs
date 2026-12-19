@@ -775,14 +775,26 @@ pub(super) unsafe fn paint_devices_view(
                         );
                     }
 
-                    let daily_str = match stats.and_then(|st| st.daily_drain_pct) {
-                        Some(d) => format!("~{:.0}%{}", d.min(999.0), s_tr.daily_avg_suffix),
-                        None => "—".to_string(),
+                    let daily_str = match (
+                        stats.and_then(|st| st.daily_drain_pct),
+                        stats.and_then(|st| st.full_charge_hours),
+                    ) {
+                        (Some(d), Some(full_h)) => format!(
+                            "~{:.0}%{} · ~{:.0}{}",
+                            d.min(999.0),
+                            s_tr.daily_avg_suffix,
+                            full_h.round().clamp(1.0, 999.0),
+                            s_tr.full_charge_life_unit
+                        ),
+                        (Some(d), None) => {
+                            format!("~{:.0}%{}", d.min(999.0), s_tr.daily_avg_suffix)
+                        }
+                        _ => "—".to_string(),
                     };
                     let mut left_stat = RECT {
                         left: card_rc.left + s(12),
                         top: card_rc.top + s(170),
-                        right: card_rc.left + s(124),
+                        right: card_rc.left + s(164),
                         bottom: card_rc.top + s(188),
                     };
                     draw_text(
@@ -790,7 +802,7 @@ pub(super) unsafe fn paint_devices_view(
                         &daily_str,
                         &mut left_stat,
                         theme.text_secondary,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                     );
 
                     let chg_count = stats.map(|st| st.weekly_charges).unwrap_or(0);
@@ -807,7 +819,7 @@ pub(super) unsafe fn paint_devices_view(
                         format!("{}: {}", s_tr.charges_7d_label, chg_count)
                     };
                     let mut right_stat = RECT {
-                        left: card_rc.left + s(126),
+                        left: card_rc.left + s(166),
                         top: card_rc.top + s(170),
                         right: card_rc.right - s(12),
                         bottom: card_rc.top + s(188),
@@ -817,7 +829,7 @@ pub(super) unsafe fn paint_devices_view(
                         &chg_str,
                         &mut right_stat,
                         theme.text_secondary,
-                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                     );
 
                     let trend = stats

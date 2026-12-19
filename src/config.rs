@@ -210,6 +210,7 @@ pub struct AppConfig {
     pub monochrome_bar: bool,
     pub hide_sleeping_bar: bool,
     pub hide_disconnected_bar: bool,
+    pub only_low_or_charging_bar: bool,
     pub theme: ThemePref,
     pub animations: AnimationPref,
     pub accent: AccentPref,
@@ -222,6 +223,7 @@ pub struct AppConfig {
     pub low_battery_notify: bool,
     pub low_battery_sound: bool,
     pub custom_sound_path: String,
+    pub low_battery_command: String,
     pub connect_notify: bool,
     pub repeat_critical_notify: bool,
     pub show_system_battery: bool,
@@ -229,6 +231,7 @@ pub struct AppConfig {
     pub low_battery_threshold: u8,
     pub device_thresholds: HashMap<String, u8>,
     pub full_battery_notify: bool,
+    pub full_battery_target: u8,
     pub quiet_in_games: bool,
     pub global_hotkey_enabled: bool,
     pub export_status_json: bool,
@@ -257,6 +260,7 @@ impl Default for AppConfig {
             monochrome_bar: false,
             hide_sleeping_bar: false,
             hide_disconnected_bar: false,
+            only_low_or_charging_bar: false,
             theme: ThemePref::Auto,
             animations: AnimationPref::System,
             accent: AccentPref::Auto,
@@ -269,6 +273,7 @@ impl Default for AppConfig {
             low_battery_notify: true,
             low_battery_sound: false,
             custom_sound_path: String::new(),
+            low_battery_command: String::new(),
             connect_notify: true,
             repeat_critical_notify: true,
             show_system_battery: false,
@@ -276,6 +281,7 @@ impl Default for AppConfig {
             low_battery_threshold: 20,
             device_thresholds: HashMap::new(),
             full_battery_notify: true,
+            full_battery_target: 100,
             quiet_in_games: true,
             global_hotkey_enabled: true,
             export_status_json: false,
@@ -494,6 +500,9 @@ impl AppConfig {
                 "hide_disconnected_bar" => {
                     cfg.hide_disconnected_bar = v == "1" || v.eq_ignore_ascii_case("true")
                 }
+                "only_low_or_charging_bar" => {
+                    cfg.only_low_or_charging_bar = v == "1" || v.eq_ignore_ascii_case("true")
+                }
                 "theme" => cfg.theme = ThemePref::from_str(v),
                 "animations" => cfg.animations = AnimationPref::from_str(v),
                 "accent" => cfg.accent = AccentPref::from_str(v),
@@ -538,6 +547,14 @@ impl AppConfig {
                         .trim()
                         .to_string();
                 }
+                "low_battery_command" => {
+                    cfg.low_battery_command = v
+                        .chars()
+                        .filter(|&c| c != '\r' && c != '\n')
+                        .collect::<String>()
+                        .trim()
+                        .to_string();
+                }
                 "connect_notify" => cfg.connect_notify = v == "1" || v.eq_ignore_ascii_case("true"),
                 "repeat_critical_notify" => {
                     cfg.repeat_critical_notify = v == "1" || v.eq_ignore_ascii_case("true")
@@ -562,6 +579,13 @@ impl AppConfig {
                 }
                 "full_battery_notify" => {
                     cfg.full_battery_notify = v == "1" || v.eq_ignore_ascii_case("true")
+                }
+                "full_battery_target" => {
+                    if let Ok(n) = v.parse::<u8>()
+                        && matches!(n, 80 | 90 | 100)
+                    {
+                        cfg.full_battery_target = n;
+                    }
                 }
                 "quiet_in_games" => cfg.quiet_in_games = v == "1" || v.eq_ignore_ascii_case("true"),
                 "global_hotkey_enabled" => {
@@ -698,6 +722,10 @@ impl AppConfig {
             "hide_disconnected_bar={}\n",
             u8::from(self.hide_disconnected_bar)
         ));
+        out.push_str(&format!(
+            "only_low_or_charging_bar={}\n",
+            u8::from(self.only_low_or_charging_bar)
+        ));
         out.push_str(&format!("theme={}\n", self.theme.as_str()));
         out.push_str(&format!("animations={}\n", self.animations.as_str()));
         out.push_str(&format!("accent={}\n", self.accent.as_str()));
@@ -733,6 +761,14 @@ impl AppConfig {
             .filter(|&c| c != '\r' && c != '\n')
             .collect();
         out.push_str(&format!("custom_sound_path={}\n", clean_sound.trim()));
+        let clean_cmd: String = self
+            .low_battery_command
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
+        if !clean_cmd.trim().is_empty() {
+            out.push_str(&format!("low_battery_command={}\n", clean_cmd.trim()));
+        }
         out.push_str(&format!(
             "connect_notify={}\n",
             if self.connect_notify { 1 } else { 0 }
@@ -760,6 +796,13 @@ impl AppConfig {
         out.push_str(&format!(
             "full_battery_notify={}\n",
             if self.full_battery_notify { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
+            "full_battery_target={}\n",
+            match self.full_battery_target {
+                80 | 90 | 100 => self.full_battery_target,
+                _ => 100,
+            }
         ));
         out.push_str(&format!(
             "quiet_in_games={}\n",
@@ -1361,11 +1404,14 @@ mod tests {
             monochrome_bar: true,
             hide_sleeping_bar: true,
             hide_disconnected_bar: true,
+            only_low_or_charging_bar: true,
             theme: ThemePref::Oled,
             accent: AccentPref::Purple,
             glass_effect: true,
             low_battery_sound: true,
             custom_sound_path: r"C:\Sounds\alert.wav".into(),
+            low_battery_command: r"C:\Scripts\low.ps1".into(),
+            full_battery_target: 80,
             connect_notify: false,
             repeat_critical_notify: false,
             show_system_battery: true,
@@ -1388,11 +1434,14 @@ mod tests {
         assert!(parsed.monochrome_bar);
         assert!(parsed.hide_sleeping_bar);
         assert!(parsed.hide_disconnected_bar);
+        assert!(parsed.only_low_or_charging_bar);
         assert_eq!(parsed.theme, ThemePref::Oled);
         assert_eq!(parsed.accent, AccentPref::Purple);
         assert!(parsed.glass_effect);
         assert!(parsed.low_battery_sound);
         assert_eq!(parsed.custom_sound_path, r"C:\Sounds\alert.wav");
+        assert_eq!(parsed.low_battery_command, r"C:\Scripts\low.ps1");
+        assert_eq!(parsed.full_battery_target, 80);
         assert!(!parsed.connect_notify);
         assert!(!parsed.repeat_critical_notify);
         assert!(parsed.show_system_battery);

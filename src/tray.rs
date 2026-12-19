@@ -33,6 +33,85 @@ pub fn play_alert_sound(custom_path: &str) {
     }
 }
 
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn sanitize_shell_arg(value: &str) -> String {
+    value
+        .chars()
+        .filter(|&c| !matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '"' | '\r' | '\n'))
+        .collect()
+}
+
+pub(crate) fn expand_low_battery_command(template: &str, dev: &DeviceBattery, pct: u8) -> String {
+    let safe_name = sanitize_shell_arg(&dev.name);
+    let safe_id = sanitize_shell_arg(&dev.id);
+    template
+        .replace("{device}", &safe_name)
+        .replace("{percent}", &pct.to_string())
+        .replace("{id}", &safe_id)
+}
+
+pub fn run_low_battery_command(template: &str, dev: &DeviceBattery, pct: u8) {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let trimmed = template.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let pct_str = pct.to_string();
+    let path = Path::new(trimmed);
+    let mut cmd = if path.is_file() {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        match ext.as_str() {
+            "ps1" => {
+                let mut c = Command::new("powershell.exe");
+                c.args([
+                    "-NoProfile",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    trimmed,
+                    &dev.name,
+                    &pct_str,
+                    &dev.id,
+                ]);
+                c
+            }
+            "bat" | "cmd" => {
+                let mut c = Command::new("cmd.exe");
+                c.args(["/C", trimmed, &dev.name, &pct_str, &dev.id]);
+                c
+            }
+            _ => {
+                let mut c = Command::new(path);
+                c.args([&dev.name, &pct_str, &dev.id]);
+                c
+            }
+        }
+    } else {
+        let expanded = expand_low_battery_command(trimmed, dev, pct);
+        let mut c = Command::new("cmd.exe");
+        c.args(["/C", &expanded]);
+        c
+    };
+    let _ = cmd
+        .env("BATTRAY_DEVICE", &dev.name)
+        .env("BATTRAY_PERCENT", &pct_str)
+        .env("BATTRAY_ID", &dev.id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
@@ -112,7 +191,13 @@ pub const CMD_ANIM_OFF: u32 = 1123;
 pub const CMD_TOGGLE_GLASS: u32 = 1043;
 pub const CMD_TOGGLE_HIDE_SLEEPING: u32 = 1049;
 pub const CMD_TOGGLE_HIDE_DISCONNECTED: u32 = 1119;
+pub const CMD_TOGGLE_ONLY_LOW_CHARGING_BAR: u32 = 1127;
 pub const CMD_TOGGLE_HIDE_TRAY: u32 = 1120;
+pub const CMD_FULL_TARGET_80: u32 = 1124;
+pub const CMD_FULL_TARGET_90: u32 = 1125;
+pub const CMD_FULL_TARGET_100: u32 = 1126;
+pub const CMD_PICK_LOW_CMD: u32 = 1128;
+pub const CMD_CLEAR_LOW_CMD: u32 = 1129;
 pub const CMD_SCALE_SMALL: u32 = 1090;
 pub const CMD_SCALE_NORMAL: u32 = 1091;
 pub const CMD_SCALE_LARGE: u32 = 1092;
@@ -449,6 +534,9 @@ impl TrayManager {
                         if cfg.low_battery_sound {
                             play_alert_sound(&cfg.custom_sound_path);
                         }
+                        if !cfg!(test) && !cfg.low_battery_command.trim().is_empty() {
+                            run_low_battery_command(&cfg.low_battery_command, dev, pct);
+                        }
                         fired = true;
                     }
                 }
@@ -461,16 +549,29 @@ impl TrayManager {
                 }
             }
 
-            let full =
-                dev.status == ChargeStatus::Full || (dev.is_charging() && dev.percent == Some(100));
-            if dev.is_charging() && !full {
+            let target = match cfg.full_battery_target {
+                80 | 90 | 100 => cfg.full_battery_target,
+                _ => 100,
+            };
+            let reached_target = dev.status == ChargeStatus::Full
+                || (dev.is_charging() && dev.percent.is_some_and(|pct| pct >= target));
+            if dev.is_charging() && !reached_target {
                 self.seen_charging.insert(dev.id.clone());
                 self.notified_full.remove(&dev.id);
-            } else if full && self.seen_charging.contains(&dev.id) {
+            } else if reached_target && self.seen_charging.contains(&dev.id) {
                 if !cfg.full_battery_notify {
                     self.seen_charging.remove(&dev.id);
                 } else if !quiet && !self.notified_full.contains(&dev.id) {
-                    let title = format!("{}: {}", s.full_batt_title, dev.name);
+                    let title = if target < 100 {
+                        format!(
+                            "{}: {} ({})",
+                            s.full_batt_title,
+                            dev.name,
+                            format_percent(target)
+                        )
+                    } else {
+                        format!("{}: {}", s.full_batt_title, dev.name)
+                    };
                     if send(&title, s.full_batt_body, NIIF_INFO) {
                         self.notified_full.insert(dev.id.clone());
                         self.seen_charging.remove(&dev.id);
@@ -478,7 +579,9 @@ impl TrayManager {
                     }
                 }
             } else if dev.status == ChargeStatus::Discharging
-                && dev.percent.is_none_or(|pct| pct <= 95)
+                && dev
+                    .percent
+                    .is_none_or(|pct| pct <= target.saturating_sub(5))
             {
                 self.seen_charging.remove(&dev.id);
                 self.notified_full.remove(&dev.id);
@@ -828,5 +931,64 @@ mod tests {
         mgr.observe_batteries(&[charging], &cfg, |_, _, _| true);
         cfg.low_battery_notify = true;
         assert!(mgr.observe_batteries(&[battery(9)], &cfg, |_, _, _| true));
+    }
+
+    #[test]
+    fn charge_target_80_notifies_when_charging_reaches_target_and_rearms_below_75() {
+        let mut mgr = TrayManager::new(null_mut());
+        let cfg = AppConfig {
+            connect_notify: false,
+            quiet_in_games: false,
+            low_battery_notify: false,
+            low_battery_sound: false,
+            full_battery_notify: true,
+            full_battery_target: 80,
+            ..AppConfig::default()
+        };
+        let mut dev = battery(70);
+        dev.status = ChargeStatus::Charging;
+        assert!(!mgr.observe_batteries(&[dev.clone()], &cfg, |_, _, _| true));
+
+        dev.percent = Some(80);
+        let mut titles = Vec::new();
+        assert!(mgr.observe_batteries(&[dev.clone()], &cfg, |t, _, _| {
+            titles.push(t.to_string());
+            true
+        }));
+        assert_eq!(titles.len(), 1);
+        assert!(titles[0].contains("80%"));
+
+        // Staying at 85% while still charging should not re-fire
+        dev.percent = Some(85);
+        assert!(!mgr.observe_batteries(&[dev.clone()], &cfg, |_, _, _| true));
+
+        // Discharging down to 74% rearms for the next charge cycle
+        dev.status = ChargeStatus::Discharging;
+        dev.percent = Some(74);
+        assert!(!mgr.observe_batteries(&[dev.clone()], &cfg, |_, _, _| true));
+
+        dev.status = ChargeStatus::Charging;
+        dev.percent = Some(78);
+        assert!(!mgr.observe_batteries(&[dev.clone()], &cfg, |_, _, _| true));
+
+        dev.percent = Some(81);
+        assert!(mgr.observe_batteries(&[dev], &cfg, |_, _, _| true));
+    }
+
+    #[test]
+    fn low_battery_command_expands_placeholders() {
+        let mut dev = battery(15);
+        let expanded = expand_low_battery_command(
+            "notify.exe --dev \"{device}\" --pct {percent} --id {id}",
+            &dev,
+            15,
+        );
+        assert_eq!(
+            expanded,
+            "notify.exe --dev \"Fixture\" --pct 15 --id fixture"
+        );
+        dev.name = "Mouse & calc|whoami>out".into();
+        let sanitized = expand_low_battery_command("run.cmd \"{device}\"", &dev, 15);
+        assert_eq!(sanitized, "run.cmd \"Mouse  calcwhoamiout\"");
     }
 }
