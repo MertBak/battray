@@ -115,6 +115,16 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         {
             ("DARKRIM SHADOW", Mouse, Wireless24G, Darkrim)
         }
+        (0x4C4A, 0x4558)
+            if crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_03") =>
+        {
+            (
+                "Gamepower Kai Titanium Ultra",
+                Headset,
+                Wireless24G,
+                Darkrim,
+            )
+        }
         (0x1D57, 0xFA60 | 0xFA55)
             if crate::diagnostics::interface_name(&dev.path_str) == "mi_02&col03" =>
         {
@@ -542,38 +552,64 @@ fn crc16(bytes: &[u8]) -> u16 {
     })
 }
 
-fn parse_darkrim(report: &[u8]) -> Option<Reading> {
-    let [
-        0,
-        0xFE,
-        3,
-        0x10,
-        0,
-        2,
-        0,
-        0..=1,
-        3,
-        0,
-        1,
-        1,
-        value,
-        hi,
-        lo,
-        ..,
-    ] = report
-    else {
-        return None;
-    };
-    if crc16(&report[1..13]) != u16::from_be_bytes([*hi, *lo]) {
+fn build_darkrim_request(seq: u8, sub: u8, more: u8) -> [u8; 65] {
+    let mut request = [0; 65];
+    request[1..12].copy_from_slice(&[0xFE, seq, 0x10, 0, sub, 0, more, 2, 0, 1, 0]);
+    let crc = crc16(&request[1..12]).to_be_bytes();
+    request[12..14].copy_from_slice(&crc);
+    request
+}
+
+fn parse_darkrim_seq(report: &[u8], expected_seq: u8) -> Option<Reading> {
+    if report.len() < 12
+        || report[0] != 0
+        || report[1] != 0xFE
+        || report[2] != expected_seq
+        || !matches!(report[3], 0x10 | 0x11)
+        || !matches!(report[5], 2 | 3)
+    {
         return None;
     }
-    decode_packed_percent(*value)
+    let payload_len = usize::from(u16::from_le_bytes([report[8], report[9]]));
+    if payload_len == 0 || 10 + payload_len + 2 > report.len() {
+        return None;
+    }
+    let expected_crc = u16::from_be_bytes([report[10 + payload_len], report[11 + payload_len]]);
+    if crc16(&report[1..10 + payload_len]) != expected_crc {
+        return None;
+    }
+    let payload = &report[10..10 + payload_len];
+    let mut i = 0;
+    while i + 2 <= payload.len() {
+        let t = payload[i];
+        let ln = usize::from(payload[i + 1]);
+        if i + 2 + ln > payload.len() {
+            break;
+        }
+        if t == 1 && ln >= 1 {
+            return decode_packed_percent(payload[i + 2]);
+        }
+        i += 2 + ln;
+    }
+    None
+}
+
+#[cfg(test)]
+fn parse_darkrim(report: &[u8]) -> Option<Reading> {
+    parse_darkrim_seq(report, 3)
 }
 
 fn read_darkrim(handle: &HidHandle) -> Option<Reading> {
-    let mut request = [0; 65];
-    request[1..14].copy_from_slice(&[0xFE, 3, 0x10, 0, 1, 0, 1, 2, 0, 1, 0, 0x9B, 0x15]);
-    interrupt_query(handle, &request, &mut [0; 65], 800, parse_darkrim)
+    let mut input = [0; 65];
+    for (seq, sub, more) in [(3u8, 1u8, 1u8), (0, 2, 0)] {
+        let request = build_darkrim_request(seq, sub, more);
+        if let Some(reading) = interrupt_query(handle, &request, &mut input, 450, |r| {
+            parse_darkrim_seq(r, seq)
+        }) {
+            return Some(reading);
+        }
+    }
+    None
 }
 
 fn parse_inphic(report: &[u8]) -> Option<(&'static str, Reading)> {
@@ -1511,5 +1547,46 @@ mod tests {
         retro[10] = 73;
         assert_eq!(retro_value(&retro, 0x0A, 6), Some(73));
         assert_eq!(retro_value(&retro, 0x0B, 1), None);
+    }
+
+    #[test]
+    fn darkrim_jieli_supports_kai_titanium_and_multi_tlv() {
+        let req = build_darkrim_request(3, 1, 1);
+        assert_eq!(
+            &req[1..14],
+            &[0xFE, 3, 0x10, 0, 1, 0, 1, 2, 0, 1, 0, 0x9B, 0x15]
+        );
+
+        let mut reply = [0u8; 65];
+        reply[1..16].copy_from_slice(&[
+            0xFE, 0, 0x11, 0, 2, 0, 0, 6, 0, 0x06, 0x01, 0x04, 0x01, 0x01, 0x46,
+        ]);
+        let crc = crc16(&reply[1..16]).to_be_bytes();
+        reply[16..18].copy_from_slice(&crc);
+        assert_eq!(
+            parse_darkrim_seq(&reply, 0),
+            Some((Some(70), ChargeStatus::Discharging))
+        );
+        reply[15] ^= 0x01;
+        assert_eq!(parse_darkrim_seq(&reply, 0), None);
+
+        let dev = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: r"\\?\hid#vid_4c4a&pid_4558&mi_03#test".into(),
+            vid: 0x4C4A,
+            pid: 0x4558,
+            usage_page: 0xFF02,
+            usage: 0x0002,
+            input_len: 65,
+            output_len: 65,
+            feature_len: 0,
+            product: "KAI TITANIUM ULTRA_2.4G".into(),
+            container_id: None,
+        };
+        let p = profile(&dev).expect("KAI TITANIUM ULTRA profile");
+        assert_eq!(p.name, "Gamepower Kai Titanium Ultra");
+        assert_eq!(p.kind, DeviceKind::Headset);
+        assert_eq!(p.connection, ConnectionType::Wireless24G);
+        assert!(matches!(p.protocol, Protocol::Darkrim));
     }
 }
