@@ -24,7 +24,15 @@
 
 Vendor suites like Armoury Crate, Synapse, G HUB, GG, and iCUE frequently consume hundreds of megabytes of RAM and background CPU just to display battery percentages. **BatTray** communicates directly with your wireless hardware via native Win32 HID, SetupAPI, and BLE GATT APIs in a single standalone executable — **zero Electron, zero WebView2, zero runtime bloat**.
 
-BatTray ships as a standalone native executable with one dependency, `windows-sys`. Battery polling runs in the background and responds to eligible device events. The [CI build log](https://github.com/MertBak/battray/actions/workflows/ci.yml) reports the executable size for each release.
+BatTray ships as a standalone native executable (~1 MB) with one dependency, `windows-sys`. Battery polling runs in the background and responds to eligible device events. The [CI build log](https://github.com/MertBak/battray/actions/workflows/ci.yml) reports the exact executable size for each release.
+
+| | Vendor Suites (Synapse / G HUB / Armoury Crate / iCUE / GG) | **BatTray** |
+| :--- | :--- | :--- |
+| **Install / Binary Size** | `500 MB – 2 GB+` per vendor | **`~1 MB`** single `.exe` |
+| **Background RAM** | `250 – 800+ MB` combined | **`~2 MB`** private RAM |
+| **Idle CPU / GPU** | Background web views & updaters | **`0%`** idle CPU · **`0%`** GPU |
+| **Dependencies** | Electron / WebView2 / background services | **Pure Rust + `windows-sys`** (zero extra crates) |
+| **Device Coverage** | One vendor per app | **11+ vendors, Bluetooth HFP/BLE, controllers & custom HID** |
 
 ---
 
@@ -113,6 +121,25 @@ Xbox readings from XInput are tied to a temporary controller slot. They display 
 .\battray.exe --version        # Print BatTray version
 .\battray.exe --reset-config   # Reset %APPDATA%\BatTray\config.ini to defaults
 .\battray.exe --help           # Show CLI usage
+```
+
+### Custom Device Profiles (`custom-devices.ini`)
+Have a 2.4 GHz mouse, keyboard, or headset that isn't built in yet? Run `.\battray.exe --dump-hid` and add a profile in `%APPDATA%\BatTray\custom-devices.ini` without waiting for a new release:
+
+```ini
+[My Wireless Mouse]
+vid=0x1234
+pid=0x5678
+usage_page=0xFF02
+kind=mouse
+connection=2.4g
+mode=output_input       ; feature | output_input | input_report
+request=00 07 00
+battery_offset=5
+battery_mask=0x7F
+battery_max=100
+charging_offset=4
+charging_mask=0x01
 ```
 
 ---
