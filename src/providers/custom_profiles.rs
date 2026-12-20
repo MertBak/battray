@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::config::config_path;
-use crate::hid_util::{HidDeviceEntry, HidHandle, poll_stopped};
+use crate::hid_util::{HidDeviceEntry, HidHandle, physical_id_hash, poll_stopped};
 use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -335,15 +335,45 @@ fn query_entry(
     }
 }
 
-pub fn poll_custom_profiles(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+fn claimed_physical_instances(existing: &[DeviceBattery]) -> HashSet<String> {
+    existing
+        .iter()
+        .filter(|dev| !dev.is_inactive() && dev.percent.is_some())
+        .filter_map(|dev| {
+            dev.id
+                .rsplit_once('@')
+                .map(|(_, id)| id.to_string())
+                .or_else(|| {
+                    dev.container_id
+                        .as_deref()
+                        .map(|container| format!("{:016x}", physical_id_hash(container)))
+                })
+        })
+        .collect()
+}
+
+pub fn poll_custom_profiles(
+    hid_devices: &[HidDeviceEntry],
+    existing: &[DeviceBattery],
+) -> Vec<DeviceBattery> {
     let profiles = load_custom_profiles();
+    poll_custom_profiles_with(&profiles, hid_devices, existing, query_entry)
+}
+
+fn poll_custom_profiles_with(
+    profiles: &[CustomDeviceProfile],
+    hid_devices: &[HidDeviceEntry],
+    existing: &[DeviceBattery],
+    mut query: impl FnMut(&CustomDeviceProfile, &HidDeviceEntry) -> Option<(u8, ChargeStatus)>,
+) -> Vec<DeviceBattery> {
     if profiles.is_empty() {
         return Vec::new();
     }
+    let claimed = claimed_physical_instances(existing);
     let mut results = Vec::new();
     let mut seen_keys = HashSet::new();
 
-    for profile in &profiles {
+    for profile in profiles {
         for entry in hid_devices {
             if entry.vid != profile.vid || entry.pid != profile.pid {
                 continue;
@@ -358,6 +388,10 @@ pub fn poll_custom_profiles(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery
             {
                 continue;
             }
+            let instance = format!("{:016x}", physical_id_hash(entry.physical_key()));
+            if claimed.contains(&instance) {
+                continue;
+            }
             let dedup_key = format!(
                 "{:04x}:{:04x}:{}",
                 entry.vid,
@@ -367,7 +401,7 @@ pub fn poll_custom_profiles(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery
             if seen_keys.contains(&dedup_key) {
                 continue;
             }
-            if let Some((pct, status)) = query_entry(profile, entry) {
+            if let Some((pct, status)) = query(profile, entry) {
                 seen_keys.insert(dedup_key);
                 let id = entry.stable_id(format!("custom:{:04x}:{:04x}", entry.vid, entry.pid));
                 results.push(DeviceBattery {
@@ -470,5 +504,59 @@ battery_max=10
             decode_custom_reply(&profiles[0], &[0x05, 0x00, 50]),
             Some((50, ChargeStatus::Discharging))
         );
+    }
+
+    #[test]
+    fn skips_entries_already_claimed_by_builtin_providers() {
+        let profiles =
+            parse_custom_profiles("[Custom]\nvid=0x36A7\npid=0xA880\nbattery_offset=2\n");
+        let entry = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: r"\\?\hid#vid_36a7&pid_a880&mi_02#test".into(),
+            vid: 0x36A7,
+            pid: 0xA880,
+            usage_page: 0xFFFF,
+            usage: 0x0000,
+            input_len: 0,
+            output_len: 0,
+            feature_len: 65,
+            product: "WLMOUSE".into(),
+            container_id: Some("wlmouse-cid".into()),
+        };
+        let existing = [DeviceBattery {
+            id: entry.stable_id("compx:36a7:a880".into()),
+            name: "WLMOUSE BEAST MAX 8K RECEIVER".into(),
+            kind: DeviceKind::Mouse,
+            connection: ConnectionType::Wireless24G,
+            percent: Some(80),
+            status: ChargeStatus::Discharging,
+            container_id: Some("wlmouse-cid".into()),
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
+        }];
+
+        let mut queries = 0usize;
+        let skipped = poll_custom_profiles_with(
+            &profiles,
+            std::slice::from_ref(&entry),
+            &existing,
+            |_, _| {
+                queries += 1;
+                Some((75, ChargeStatus::Discharging))
+            },
+        );
+        assert_eq!(queries, 0);
+        assert!(skipped.is_empty());
+
+        let found = poll_custom_profiles_with(&profiles, &[entry], &[], |_, _| {
+            queries += 1;
+            Some((75, ChargeStatus::Discharging))
+        });
+        assert_eq!(queries, 1);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].percent, Some(75));
     }
 }

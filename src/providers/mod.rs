@@ -318,9 +318,6 @@ impl DevicePoller {
         devices.extend(poll_provider("Community", || {
             community::poll_community(&hid_devices)
         }));
-        devices.extend(poll_provider("Custom profiles", || {
-            custom_profiles::poll_custom_profiles(&hid_devices)
-        }));
         if include_system_power {
             devices.extend(poll_provider("USB power", || {
                 power::poll_power(&hid_devices, !blocked.contains("sys:laptop"))
@@ -349,6 +346,11 @@ impl DevicePoller {
             }
             devices.push(bt);
         }
+
+        let custom = poll_provider("Custom profiles", || {
+            custom_profiles::poll_custom_profiles(&hid_devices, &devices)
+        });
+        devices.extend(custom);
 
         let standard = poll_provider("Standard HID", || {
             standard_hid::poll(&hid_devices, &devices)

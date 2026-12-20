@@ -1,4 +1,81 @@
 use super::*;
+use windows_sys::Win32::Graphics::Gdi::HFONT;
+
+fn push_hit(hits: &mut Vec<HitBox>, rect: RECT, cmd_id: u32, hides_popup: bool) -> usize {
+    let idx = hits.len();
+    hits.push(HitBox {
+        rect,
+        cmd_id,
+        hides_popup,
+    });
+    idx
+}
+
+struct SettingsTabCtx<'a, S: Fn(i32) -> i32> {
+    mem_dc: HDC,
+    w: i32,
+    pad_x: i32,
+    font_row: HFONT,
+    font_pill: HFONT,
+    s_tr: &'static crate::i18n::Strings,
+    hover_blend: HoverBlend,
+    theme: &'a ThemeColors,
+    s: &'a S,
+}
+
+impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_toggle_row(
+        &self,
+        hdc: HDC,
+        y_pos: i32,
+        label: &str,
+        is_on: bool,
+        cmd_id: u32,
+        hover: &HoverBlend,
+        hits: &mut Vec<HitBox>,
+    ) {
+        let s = self.s;
+        let theme = self.theme;
+        unsafe {
+            let row_rc = RECT {
+                left: self.pad_x,
+                top: y_pos,
+                right: self.w - self.pad_x,
+                bottom: y_pos + s(28),
+            };
+            draw_round_box(hdc, &row_rc, s(8), theme.card_bg, Some(theme.card_border));
+            SelectObject(hdc, self.font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.right - s(56),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                hdc,
+                label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            let sw_rc = RECT {
+                left: row_rc.right - s(48),
+                top: row_rc.top + s(4),
+                right: row_rc.right - s(8),
+                bottom: row_rc.bottom - s(4),
+            };
+            let hov = if cmd_id != 0 {
+                hover.amount(HoverTarget::SettingItem(push_hit(
+                    hits, row_rc, cmd_id, false,
+                )))
+            } else {
+                0.0
+            };
+            draw_fluent_toggle(hdc, &sw_rc, is_on, hov, theme, s);
+        }
+    }
+}
 
 pub(super) unsafe fn paint_settings_view(
     mem_dc: HDC,
@@ -7,7 +84,7 @@ pub(super) unsafe fn paint_settings_view(
     s: &impl Fn(i32) -> i32,
     theme: &ThemeColors,
     state: &mut PopupState,
-) {
+) -> i32 {
     unsafe {
         let font_title = create_ui_font(&state.config.ui_font, s(15), FW_SEMIBOLD as i32);
         let font_row = create_ui_font(&state.config.ui_font, s(13), FW_NORMAL as i32);
@@ -132,1372 +209,22 @@ pub(super) unsafe fn paint_settings_view(
         let saved_dc = SaveDC(mem_dc);
         IntersectClipRect(mem_dc, 0, body_top, w, body_bottom);
 
-        fn push_hit(hits: &mut Vec<HitBox>, rect: RECT, cmd_id: u32, hides_popup: bool) -> usize {
-            let idx = hits.len();
-            hits.push(HitBox {
-                rect,
-                cmd_id,
-                hides_popup,
-            });
-            idx
-        }
-
-        let draw_toggle_row = |hdc: HDC,
-                               y_pos: i32,
-                               label: &str,
-                               is_on: bool,
-                               cmd_id: u32,
-                               hover: &HoverBlend,
-                               hits: &mut Vec<HitBox>| {
-            let row_rc = RECT {
-                left: pad_x,
-                top: y_pos,
-                right: w - pad_x,
-                bottom: y_pos + s(28),
-            };
-            draw_round_box(hdc, &row_rc, s(8), theme.card_bg, Some(theme.card_border));
-            SelectObject(hdc, font_row);
-            let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: row_rc.right - s(56),
-                bottom: row_rc.bottom,
-            };
-            draw_text(
-                hdc,
-                label,
-                &mut l_rc,
-                theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            let sw_rc = RECT {
-                left: row_rc.right - s(48),
-                top: row_rc.top + s(4),
-                right: row_rc.right - s(8),
-                bottom: row_rc.bottom - s(4),
-            };
-            let hov = if cmd_id != 0 {
-                hover.amount(HoverTarget::SettingItem(push_hit(
-                    hits, row_rc, cmd_id, false,
-                )))
-            } else {
-                0.0
-            };
-            draw_fluent_toggle(hdc, &sw_rc, is_on, hov, theme, s);
+        let ctx = SettingsTabCtx {
+            mem_dc,
+            w,
+            pad_x,
+            font_row,
+            font_pill,
+            s_tr,
+            hover_blend,
+            theme,
+            s,
         };
-
-        if state.settings_tab == SettingsTab::Appearance {
-            // Keep the family names readable even if the selected font is decorative.
-            let preview_font = create_ui_font(crate::font::DEFAULT_FACE, s(12), FW_NORMAL as i32);
-            SelectObject(mem_dc, preview_font);
-            let mut label = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x - s(66),
-                bottom: y + s(26),
-            };
-            let choice = format!("{} · {}", s_tr.font_label, state.config.ui_font);
-            draw_text(
-                mem_dc,
-                &choice,
-                &mut label,
-                theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            let more = RECT {
-                left: label.right + s(4),
-                right: w - pad_x,
-                ..label
-            };
-            let more_idx = push_hit(&mut state.setting_hits, more, CMD_FONT_CHOOSE, true);
-            draw_pill_btn(
-                mem_dc,
-                &more,
-                s_tr.font_choose,
-                false,
-                hover_blend.amount(HoverTarget::SettingItem(more_idx)),
-                theme,
-                s,
-            );
-            y += s(30);
-            for (index, face) in crate::font::PRESETS.iter().enumerate() {
-                let gap = s(5);
-                let col = (index % 3) as i32;
-                let available = w - 2 * pad_x - 2 * gap;
-                let left = pad_x + col * (available / 3 + gap);
-                let top = y + (index / 3) as i32 * s(30);
-                let rect = RECT {
-                    left,
-                    right: left + available / 3,
-                    top,
-                    bottom: top + s(26),
-                };
-                let cmd = CMD_FONT_PRESET_BASE + index as u32;
-                let idx = push_hit(&mut state.setting_hits, rect, cmd, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &rect,
-                    face,
-                    state.config.ui_font.eq_ignore_ascii_case(face),
-                    hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    theme,
-                    s,
-                );
-            }
-            y += s(100);
-            SelectObject(mem_dc, font_row);
-            DeleteObject(preview_font);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.menu_taskbar_bar,
-                state.config.show_taskbar_bar,
-                if state.config.hide_tray_icons {
-                    0
-                } else {
-                    CMD_TOGGLE_BAR
-                },
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(34);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.menu_hide_tray_icons,
-                state.config.hide_tray_icons,
-                CMD_TOGGLE_HIDE_TRAY,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(34);
-            // Taskbar Style row (Full / Compact / PercentOnly)
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(30),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: row_rc.left + s(112),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    s_tr.style_label,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-                SelectObject(mem_dc, font_pill);
-                let pw = s(64);
-                let mut rx = row_rc.right - s(8);
-                for (cmd, st, lbl) in [
-                    (
-                        CMD_STYLE_PERCENT,
-                        TaskbarStyle::PercentOnly,
-                        s_tr.style_percent,
-                    ),
-                    (CMD_STYLE_COMPACT, TaskbarStyle::Compact, s_tr.style_compact),
-                    (CMD_STYLE_FULL, TaskbarStyle::Full, s_tr.style_full),
-                ] {
-                    let pr = RECT {
-                        left: rx - pw,
-                        top: row_rc.top + s(4),
-                        right: rx,
-                        bottom: row_rc.bottom - s(4),
-                    };
-                    let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                    draw_pill_btn(
-                        mem_dc,
-                        &pr,
-                        lbl,
-                        state.config.taskbar_style == st,
-                        hover_blend.amount(HoverTarget::SettingItem(idx)),
-                        theme,
-                        s,
-                    );
-                    rx = pr.left - s(4);
-                }
-                y += s(34);
-            }
-            // Bar Scale row (Small / Normal / Large)
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(28),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: row_rc.left + s(112),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    s_tr.scale_label,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-                SelectObject(mem_dc, font_pill);
-                let pw = s(56);
-                let mut rx = row_rc.right - s(8);
-                for (cmd, sc, lbl) in [
-                    (CMD_SCALE_LARGE, TaskbarScale::Large, s_tr.scale_large),
-                    (CMD_SCALE_NORMAL, TaskbarScale::Normal, s_tr.scale_normal),
-                    (CMD_SCALE_SMALL, TaskbarScale::Small, s_tr.scale_small),
-                ] {
-                    let pr = RECT {
-                        left: rx - pw,
-                        top: row_rc.top + s(4),
-                        right: rx,
-                        bottom: row_rc.bottom - s(4),
-                    };
-                    let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                    draw_pill_btn(
-                        mem_dc,
-                        &pr,
-                        lbl,
-                        state.config.taskbar_scale == sc,
-                        hover_blend.amount(HoverTarget::SettingItem(idx)),
-                        theme,
-                        s,
-                    );
-                    rx = pr.left - s(4);
-                }
-                y += s(32);
-            }
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.bar_pill_label,
-                state.config.taskbar_pill_bg,
-                CMD_TOGGLE_BAR_PILL,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(32);
-            // Theme row (Auto / Dark / Light / OLED)
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(30),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: row_rc.left + s(100),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    s_tr.theme_label,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-                SelectObject(mem_dc, font_pill);
-                let pw = s(50);
-                let mut rx = row_rc.right - s(8);
-                for (cmd, pref, lbl) in [
-                    (CMD_THEME_OLED, ThemePref::Oled, s_tr.theme_oled),
-                    (CMD_THEME_LIGHT, ThemePref::Light, s_tr.theme_light),
-                    (CMD_THEME_DARK, ThemePref::Dark, s_tr.theme_dark),
-                    (CMD_THEME_AUTO, ThemePref::Auto, s_tr.theme_auto),
-                ] {
-                    let pr = RECT {
-                        left: rx - pw,
-                        top: row_rc.top + s(4),
-                        right: rx,
-                        bottom: row_rc.bottom - s(4),
-                    };
-                    let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                    draw_pill_btn(
-                        mem_dc,
-                        &pr,
-                        lbl,
-                        state.config.theme == pref,
-                        hover_blend.amount(HoverTarget::SettingItem(idx)),
-                        theme,
-                        s,
-                    );
-                    rx = pr.left - s(4);
-                }
-                y += s(34);
-            }
-            // Animation preference (system / on / off).
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(30),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_row);
-                let mut label = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: row_rc.right - s(180),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    s_tr.animations_label,
-                    &mut label,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-                SelectObject(mem_dc, font_pill);
-                let mut right = row_rc.right - s(8);
-                for (cmd, pref, name) in [
-                    (
-                        crate::tray::CMD_ANIM_OFF,
-                        AnimationPref::Off,
-                        s_tr.animations_off,
-                    ),
-                    (
-                        crate::tray::CMD_ANIM_ON,
-                        AnimationPref::On,
-                        s_tr.animations_on,
-                    ),
-                    (
-                        crate::tray::CMD_ANIM_SYSTEM,
-                        AnimationPref::System,
-                        s_tr.animations_system,
-                    ),
-                ] {
-                    let rect = RECT {
-                        left: right - s(53),
-                        right,
-                        top: row_rc.top + s(4),
-                        bottom: row_rc.bottom - s(4),
-                    };
-                    let idx = push_hit(&mut state.setting_hits, rect, cmd, false);
-                    draw_pill_btn(
-                        mem_dc,
-                        &rect,
-                        name,
-                        state.config.animations == pref,
-                        hover_blend.amount(HoverTarget::SettingItem(idx)),
-                        theme,
-                        s,
-                    );
-                    right = rect.left - s(4);
-                }
-                y += s(34);
-            }
-            // Accent row (Auto / Cyan / Purple / Green / Orange / Rose)
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(30),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: row_rc.left + s(112),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    s_tr.accent_label,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-                let d = s(18);
-                let mut rx = row_rc.right - s(8);
-                let auto_rgb = resolve_accent_rgb(AccentPref::Auto, theme.light);
-                for (cmd, apref, (sr, sg, sb)) in [
-                    (CMD_ACCENT_ROSE, AccentPref::Rose, (251u8, 113u8, 133u8)),
-                    (CMD_ACCENT_ORANGE, AccentPref::Orange, (251, 146, 60)),
-                    (CMD_ACCENT_GREEN, AccentPref::Green, (74, 222, 128)),
-                    (CMD_ACCENT_PURPLE, AccentPref::Purple, (167, 139, 250)),
-                    (CMD_ACCENT_CYAN, AccentPref::Cyan, (56, 189, 248)),
-                    (CMD_ACCENT_AUTO, AccentPref::Auto, auto_rgb),
-                ] {
-                    let pr = RECT {
-                        left: rx - d,
-                        top: row_rc.top + (row_rc.bottom - row_rc.top - d) / 2,
-                        right: rx,
-                        bottom: row_rc.top + (row_rc.bottom - row_rc.top - d) / 2 + d,
-                    };
-                    let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                    let active = state.config.accent == apref;
-                    let hovered = hover_blend.amount(HoverTarget::SettingItem(idx));
-                    let border_col = if active {
-                        theme.text_primary
-                    } else {
-                        blend_color(theme.card_border, theme.text_secondary, hovered)
-                    };
-                    let pen = CreatePen(
-                        PS_SOLID,
-                        if active || hovered > 0.5 {
-                            s(2).max(2)
-                        } else {
-                            1
-                        },
-                        border_col,
-                    );
-                    let brush = CreateSolidBrush(rgb(sr, sg, sb));
-                    let old_pen = SelectObject(mem_dc, pen);
-                    let old_brush = SelectObject(mem_dc, brush);
-                    Ellipse(mem_dc, pr.left, pr.top, pr.right, pr.bottom);
-                    SelectObject(mem_dc, old_brush);
-                    SelectObject(mem_dc, old_pen);
-                    DeleteObject(brush);
-                    DeleteObject(pen);
-                    rx = pr.left - s(6);
-                }
-                y += s(34);
-            }
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.glass_effect_label,
-                state.config.glass_effect,
-                CMD_TOGGLE_GLASS,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(34);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.hide_sleeping_label,
-                state.config.hide_sleeping_bar,
-                CMD_TOGGLE_HIDE_SLEEPING,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(34);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.hide_disconnected_label,
-                state.config.hide_disconnected_bar,
-                CMD_TOGGLE_HIDE_DISCONNECTED,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(34);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.only_low_charging_bar_label,
-                state.config.only_low_or_charging_bar,
-                CMD_TOGGLE_ONLY_LOW_CHARGING_BAR,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(34);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.monochrome_bar_label,
-                state.config.monochrome_bar,
-                CMD_TOGGLE_MONOCHROME,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(34);
-
-            // Position row (Right / Left)
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(30),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: row_rc.right - s(130),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    s_tr.pos_label,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                );
-                SelectObject(mem_dc, font_pill);
-                let pw = s(54);
-                let r_pill = RECT {
-                    left: row_rc.right - s(8) - pw,
-                    top: row_rc.top + s(4),
-                    right: row_rc.right - s(8),
-                    bottom: row_rc.bottom - s(4),
-                };
-                let l_pill = RECT {
-                    left: r_pill.left - s(4) - pw,
-                    top: r_pill.top,
-                    right: r_pill.left - s(4),
-                    bottom: r_pill.bottom,
-                };
-                let li = push_hit(&mut state.setting_hits, l_pill, CMD_POS_LEFT, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &l_pill,
-                    s_tr.pos_left,
-                    state.config.taskbar_position == TaskbarPosition::Left,
-                    hover_blend.amount(HoverTarget::SettingItem(li)),
-                    theme,
-                    s,
-                );
-                let ri = push_hit(&mut state.setting_hits, r_pill, CMD_POS_RIGHT, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &r_pill,
-                    s_tr.pos_right,
-                    state.config.taskbar_position == TaskbarPosition::Right,
-                    hover_blend.amount(HoverTarget::SettingItem(ri)),
-                    theme,
-                    s,
-                );
-                y += s(34);
-            }
-
-            // Position Offset row (-40 / -20 / 0 / +20 / +40)
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(30),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: row_rc.left + s(128),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    s_tr.offset_label,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-                SelectObject(mem_dc, font_pill);
-                let pw = s(36);
-                let mut rx = row_rc.right - s(8);
-                for (cmd, val, lbl) in [
-                    (CMD_OFFSET_P40, 40i32, "+40"),
-                    (CMD_OFFSET_P20, 20, "+20"),
-                    (CMD_OFFSET_0, 0, "0"),
-                    (CMD_OFFSET_M20, -20, "-20"),
-                    (CMD_OFFSET_M40, -40, "-40"),
-                ] {
-                    let pr = RECT {
-                        left: rx - pw,
-                        top: row_rc.top + s(4),
-                        right: rx,
-                        bottom: row_rc.bottom - s(4),
-                    };
-                    let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                    draw_pill_btn(
-                        mem_dc,
-                        &pr,
-                        lbl,
-                        state.config.taskbar_offset_px == val,
-                        hover_blend.amount(HoverTarget::SettingItem(idx)),
-                        theme,
-                        s,
-                    );
-                    rx = pr.left - s(4);
-                }
-                y += s(34);
-            }
-
-            // Monitor row (only when multi-monitor)
-            if state.monitor_count > 1 {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(if state.monitor_count > 4 { 58 } else { 30 }),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: row_rc.right - s(160),
-                    bottom: row_rc.top + s(30),
-                };
-                draw_text(
-                    mem_dc,
-                    s_tr.monitor_label,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                );
-                SelectObject(mem_dc, font_pill);
-                let mcount = state
-                    .monitor_count
-                    .min((CMD_MONITOR_MAX - CMD_MONITOR_BASE + 1) as usize);
-                let gap = s(4);
-                let right = row_rc.right - s(8);
-                let left = (row_rc.left + s(110)).min(right - s(96));
-                let bw = (right - left - 3 * gap) / 4;
-                for m in 0..mcount {
-                    let bx = left + (m % 4) as i32 * (bw + gap);
-                    let by = row_rc.top + s(4) + (m / 4) as i32 * s(28);
-                    let pr = RECT {
-                        left: bx,
-                        right: bx + bw,
-                        top: by,
-                        bottom: by + s(22),
-                    };
-                    let lbl = if m == 0 && bw >= s(52) {
-                        s_tr.monitor_primary.to_owned()
-                    } else {
-                        (m + 1).to_string()
-                    };
-                    let idx = push_hit(
-                        &mut state.setting_hits,
-                        pr,
-                        CMD_MONITOR_BASE + m as u32,
-                        false,
-                    );
-                    draw_pill_btn(
-                        mem_dc,
-                        &pr,
-                        &lbl,
-                        state.config.taskbar_monitor as usize == m,
-                        hover_blend.amount(HoverTarget::SettingItem(idx)),
-                        theme,
-                        s,
-                    );
-                }
-            }
-        } else if state.settings_tab == SettingsTab::Notifications {
-            // Low battery toggle + threshold pills
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(32),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: row_rc.left + s(136),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    s_tr.menu_low_notify_root,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-
-                let sw_rc = RECT {
-                    left: row_rc.right - s(46),
-                    top: row_rc.top + s(6),
-                    right: row_rc.right - s(8),
-                    bottom: row_rc.bottom - s(6),
-                };
-                let sw_idx = push_hit(&mut state.setting_hits, sw_rc, CMD_TOGGLE_NOTIFY, false);
-                draw_fluent_toggle(
-                    mem_dc,
-                    &sw_rc,
-                    state.config.low_battery_notify,
-                    hover_blend.amount(HoverTarget::SettingItem(sw_idx)),
-                    theme,
-                    s,
-                );
-
-                SelectObject(mem_dc, font_pill);
-                let mut rx = sw_rc.left - s(8);
-                for (cmd, val) in [
-                    (CMD_LOW_THRESH_30, 30u8),
-                    (CMD_LOW_THRESH_20, 20u8),
-                    (CMD_LOW_THRESH_15, 15u8),
-                    (CMD_LOW_THRESH_10, 10u8),
-                ] {
-                    let pr = RECT {
-                        left: rx - s(32),
-                        top: row_rc.top + s(5),
-                        right: rx,
-                        bottom: row_rc.bottom - s(5),
-                    };
-                    let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                    draw_pill_btn(
-                        mem_dc,
-                        &pr,
-                        &format_percent(val),
-                        state.config.low_battery_threshold == val,
-                        hover_blend.amount(HoverTarget::SettingItem(idx)),
-                        theme,
-                        s,
-                    );
-                    rx = pr.left - s(3);
-                }
-                y += s(36);
-            }
-
-            // Charge target toggle + 80% / 90% / 100% pills
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(32),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                let sw_rc = RECT {
-                    left: row_rc.right - s(46),
-                    top: row_rc.top + s(6),
-                    right: row_rc.right - s(8),
-                    bottom: row_rc.bottom - s(6),
-                };
-                let sw_idx = push_hit(
-                    &mut state.setting_hits,
-                    sw_rc,
-                    CMD_TOGGLE_FULL_NOTIFY,
-                    false,
-                );
-                draw_fluent_toggle(
-                    mem_dc,
-                    &sw_rc,
-                    state.config.full_battery_notify,
-                    hover_blend.amount(HoverTarget::SettingItem(sw_idx)),
-                    theme,
-                    s,
-                );
-
-                SelectObject(mem_dc, font_pill);
-                let mut rx = sw_rc.left - s(8);
-                for (cmd, val) in [
-                    (CMD_FULL_TARGET_100, 100u8),
-                    (CMD_FULL_TARGET_90, 90u8),
-                    (CMD_FULL_TARGET_80, 80u8),
-                ] {
-                    let pw = if val == 100 { s(38) } else { s(32) };
-                    let pr = RECT {
-                        left: rx - pw,
-                        top: row_rc.top + s(5),
-                        right: rx,
-                        bottom: row_rc.bottom - s(5),
-                    };
-                    let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                    draw_pill_btn(
-                        mem_dc,
-                        &pr,
-                        &format_percent(val),
-                        state.config.full_battery_target == val,
-                        hover_blend.amount(HoverTarget::SettingItem(idx)),
-                        theme,
-                        s,
-                    );
-                    rx = pr.left - s(3);
-                }
-
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: rx - s(4),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    s_tr.full_notify_label,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-                y += s(36);
-            }
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.quiet_games_label,
-                state.config.quiet_in_games,
-                CMD_TOGGLE_QUIET_GAMES,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(34);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.low_sound_label,
-                state.config.low_battery_sound,
-                CMD_TOGGLE_SOUND,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(32);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.repeat_critical_label,
-                state.config.repeat_critical_notify,
-                CMD_TOGGLE_REPEAT_CRITICAL,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(32);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.connect_notify_label,
-                state.config.connect_notify,
-                CMD_TOGGLE_CONNECT_NOTIFY,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(32);
-            // Custom Sound row (.wav picker + reset)
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(28),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                let has_custom = !state.config.custom_sound_path.trim().is_empty();
-                let sound_lbl = if has_custom {
-                    let fname = Path::new(state.config.custom_sound_path.trim())
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("custom.wav");
-                    format!("{}: {}", s_tr.custom_sound_label, fname)
-                } else {
-                    format!("{}: {}", s_tr.custom_sound_label, s_tr.sound_default)
-                };
-                SelectObject(mem_dc, font_pill);
-                let mut rx = row_rc.right - s(8);
-                if has_custom {
-                    let clr_rc = RECT {
-                        left: rx - s(52),
-                        top: row_rc.top + s(4),
-                        right: rx,
-                        bottom: row_rc.bottom - s(4),
-                    };
-                    let idx = push_hit(&mut state.setting_hits, clr_rc, CMD_CLEAR_SOUND, false);
-                    draw_pill_btn(
-                        mem_dc,
-                        &clr_rc,
-                        s_tr.btn_reset,
-                        false,
-                        hover_blend.amount(HoverTarget::SettingItem(idx)),
-                        theme,
-                        s,
-                    );
-                    rx = clr_rc.left - s(4);
-                }
-                let brw_rc = RECT {
-                    left: rx - s(58),
-                    top: row_rc.top + s(4),
-                    right: rx,
-                    bottom: row_rc.bottom - s(4),
-                };
-                let idx = push_hit(&mut state.setting_hits, brw_rc, CMD_PICK_SOUND, true);
-                draw_pill_btn(
-                    mem_dc,
-                    &brw_rc,
-                    s_tr.btn_browse,
-                    false,
-                    hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    theme,
-                    s,
-                );
-                rx = brw_rc.left - s(4);
-                let tst_rc = RECT {
-                    left: rx - s(56),
-                    top: row_rc.top + s(4),
-                    right: rx,
-                    bottom: row_rc.bottom - s(4),
-                };
-                let tidx = push_hit(&mut state.setting_hits, tst_rc, CMD_TEST_NOTIFY, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &tst_rc,
-                    s_tr.btn_test,
-                    false,
-                    hover_blend.amount(HoverTarget::SettingItem(tidx)),
-                    theme,
-                    s,
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: tst_rc.left - s(6),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    &sound_lbl,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-            }
-            y += s(32);
-            // Low Battery Action row (script/exe picker + reset)
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(28),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                let has_cmd = !state.config.low_battery_command.trim().is_empty();
-                let cmd_lbl = if has_cmd {
-                    let trimmed = state.config.low_battery_command.trim();
-                    let short = Path::new(trimmed)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(trimmed);
-                    format!("{}: {}", s_tr.low_action_label, short)
-                } else {
-                    format!("{}: {}", s_tr.low_action_label, s_tr.low_action_none)
-                };
-                SelectObject(mem_dc, font_pill);
-                let mut rx = row_rc.right - s(8);
-                if has_cmd {
-                    let clr_rc = RECT {
-                        left: rx - s(52),
-                        top: row_rc.top + s(4),
-                        right: rx,
-                        bottom: row_rc.bottom - s(4),
-                    };
-                    let idx = push_hit(&mut state.setting_hits, clr_rc, CMD_CLEAR_LOW_CMD, false);
-                    draw_pill_btn(
-                        mem_dc,
-                        &clr_rc,
-                        s_tr.btn_reset,
-                        false,
-                        hover_blend.amount(HoverTarget::SettingItem(idx)),
-                        theme,
-                        s,
-                    );
-                    rx = clr_rc.left - s(4);
-                }
-                let brw_rc = RECT {
-                    left: rx - s(58),
-                    top: row_rc.top + s(4),
-                    right: rx,
-                    bottom: row_rc.bottom - s(4),
-                };
-                let idx = push_hit(&mut state.setting_hits, brw_rc, CMD_PICK_LOW_CMD, true);
-                draw_pill_btn(
-                    mem_dc,
-                    &brw_rc,
-                    s_tr.btn_browse,
-                    false,
-                    hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    theme,
-                    s,
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: brw_rc.left - s(6),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    &cmd_lbl,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-            }
-        } else {
-            // Refresh interval pills
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(30),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: row_rc.left + s(138),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    s_tr.menu_interval,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-                SelectObject(mem_dc, font_pill);
-                let mut rx = row_rc.right - s(8);
-                for (cmd, secs, lbl) in [
-                    (CMD_INTERVAL_300, 300u64, s_tr.interval_short_300),
-                    (CMD_INTERVAL_180, 180u64, s_tr.interval_short_180),
-                    (CMD_INTERVAL_60, 60u64, s_tr.interval_short_60),
-                    (CMD_INTERVAL_30, 30u64, s_tr.interval_short_30),
-                ] {
-                    let pr = RECT {
-                        // Wide enough for "300秒" in every built-in font at 96 DPI.
-                        left: rx - s(INTERVAL_PILL_W),
-                        top: row_rc.top + s(4),
-                        right: rx,
-                        bottom: row_rc.bottom - s(4),
-                    };
-                    let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                    draw_pill_btn(
-                        mem_dc,
-                        &pr,
-                        lbl,
-                        state.config.poll_interval_secs == secs,
-                        hover_blend.amount(HoverTarget::SettingItem(idx)),
-                        theme,
-                        s,
-                    );
-                    rx = pr.left - s(4);
-                }
-                y += s(34);
-            }
-
-            // Language pills (Auto + 7 languages)
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(30),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_pill);
-                let langs = [
-                    (CMD_LANG_AUTO, LangPref::Auto, s_tr.lang_auto_short),
-                    (CMD_LANG_TR, LangPref::Tr, "TR"),
-                    (CMD_LANG_EN, LangPref::En, "EN"),
-                    (CMD_LANG_DE, LangPref::De, "DE"),
-                    (CMD_LANG_ES, LangPref::Es, "ES"),
-                    (CMD_LANG_RU, LangPref::Ru, "RU"),
-                    (CMD_LANG_JA, LangPref::Ja, "JA"),
-                    (CMD_LANG_ZH, LangPref::Zh, "ZH"),
-                ];
-                let inner_w = (row_rc.right - row_rc.left - s(12)).max(100);
-                let gap = s(3);
-                let pill_w = (inner_w - gap * (langs.len() as i32 - 1)) / langs.len() as i32;
-                let mut lx = row_rc.left + s(6);
-                for (cmd, pref, lbl) in langs {
-                    let pr = RECT {
-                        left: lx,
-                        top: row_rc.top + s(4),
-                        right: lx + pill_w,
-                        bottom: row_rc.bottom - s(4),
-                    };
-                    let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                    draw_pill_btn(
-                        mem_dc,
-                        &pr,
-                        lbl,
-                        state.config.language == pref,
-                        hover_blend.amount(HoverTarget::SettingItem(idx)),
-                        theme,
-                        s,
-                    );
-                    lx += pill_w + gap;
-                }
-                y += s(34);
-            }
-
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.hotkey_label,
-                state.hotkey_active,
-                CMD_TOGGLE_HOTKEY,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(34);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.export_json_label,
-                state.config.export_status_json,
-                CMD_TOGGLE_EXPORT_JSON,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(34);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.menu_autostart,
-                state.autostart_on,
-                CMD_TOGGLE_AUTOSTART,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(32);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.sys_battery_label,
-                state.config.show_system_battery,
-                CMD_TOGGLE_SYS_BATTERY,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(32);
-            draw_toggle_row(
-                mem_dc,
-                y,
-                s_tr.auto_update_label,
-                state.config.auto_check_updates,
-                CMD_TOGGLE_AUTO_UPDATE,
-                &hover_blend,
-                &mut state.setting_hits,
-            );
-            y += s(32);
-            // Config Backup row (Export / Import)
-            {
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(28),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: row_rc.right - s(156),
-                    bottom: row_rc.bottom,
-                };
-                draw_text(
-                    mem_dc,
-                    s_tr.backup_label,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-                SelectObject(mem_dc, font_pill);
-                let pw = s(68);
-                let imp_rc = RECT {
-                    left: row_rc.right - s(8) - pw,
-                    top: row_rc.top + s(4),
-                    right: row_rc.right - s(8),
-                    bottom: row_rc.bottom - s(4),
-                };
-                let exp_rc = RECT {
-                    left: imp_rc.left - s(4) - pw,
-                    top: imp_rc.top,
-                    right: imp_rc.left - s(4),
-                    bottom: imp_rc.bottom,
-                };
-                let ei = push_hit(&mut state.setting_hits, exp_rc, CMD_EXPORT_CONFIG, true);
-                draw_pill_btn(
-                    mem_dc,
-                    &exp_rc,
-                    s_tr.btn_export,
-                    false,
-                    hover_blend.amount(HoverTarget::SettingItem(ei)),
-                    theme,
-                    s,
-                );
-                let ii = push_hit(&mut state.setting_hits, imp_rc, CMD_IMPORT_CONFIG, true);
-                draw_pill_btn(
-                    mem_dc,
-                    &imp_rc,
-                    s_tr.btn_import,
-                    false,
-                    hover_blend.amount(HoverTarget::SettingItem(ii)),
-                    theme,
-                    s,
-                );
-            }
-            if !state.config.hidden_devices.is_empty() {
-                y += s(32);
-                let row_rc = RECT {
-                    left: pad_x,
-                    top: y,
-                    right: w - pad_x,
-                    bottom: y + s(28),
-                };
-                draw_round_box(
-                    mem_dc,
-                    &row_rc,
-                    s(8),
-                    theme.card_bg,
-                    Some(theme.card_border),
-                );
-                SelectObject(mem_dc, font_pill);
-                let btn_w = s(106);
-                let show_rc = RECT {
-                    left: row_rc.right - s(8) - btn_w,
-                    top: row_rc.top + s(4),
-                    right: row_rc.right - s(8),
-                    bottom: row_rc.bottom - s(4),
-                };
-                let si = push_hit(
-                    &mut state.setting_hits,
-                    show_rc,
-                    CMD_UNHIDE_ALL_DEVICES,
-                    false,
-                );
-                draw_pill_btn(
-                    mem_dc,
-                    &show_rc,
-                    s_tr.btn_show_all,
-                    false,
-                    hover_blend.amount(HoverTarget::SettingItem(si)),
-                    theme,
-                    s,
-                );
-                SelectObject(mem_dc, font_row);
-                let mut l_rc = RECT {
-                    left: row_rc.left + s(10),
-                    top: row_rc.top,
-                    right: show_rc.left - s(6),
-                    bottom: row_rc.bottom,
-                };
-                let hid_lbl = format!(
-                    "{}: {}",
-                    s_tr.hidden_devices_label,
-                    state.config.hidden_devices.len()
-                );
-                draw_text(
-                    mem_dc,
-                    &hid_lbl,
-                    &mut l_rc,
-                    theme.text_primary,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-            }
-        }
+        let content_bottom = match state.settings_tab {
+            SettingsTab::Appearance => paint_appearance_tab(&ctx, state, y),
+            SettingsTab::Notifications => paint_notifications_tab(&ctx, state, y),
+            SettingsTab::System => paint_system_tab(&ctx, state, y),
+        };
 
         RestoreDC(mem_dc, saved_dc);
         // Keep hit boxes in the visible portion of the scrollable settings.
@@ -1506,6 +233,1418 @@ pub(super) unsafe fn paint_settings_view(
             hit.rect.bottom = hit.rect.bottom.min(body_bottom);
         }
 
+        paint_settings_footer(&ctx, h, state);
+
+        SelectObject(mem_dc, old_font);
+        DeleteObject(font_title);
+        DeleteObject(font_row);
+        DeleteObject(font_pill);
+        DeleteObject(font_sym);
+        content_bottom + state.scroll_y
+    }
+}
+
+unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    state: &mut PopupState,
+    mut y: i32,
+) -> i32 {
+    let &SettingsTabCtx {
+        mem_dc,
+        w,
+        pad_x,
+        font_row,
+        font_pill,
+        s_tr,
+        ref hover_blend,
+        theme,
+        s,
+    } = ctx;
+    let draw_toggle_row = |hdc, y_pos, label, is_on, cmd_id, hover, hits: &mut Vec<HitBox>| unsafe {
+        ctx.draw_toggle_row(hdc, y_pos, label, is_on, cmd_id, hover, hits);
+    };
+    unsafe {
+        // Keep the family names readable even if the selected font is decorative.
+        let preview_font = create_ui_font(crate::font::DEFAULT_FACE, s(12), FW_NORMAL as i32);
+        SelectObject(mem_dc, preview_font);
+        let mut label = RECT {
+            left: pad_x,
+            top: y,
+            right: w - pad_x - s(66),
+            bottom: y + s(26),
+        };
+        let choice = format!("{} · {}", s_tr.font_label, state.config.ui_font);
+        draw_text(
+            mem_dc,
+            &choice,
+            &mut label,
+            theme.text_primary,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        let more = RECT {
+            left: label.right + s(4),
+            right: w - pad_x,
+            ..label
+        };
+        let more_idx = push_hit(&mut state.setting_hits, more, CMD_FONT_CHOOSE, true);
+        draw_pill_btn(
+            mem_dc,
+            &more,
+            s_tr.font_choose,
+            false,
+            hover_blend.amount(HoverTarget::SettingItem(more_idx)),
+            theme,
+            s,
+        );
+        y += s(30);
+        for (index, face) in crate::font::PRESETS.iter().enumerate() {
+            let gap = s(5);
+            let col = (index % 3) as i32;
+            let available = w - 2 * pad_x - 2 * gap;
+            let left = pad_x + col * (available / 3 + gap);
+            let top = y + (index / 3) as i32 * s(30);
+            let rect = RECT {
+                left,
+                right: left + available / 3,
+                top,
+                bottom: top + s(26),
+            };
+            let cmd = CMD_FONT_PRESET_BASE + index as u32;
+            let idx = push_hit(&mut state.setting_hits, rect, cmd, false);
+            draw_pill_btn(
+                mem_dc,
+                &rect,
+                face,
+                state.config.ui_font.eq_ignore_ascii_case(face),
+                hover_blend.amount(HoverTarget::SettingItem(idx)),
+                theme,
+                s,
+            );
+        }
+        y += s(100);
+        SelectObject(mem_dc, font_row);
+        DeleteObject(preview_font);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.menu_taskbar_bar,
+            state.config.show_taskbar_bar,
+            if state.config.hide_tray_icons {
+                0
+            } else {
+                CMD_TOGGLE_BAR
+            },
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.menu_hide_tray_icons,
+            state.config.hide_tray_icons,
+            CMD_TOGGLE_HIDE_TRAY,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        // Taskbar Style row (Full / Compact / PercentOnly)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(112),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.style_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let pw = s(64);
+            let mut rx = row_rc.right - s(8);
+            for (cmd, st, lbl) in [
+                (
+                    CMD_STYLE_PERCENT,
+                    TaskbarStyle::PercentOnly,
+                    s_tr.style_percent,
+                ),
+                (CMD_STYLE_COMPACT, TaskbarStyle::Compact, s_tr.style_compact),
+                (CMD_STYLE_FULL, TaskbarStyle::Full, s_tr.style_full),
+            ] {
+                let pr = RECT {
+                    left: rx - pw,
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    lbl,
+                    state.config.taskbar_style == st,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(4);
+            }
+            y += s(34);
+        }
+        // Bar Scale row (Small / Normal / Large)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(28),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(112),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.scale_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let pw = s(56);
+            let mut rx = row_rc.right - s(8);
+            for (cmd, sc, lbl) in [
+                (CMD_SCALE_LARGE, TaskbarScale::Large, s_tr.scale_large),
+                (CMD_SCALE_NORMAL, TaskbarScale::Normal, s_tr.scale_normal),
+                (CMD_SCALE_SMALL, TaskbarScale::Small, s_tr.scale_small),
+            ] {
+                let pr = RECT {
+                    left: rx - pw,
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    lbl,
+                    state.config.taskbar_scale == sc,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(4);
+            }
+            y += s(32);
+        }
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.bar_pill_label,
+            state.config.taskbar_pill_bg,
+            CMD_TOGGLE_BAR_PILL,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(32);
+        // Theme row (Auto / Dark / Light / OLED)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(100),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.theme_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let pw = s(50);
+            let mut rx = row_rc.right - s(8);
+            for (cmd, pref, lbl) in [
+                (CMD_THEME_OLED, ThemePref::Oled, s_tr.theme_oled),
+                (CMD_THEME_LIGHT, ThemePref::Light, s_tr.theme_light),
+                (CMD_THEME_DARK, ThemePref::Dark, s_tr.theme_dark),
+                (CMD_THEME_AUTO, ThemePref::Auto, s_tr.theme_auto),
+            ] {
+                let pr = RECT {
+                    left: rx - pw,
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    lbl,
+                    state.config.theme == pref,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(4);
+            }
+            y += s(34);
+        }
+        // Animation preference (system / on / off).
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut label = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.right - s(180),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.animations_label,
+                &mut label,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let mut right = row_rc.right - s(8);
+            for (cmd, pref, name) in [
+                (
+                    crate::tray::CMD_ANIM_OFF,
+                    AnimationPref::Off,
+                    s_tr.animations_off,
+                ),
+                (
+                    crate::tray::CMD_ANIM_ON,
+                    AnimationPref::On,
+                    s_tr.animations_on,
+                ),
+                (
+                    crate::tray::CMD_ANIM_SYSTEM,
+                    AnimationPref::System,
+                    s_tr.animations_system,
+                ),
+            ] {
+                let rect = RECT {
+                    left: right - s(53),
+                    right,
+                    top: row_rc.top + s(4),
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, rect, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &rect,
+                    name,
+                    state.config.animations == pref,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                right = rect.left - s(4);
+            }
+            y += s(34);
+        }
+        // Accent row (Auto / Cyan / Purple / Green / Orange / Rose)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(112),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.accent_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            let d = s(18);
+            let mut rx = row_rc.right - s(8);
+            let auto_rgb = resolve_accent_rgb(AccentPref::Auto, theme.light);
+            for (cmd, apref, (sr, sg, sb)) in [
+                (CMD_ACCENT_ROSE, AccentPref::Rose, (251u8, 113u8, 133u8)),
+                (CMD_ACCENT_ORANGE, AccentPref::Orange, (251, 146, 60)),
+                (CMD_ACCENT_GREEN, AccentPref::Green, (74, 222, 128)),
+                (CMD_ACCENT_PURPLE, AccentPref::Purple, (167, 139, 250)),
+                (CMD_ACCENT_CYAN, AccentPref::Cyan, (56, 189, 248)),
+                (CMD_ACCENT_AUTO, AccentPref::Auto, auto_rgb),
+            ] {
+                let pr = RECT {
+                    left: rx - d,
+                    top: row_rc.top + (row_rc.bottom - row_rc.top - d) / 2,
+                    right: rx,
+                    bottom: row_rc.top + (row_rc.bottom - row_rc.top - d) / 2 + d,
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                let active = state.config.accent == apref;
+                let hovered = hover_blend.amount(HoverTarget::SettingItem(idx));
+                let border_col = if active {
+                    theme.text_primary
+                } else {
+                    blend_color(theme.card_border, theme.text_secondary, hovered)
+                };
+                let pen = CreatePen(
+                    PS_SOLID,
+                    if active || hovered > 0.5 {
+                        s(2).max(2)
+                    } else {
+                        1
+                    },
+                    border_col,
+                );
+                let brush = CreateSolidBrush(rgb(sr, sg, sb));
+                let old_pen = SelectObject(mem_dc, pen);
+                let old_brush = SelectObject(mem_dc, brush);
+                Ellipse(mem_dc, pr.left, pr.top, pr.right, pr.bottom);
+                SelectObject(mem_dc, old_brush);
+                SelectObject(mem_dc, old_pen);
+                DeleteObject(brush);
+                DeleteObject(pen);
+                rx = pr.left - s(6);
+            }
+            y += s(34);
+        }
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.glass_effect_label,
+            state.config.glass_effect,
+            CMD_TOGGLE_GLASS,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.hide_sleeping_label,
+            state.config.hide_sleeping_bar,
+            CMD_TOGGLE_HIDE_SLEEPING,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.hide_disconnected_label,
+            state.config.hide_disconnected_bar,
+            CMD_TOGGLE_HIDE_DISCONNECTED,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.only_low_charging_bar_label,
+            state.config.only_low_or_charging_bar,
+            CMD_TOGGLE_ONLY_LOW_CHARGING_BAR,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.monochrome_bar_label,
+            state.config.monochrome_bar,
+            CMD_TOGGLE_MONOCHROME,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+
+        // Position row (Right / Left)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.right - s(130),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.pos_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+            SelectObject(mem_dc, font_pill);
+            let pw = s(54);
+            let r_pill = RECT {
+                left: row_rc.right - s(8) - pw,
+                top: row_rc.top + s(4),
+                right: row_rc.right - s(8),
+                bottom: row_rc.bottom - s(4),
+            };
+            let l_pill = RECT {
+                left: r_pill.left - s(4) - pw,
+                top: r_pill.top,
+                right: r_pill.left - s(4),
+                bottom: r_pill.bottom,
+            };
+            let li = push_hit(&mut state.setting_hits, l_pill, CMD_POS_LEFT, false);
+            draw_pill_btn(
+                mem_dc,
+                &l_pill,
+                s_tr.pos_left,
+                state.config.taskbar_position == TaskbarPosition::Left,
+                hover_blend.amount(HoverTarget::SettingItem(li)),
+                theme,
+                s,
+            );
+            let ri = push_hit(&mut state.setting_hits, r_pill, CMD_POS_RIGHT, false);
+            draw_pill_btn(
+                mem_dc,
+                &r_pill,
+                s_tr.pos_right,
+                state.config.taskbar_position == TaskbarPosition::Right,
+                hover_blend.amount(HoverTarget::SettingItem(ri)),
+                theme,
+                s,
+            );
+            y += s(34);
+        }
+
+        // Position Offset row (-40 / -20 / 0 / +20 / +40)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(128),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.offset_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let pw = s(36);
+            let mut rx = row_rc.right - s(8);
+            for (cmd, val, lbl) in [
+                (CMD_OFFSET_P40, 40i32, "+40"),
+                (CMD_OFFSET_P20, 20, "+20"),
+                (CMD_OFFSET_0, 0, "0"),
+                (CMD_OFFSET_M20, -20, "-20"),
+                (CMD_OFFSET_M40, -40, "-40"),
+            ] {
+                let pr = RECT {
+                    left: rx - pw,
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    lbl,
+                    state.config.taskbar_offset_px == val,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(4);
+            }
+            y += s(34);
+        }
+
+        // Monitor row (only when multi-monitor)
+        if state.monitor_count > 1 {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(if state.monitor_count > 4 { 58 } else { 30 }),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.right - s(160),
+                bottom: row_rc.top + s(30),
+            };
+            draw_text(
+                mem_dc,
+                s_tr.monitor_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+            SelectObject(mem_dc, font_pill);
+            let mcount = state
+                .monitor_count
+                .min((CMD_MONITOR_MAX - CMD_MONITOR_BASE + 1) as usize);
+            let gap = s(4);
+            let right = row_rc.right - s(8);
+            let left = (row_rc.left + s(110)).min(right - s(96));
+            let bw = (right - left - 3 * gap) / 4;
+            for m in 0..mcount {
+                let bx = left + (m % 4) as i32 * (bw + gap);
+                let by = row_rc.top + s(4) + (m / 4) as i32 * s(28);
+                let pr = RECT {
+                    left: bx,
+                    right: bx + bw,
+                    top: by,
+                    bottom: by + s(22),
+                };
+                let lbl = if m == 0 && bw >= s(52) {
+                    s_tr.monitor_primary.to_owned()
+                } else {
+                    (m + 1).to_string()
+                };
+                let idx = push_hit(
+                    &mut state.setting_hits,
+                    pr,
+                    CMD_MONITOR_BASE + m as u32,
+                    false,
+                );
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    &lbl,
+                    state.config.taskbar_monitor as usize == m,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+            }
+            row_rc.bottom
+        } else {
+            y - s(4)
+        }
+    }
+}
+
+unsafe fn paint_notifications_tab<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    state: &mut PopupState,
+    mut y: i32,
+) -> i32 {
+    let &SettingsTabCtx {
+        mem_dc,
+        w,
+        pad_x,
+        font_row,
+        font_pill,
+        s_tr,
+        ref hover_blend,
+        theme,
+        s,
+    } = ctx;
+    let draw_toggle_row = |hdc, y_pos, label, is_on, cmd_id, hover, hits: &mut Vec<HitBox>| unsafe {
+        ctx.draw_toggle_row(hdc, y_pos, label, is_on, cmd_id, hover, hits);
+    };
+    unsafe {
+        // Low battery toggle + threshold pills
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(32),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(136),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.menu_low_notify_root,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+
+            let sw_rc = RECT {
+                left: row_rc.right - s(46),
+                top: row_rc.top + s(6),
+                right: row_rc.right - s(8),
+                bottom: row_rc.bottom - s(6),
+            };
+            let sw_idx = push_hit(&mut state.setting_hits, sw_rc, CMD_TOGGLE_NOTIFY, false);
+            draw_fluent_toggle(
+                mem_dc,
+                &sw_rc,
+                state.config.low_battery_notify,
+                hover_blend.amount(HoverTarget::SettingItem(sw_idx)),
+                theme,
+                s,
+            );
+
+            SelectObject(mem_dc, font_pill);
+            let mut rx = sw_rc.left - s(8);
+            for (cmd, val) in [
+                (CMD_LOW_THRESH_30, 30u8),
+                (CMD_LOW_THRESH_20, 20u8),
+                (CMD_LOW_THRESH_15, 15u8),
+                (CMD_LOW_THRESH_10, 10u8),
+            ] {
+                let pr = RECT {
+                    left: rx - s(32),
+                    top: row_rc.top + s(5),
+                    right: rx,
+                    bottom: row_rc.bottom - s(5),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    &format_percent(val),
+                    state.config.low_battery_threshold == val,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(3);
+            }
+            y += s(36);
+        }
+
+        // Charge target toggle + 80% / 90% / 100% pills
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(32),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            let sw_rc = RECT {
+                left: row_rc.right - s(46),
+                top: row_rc.top + s(6),
+                right: row_rc.right - s(8),
+                bottom: row_rc.bottom - s(6),
+            };
+            let sw_idx = push_hit(
+                &mut state.setting_hits,
+                sw_rc,
+                CMD_TOGGLE_FULL_NOTIFY,
+                false,
+            );
+            draw_fluent_toggle(
+                mem_dc,
+                &sw_rc,
+                state.config.full_battery_notify,
+                hover_blend.amount(HoverTarget::SettingItem(sw_idx)),
+                theme,
+                s,
+            );
+
+            SelectObject(mem_dc, font_pill);
+            let mut rx = sw_rc.left - s(8);
+            for (cmd, val) in [
+                (CMD_FULL_TARGET_100, 100u8),
+                (CMD_FULL_TARGET_90, 90u8),
+                (CMD_FULL_TARGET_80, 80u8),
+            ] {
+                let pw = if val == 100 { s(38) } else { s(32) };
+                let pr = RECT {
+                    left: rx - pw,
+                    top: row_rc.top + s(5),
+                    right: rx,
+                    bottom: row_rc.bottom - s(5),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    &format_percent(val),
+                    state.config.full_battery_target == val,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(3);
+            }
+
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: rx - s(4),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.full_notify_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            y += s(36);
+        }
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.quiet_games_label,
+            state.config.quiet_in_games,
+            CMD_TOGGLE_QUIET_GAMES,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.low_sound_label,
+            state.config.low_battery_sound,
+            CMD_TOGGLE_SOUND,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(32);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.repeat_critical_label,
+            state.config.repeat_critical_notify,
+            CMD_TOGGLE_REPEAT_CRITICAL,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(32);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.connect_notify_label,
+            state.config.connect_notify,
+            CMD_TOGGLE_CONNECT_NOTIFY,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(32);
+        // Custom Sound row (.wav picker + reset)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(28),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            let has_custom = !state.config.custom_sound_path.trim().is_empty();
+            let sound_lbl = if has_custom {
+                let fname = Path::new(state.config.custom_sound_path.trim())
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("custom.wav");
+                format!("{}: {}", s_tr.custom_sound_label, fname)
+            } else {
+                format!("{}: {}", s_tr.custom_sound_label, s_tr.sound_default)
+            };
+            SelectObject(mem_dc, font_pill);
+            let mut rx = row_rc.right - s(8);
+            if has_custom {
+                let clr_rc = RECT {
+                    left: rx - s(52),
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, clr_rc, CMD_CLEAR_SOUND, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &clr_rc,
+                    s_tr.btn_reset,
+                    false,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                rx = clr_rc.left - s(4);
+            }
+            let brw_rc = RECT {
+                left: rx - s(58),
+                top: row_rc.top + s(4),
+                right: rx,
+                bottom: row_rc.bottom - s(4),
+            };
+            let idx = push_hit(&mut state.setting_hits, brw_rc, CMD_PICK_SOUND, true);
+            draw_pill_btn(
+                mem_dc,
+                &brw_rc,
+                s_tr.btn_browse,
+                false,
+                hover_blend.amount(HoverTarget::SettingItem(idx)),
+                theme,
+                s,
+            );
+            rx = brw_rc.left - s(4);
+            let tst_rc = RECT {
+                left: rx - s(56),
+                top: row_rc.top + s(4),
+                right: rx,
+                bottom: row_rc.bottom - s(4),
+            };
+            let tidx = push_hit(&mut state.setting_hits, tst_rc, CMD_TEST_NOTIFY, false);
+            draw_pill_btn(
+                mem_dc,
+                &tst_rc,
+                s_tr.btn_test,
+                false,
+                hover_blend.amount(HoverTarget::SettingItem(tidx)),
+                theme,
+                s,
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: tst_rc.left - s(6),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                &sound_lbl,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
+        y += s(32);
+        // Low Battery Action row (script/exe picker + reset)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(28),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            let has_cmd = !state.config.low_battery_command.trim().is_empty();
+            let cmd_lbl = if has_cmd {
+                let trimmed = state.config.low_battery_command.trim();
+                let short = Path::new(trimmed)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(trimmed);
+                format!("{}: {}", s_tr.low_action_label, short)
+            } else {
+                format!("{}: {}", s_tr.low_action_label, s_tr.low_action_none)
+            };
+            SelectObject(mem_dc, font_pill);
+            let mut rx = row_rc.right - s(8);
+            if has_cmd {
+                let clr_rc = RECT {
+                    left: rx - s(52),
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, clr_rc, CMD_CLEAR_LOW_CMD, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &clr_rc,
+                    s_tr.btn_reset,
+                    false,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                rx = clr_rc.left - s(4);
+            }
+            let brw_rc = RECT {
+                left: rx - s(58),
+                top: row_rc.top + s(4),
+                right: rx,
+                bottom: row_rc.bottom - s(4),
+            };
+            let idx = push_hit(&mut state.setting_hits, brw_rc, CMD_PICK_LOW_CMD, true);
+            draw_pill_btn(
+                mem_dc,
+                &brw_rc,
+                s_tr.btn_browse,
+                false,
+                hover_blend.amount(HoverTarget::SettingItem(idx)),
+                theme,
+                s,
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: brw_rc.left - s(6),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                &cmd_lbl,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            row_rc.bottom
+        }
+    }
+}
+
+unsafe fn paint_system_tab<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    state: &mut PopupState,
+    mut y: i32,
+) -> i32 {
+    let &SettingsTabCtx {
+        mem_dc,
+        w,
+        pad_x,
+        font_row,
+        font_pill,
+        s_tr,
+        ref hover_blend,
+        theme,
+        s,
+    } = ctx;
+    let draw_toggle_row = |hdc, y_pos, label, is_on, cmd_id, hover, hits: &mut Vec<HitBox>| unsafe {
+        ctx.draw_toggle_row(hdc, y_pos, label, is_on, cmd_id, hover, hits);
+    };
+    unsafe {
+        // Refresh interval pills
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(138),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.menu_interval,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let mut rx = row_rc.right - s(8);
+            for (cmd, secs, lbl) in [
+                (CMD_INTERVAL_300, 300u64, s_tr.interval_short_300),
+                (CMD_INTERVAL_180, 180u64, s_tr.interval_short_180),
+                (CMD_INTERVAL_60, 60u64, s_tr.interval_short_60),
+                (CMD_INTERVAL_30, 30u64, s_tr.interval_short_30),
+            ] {
+                let pr = RECT {
+                    // Wide enough for "300秒" in every built-in font at 96 DPI.
+                    left: rx - s(INTERVAL_PILL_W),
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    lbl,
+                    state.config.poll_interval_secs == secs,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(4);
+            }
+            y += s(34);
+        }
+
+        // Language pills (Auto + 7 languages)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_pill);
+            let langs = [
+                (CMD_LANG_AUTO, LangPref::Auto, s_tr.lang_auto_short),
+                (CMD_LANG_TR, LangPref::Tr, "TR"),
+                (CMD_LANG_EN, LangPref::En, "EN"),
+                (CMD_LANG_DE, LangPref::De, "DE"),
+                (CMD_LANG_ES, LangPref::Es, "ES"),
+                (CMD_LANG_RU, LangPref::Ru, "RU"),
+                (CMD_LANG_JA, LangPref::Ja, "JA"),
+                (CMD_LANG_ZH, LangPref::Zh, "ZH"),
+            ];
+            let inner_w = (row_rc.right - row_rc.left - s(12)).max(100);
+            let gap = s(3);
+            let pill_w = (inner_w - gap * (langs.len() as i32 - 1)) / langs.len() as i32;
+            let mut lx = row_rc.left + s(6);
+            for (cmd, pref, lbl) in langs {
+                let pr = RECT {
+                    left: lx,
+                    top: row_rc.top + s(4),
+                    right: lx + pill_w,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    lbl,
+                    state.config.language == pref,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                lx += pill_w + gap;
+            }
+            y += s(34);
+        }
+
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.hotkey_label,
+            state.hotkey_active,
+            CMD_TOGGLE_HOTKEY,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.export_json_label,
+            state.config.export_status_json,
+            CMD_TOGGLE_EXPORT_JSON,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.menu_autostart,
+            state.autostart_on,
+            CMD_TOGGLE_AUTOSTART,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(32);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.sys_battery_label,
+            state.config.show_system_battery,
+            CMD_TOGGLE_SYS_BATTERY,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(32);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.auto_update_label,
+            state.config.auto_check_updates,
+            CMD_TOGGLE_AUTO_UPDATE,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(32);
+        // Config Backup row (Export / Import)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(28),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.right - s(156),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.backup_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let pw = s(68);
+            let imp_rc = RECT {
+                left: row_rc.right - s(8) - pw,
+                top: row_rc.top + s(4),
+                right: row_rc.right - s(8),
+                bottom: row_rc.bottom - s(4),
+            };
+            let exp_rc = RECT {
+                left: imp_rc.left - s(4) - pw,
+                top: imp_rc.top,
+                right: imp_rc.left - s(4),
+                bottom: imp_rc.bottom,
+            };
+            let ei = push_hit(&mut state.setting_hits, exp_rc, CMD_EXPORT_CONFIG, true);
+            draw_pill_btn(
+                mem_dc,
+                &exp_rc,
+                s_tr.btn_export,
+                false,
+                hover_blend.amount(HoverTarget::SettingItem(ei)),
+                theme,
+                s,
+            );
+            let ii = push_hit(&mut state.setting_hits, imp_rc, CMD_IMPORT_CONFIG, true);
+            draw_pill_btn(
+                mem_dc,
+                &imp_rc,
+                s_tr.btn_import,
+                false,
+                hover_blend.amount(HoverTarget::SettingItem(ii)),
+                theme,
+                s,
+            );
+        }
+        if !state.config.hidden_devices.is_empty() {
+            y += s(32);
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(28),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_pill);
+            let btn_w = s(106);
+            let show_rc = RECT {
+                left: row_rc.right - s(8) - btn_w,
+                top: row_rc.top + s(4),
+                right: row_rc.right - s(8),
+                bottom: row_rc.bottom - s(4),
+            };
+            let si = push_hit(
+                &mut state.setting_hits,
+                show_rc,
+                CMD_UNHIDE_ALL_DEVICES,
+                false,
+            );
+            draw_pill_btn(
+                mem_dc,
+                &show_rc,
+                s_tr.btn_show_all,
+                false,
+                hover_blend.amount(HoverTarget::SettingItem(si)),
+                theme,
+                s,
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: show_rc.left - s(6),
+                bottom: row_rc.bottom,
+            };
+            let hid_lbl = format!(
+                "{}: {}",
+                s_tr.hidden_devices_label,
+                state.config.hidden_devices.len()
+            );
+            draw_text(
+                mem_dc,
+                &hid_lbl,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            row_rc.bottom
+        } else {
+            y + s(28)
+        }
+    }
+}
+
+unsafe fn paint_settings_footer<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    h: i32,
+    state: &mut PopupState,
+) {
+    let &SettingsTabCtx {
+        mem_dc,
+        w,
+        pad_x,
+        font_pill,
+        s_tr,
+        ref hover_blend,
+        theme,
+        s,
+        ..
+    } = ctx;
+    unsafe {
         // Footer: Left = Report Device, Right = Update / Check for Updates
         let footer_gap = s(8);
         let rep_w = s(112);
@@ -1564,11 +1703,5 @@ pub(super) unsafe fn paint_settings_view(
                 s,
             );
         }
-
-        SelectObject(mem_dc, old_font);
-        DeleteObject(font_title);
-        DeleteObject(font_row);
-        DeleteObject(font_pill);
-        DeleteObject(font_sym);
     }
 }

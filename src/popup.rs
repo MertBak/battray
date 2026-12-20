@@ -262,7 +262,7 @@ pub enum PopupView {
     Settings,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     Appearance,
     Notifications,
@@ -1916,7 +1916,9 @@ unsafe fn paint_popup(hwnd: HWND, state: &mut PopupState) {
 
         match state.view {
             PopupView::Devices => paint_devices_view(mem_dc, w, h, &s, &theme, state),
-            PopupView::Settings => paint_settings_view(mem_dc, w, h, &s, &theme, state),
+            PopupView::Settings => {
+                paint_settings_view(mem_dc, w, h, &s, &theme, state);
+            }
         }
 
         BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
@@ -2446,6 +2448,40 @@ mod tests {
                     "{meta:?} still needs {width}px at the {fitted}px size that fit_text_size chose for {face}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn settings_tabs_fit_within_computed_content_height() {
+        let cases = [
+            (SettingsTab::Appearance, 1usize, false),
+            (SettingsTab::Appearance, 3, false),
+            (SettingsTab::Appearance, 8, false),
+            (SettingsTab::Notifications, 1, false),
+            (SettingsTab::System, 1, false),
+            (SettingsTab::System, 1, true),
+        ];
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            for (tab, monitors, has_hidden) in cases {
+                let mut st = state_fixture();
+                st.view = PopupView::Settings;
+                st.settings_tab = tab;
+                st.monitor_count = monitors;
+                if has_hidden {
+                    st.config.hidden_devices.insert("hid:test".into());
+                }
+                let (w, h) = compute_popup_size(&st, 96, 1200);
+                let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
+                let bottom = paint_settings_view(dc, w, h, &|n| n, &theme, &mut st);
+                let body_bottom = h - 44;
+                assert!(
+                    bottom <= body_bottom,
+                    "{tab:?} (monitors={monitors}, hidden={has_hidden}) content bottom {bottom} overflows body_bottom {body_bottom}"
+                );
+            }
+            DeleteDC(dc);
         }
     }
 }

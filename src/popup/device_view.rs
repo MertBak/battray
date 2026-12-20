@@ -1,33 +1,27 @@
 use super::*;
+use windows_sys::Win32::Graphics::Gdi::{HBRUSH, HFONT};
 
-pub(super) unsafe fn paint_devices_view(
+#[allow(clippy::too_many_arguments)]
+unsafe fn paint_devices_header(
     mem_dc: HDC,
     w: i32,
-    h: i32,
+    pad_x: i32,
+    header_h: i32,
+    font_sym: HFONT,
+    div_brush: HBRUSH,
+    s_tr: &crate::i18n::Strings,
+    hover: &HoverBlend,
     s: &impl Fn(i32) -> i32,
     theme: &ThemeColors,
     state: &mut PopupState,
 ) {
     unsafe {
-        let font_title = create_ui_font(&state.config.ui_font, s(15), FW_SEMIBOLD as i32);
-        let font_name = create_ui_font(&state.config.ui_font, s(14), FW_SEMIBOLD as i32);
-        let font_pct = create_ui_font(&state.config.ui_font, s(18), FW_BOLD as i32);
-        let font_sub = create_ui_font(&state.config.ui_font, s(12), FW_NORMAL as i32);
-        let font_small = create_ui_font(&state.config.ui_font, s(11), FW_NORMAL as i32);
-        let font_sym = create_ui_font(crate::font::DEFAULT_FACE, s(15), FW_SEMIBOLD as i32);
-
-        let pad_x = s(14);
-        let header_h = s(48);
-
-        let old_font = SelectObject(mem_dc, font_title);
         let mut title_rc = RECT {
             left: pad_x,
             top: s(10),
             right: w - s(84),
             bottom: s(38),
         };
-        let s_tr = tr();
-        let hover = state.hover_blend();
         let header_title = if state.devices.is_empty() {
             s_tr.title.to_string()
         } else {
@@ -98,7 +92,6 @@ pub(super) unsafe fn paint_devices_view(
         );
 
         // Divider
-        let div_brush = CreateSolidBrush(theme.divider);
         let div_rc = RECT {
             left: pad_x,
             top: header_h - 1,
@@ -106,6 +99,35 @@ pub(super) unsafe fn paint_devices_view(
             bottom: header_h,
         };
         FillRect(mem_dc, &div_rc, div_brush);
+    }
+}
+
+pub(super) unsafe fn paint_devices_view(
+    mem_dc: HDC,
+    w: i32,
+    h: i32,
+    s: &impl Fn(i32) -> i32,
+    theme: &ThemeColors,
+    state: &mut PopupState,
+) {
+    unsafe {
+        let font_title = create_ui_font(&state.config.ui_font, s(15), FW_SEMIBOLD as i32);
+        let font_name = create_ui_font(&state.config.ui_font, s(14), FW_SEMIBOLD as i32);
+        let font_pct = create_ui_font(&state.config.ui_font, s(18), FW_BOLD as i32);
+        let font_sub = create_ui_font(&state.config.ui_font, s(12), FW_NORMAL as i32);
+        let font_small = create_ui_font(&state.config.ui_font, s(11), FW_NORMAL as i32);
+        let font_sym = create_ui_font(crate::font::DEFAULT_FACE, s(15), FW_SEMIBOLD as i32);
+
+        let pad_x = s(14);
+        let header_h = s(48);
+
+        let old_font = SelectObject(mem_dc, font_title);
+        let s_tr = tr();
+        let hover = state.hover_blend();
+        let div_brush = CreateSolidBrush(theme.divider);
+        paint_devices_header(
+            mem_dc, w, pad_x, header_h, font_sym, div_brush, s_tr, &hover, s, theme, state,
+        );
 
         // Device cards (clipped & scrollable between header and footer)
         let footer_top = h - s(42);
@@ -678,318 +700,31 @@ pub(super) unsafe fn paint_devices_view(
                 }
 
                 if this_card_h > card_h {
-                    let detail_dc = SaveDC(mem_dc);
-                    IntersectClipRect(
-                        mem_dc,
-                        card_rc.left,
-                        card_rc.top + card_h,
-                        card_rc.right,
-                        card_rc.bottom,
-                    );
-                    let detail_begin = state.detail_hits.len();
                     let ready = level >= 1.0 && is_expanded;
-                    let sep_rc = RECT {
-                        left: card_rc.left + s(12),
-                        top: card_rc.top + s(94),
-                        right: card_rc.right - s(12),
-                        bottom: card_rc.top + s(95),
-                    };
-                    FillRect(mem_dc, &sep_rc, div_brush);
-
                     let stats = state.device_stats.get(&dev.id);
-                    let span = if state.show_week {
-                        SEVEN_DAYS_SECS
-                    } else {
-                        ONE_DAY_SECS
-                    };
-                    let (pts, now) = stats.map_or((&[][..], 0), |st| {
-                        let points = if state.show_week {
-                            &st.samples_7d
-                        } else {
-                            &st.samples_24h
-                        };
-                        (points.as_slice(), st.sampled_at_unix)
-                    });
-                    let chart_rc = RECT {
-                        left: card_rc.left + s(12),
-                        top: card_rc.top + s(100),
-                        right: card_rc.right - s(12),
-                        bottom: card_rc.top + s(166),
-                    };
-                    if ready {
-                        state.chart_rect = Some(chart_rc);
-                    }
-                    let hovered_x = match state.hover {
-                        HoverTarget::ChartSample(x) => Some(x),
-                        _ => None,
-                    };
-                    let chart_color = bar_color;
-                    let selected = draw_detail_chart(
+                    paint_expanded_card_details(
                         mem_dc,
-                        &chart_rc,
-                        pts,
-                        (now, span),
-                        (chart_color, hovered_x),
-                        theme,
-                        s,
-                    );
-                    let range_rc = RECT {
-                        left: chart_rc.left + s(4),
-                        top: chart_rc.top + s(3),
-                        right: chart_rc.left + s(CHART_RANGE_PILL_W + 4),
-                        bottom: chart_rc.top + s(23),
-                    };
-                    if ready {
-                        state.chart_range_rect = Some(range_rc);
-                    }
-                    let period = if state.show_week {
-                        s_tr.chart_range_7d_24h
-                    } else {
-                        s_tr.chart_range_24h_7d
-                    };
-                    draw_pill_btn(
-                        mem_dc,
-                        &range_rc,
-                        period,
-                        false,
-                        hover.amount(HoverTarget::ChartRange),
-                        theme,
-                        s,
-                    );
-                    if let Some((at, percent)) = selected {
-                        let mut sample_rc = RECT {
-                            left: range_rc.right + s(3),
-                            right: chart_rc.right - s(4),
-                            top: range_rc.top,
-                            bottom: range_rc.bottom,
-                        };
-                        draw_text_fitted(
-                            mem_dc,
-                            &state.config.ui_font,
-                            s(11),
-                            FW_NORMAL as i32,
-                            &chart_sample_label(at, percent, now),
-                            &mut sample_rc,
-                            theme.text_primary,
-                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
-                        );
-                    }
-
-                    let daily_str = match (
-                        stats.and_then(|st| st.daily_drain_pct),
-                        stats.and_then(|st| st.full_charge_hours),
-                    ) {
-                        (Some(d), Some(full_h)) => format!(
-                            "~{:.0}%{} · ~{:.0}{}",
-                            d.min(999.0),
-                            s_tr.daily_avg_suffix,
-                            full_h.round().clamp(1.0, 999.0),
-                            s_tr.full_charge_life_unit
-                        ),
-                        (Some(d), None) => {
-                            format!("~{:.0}%{}", d.min(999.0), s_tr.daily_avg_suffix)
-                        }
-                        _ => "—".to_string(),
-                    };
-                    let mut left_stat = RECT {
-                        left: card_rc.left + s(12),
-                        top: card_rc.top + s(170),
-                        right: card_rc.left + s(164),
-                        bottom: card_rc.top + s(188),
-                    };
-                    draw_text(
-                        mem_dc,
-                        &daily_str,
-                        &mut left_stat,
-                        theme.text_secondary,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                    );
-
-                    let chg_count = stats.map(|st| st.weekly_charges).unwrap_or(0);
-                    let chg_str = if let Some(days) = stats.and_then(|st| st.avg_charge_days) {
-                        format!(
-                            "{}: {} · {}{:.1}{}",
-                            s_tr.charges_7d_label,
-                            chg_count,
-                            s_tr.avg_charge_prefix,
-                            days,
-                            s_tr.avg_charge_suffix
-                        )
-                    } else {
-                        format!("{}: {}", s_tr.charges_7d_label, chg_count)
-                    };
-                    let mut right_stat = RECT {
-                        left: card_rc.left + s(166),
-                        top: card_rc.top + s(170),
-                        right: card_rc.right - s(12),
-                        bottom: card_rc.top + s(188),
-                    };
-                    draw_text(
-                        mem_dc,
-                        &chg_str,
-                        &mut right_stat,
-                        theme.text_secondary,
-                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                    );
-
-                    let trend = stats
-                        .and_then(|st| st.health_trend)
-                        .unwrap_or(BatteryHealthTrend::Calibrating);
-                    let (trend_txt, trend_col) = match trend {
-                        BatteryHealthTrend::Calibrating => (
-                            format!("○ {}: {}", s_tr.health_label, s_tr.health_calibrating),
-                            theme.text_muted,
-                        ),
-                        BatteryHealthTrend::Healthy(d) => (
-                            if d > 0 {
-                                format!("● {}: {} (+{}%)", s_tr.health_label, s_tr.health_good, d)
-                            } else {
-                                format!("● {}: {}", s_tr.health_label, s_tr.health_good)
-                            },
-                            if theme.light {
-                                rgb(22, 163, 74)
-                            } else {
-                                rgb(74, 222, 128)
-                            },
-                        ),
-                        BatteryHealthTrend::ModerateWear(d) => (
-                            format!(
-                                "▲ {}: {} (+{}%)",
-                                s_tr.health_label, s_tr.health_moderate, d
-                            ),
-                            if theme.light {
-                                rgb(180, 120, 4)
-                            } else {
-                                rgb(250, 204, 21)
-                            },
-                        ),
-                        BatteryHealthTrend::HighWear(d) => (
-                            format!("▲ {}: {} (+{}%)", s_tr.health_label, s_tr.health_wear, d),
-                            if theme.light {
-                                rgb(220, 38, 38)
-                            } else {
-                                rgb(248, 113, 113)
-                            },
-                        ),
-                    };
-                    let mut trend_rc = RECT {
-                        left: card_rc.left + s(12),
-                        top: card_rc.top + s(190),
-                        right: card_rc.right - s(112),
-                        bottom: card_rc.top + s(210),
-                    };
-                    draw_text(
-                        mem_dc,
-                        &trend_txt,
-                        &mut trend_rc,
-                        trend_col,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                    );
-                    if trend != BatteryHealthTrend::Calibrating
-                        && let Some(init_r) = stats.and_then(|st| st.initial_drain_pct_per_hour)
-                        && let Some(cur_r) = stats.and_then(|st| st.current_drain_pct_per_hour)
-                    {
-                        let mut rate_cmp_rc = RECT {
-                            left: card_rc.right - s(110),
-                            top: card_rc.top + s(190),
-                            right: card_rc.right - s(12),
-                            bottom: card_rc.top + s(210),
-                        };
-                        let cmp_str =
-                            format!("{:.1}→{:.1}{}", init_r, cur_r, s_tr.rate_per_hour_suffix);
-                        draw_text(
-                            mem_dc,
-                            &cmp_str,
-                            &mut rate_cmp_rc,
-                            theme.text_muted,
-                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
-                        );
-                    }
-                    if let Some(parts) = dev.battery_parts {
-                        let values: Vec<_> = [
-                            (s_tr.left_earbud, parts.left),
-                            (s_tr.right_earbud, parts.right),
-                            (s_tr.earbud_case, parts.case),
-                        ]
-                        .into_iter()
-                        .map(|(label, reading)| {
-                            let value = reading.map_or_else(
-                                || "—".into(),
-                                |(percent, charging)| {
-                                    format!(
-                                        "{}{}",
-                                        if charging { "⚡ " } else { "" },
-                                        format_percent(percent)
-                                    )
-                                },
-                            );
-                            format!("{label} {value}")
-                        })
-                        .collect();
-                        let mut rect = RECT {
-                            left: card_rc.left + s(12),
-                            top: card_rc.top + s(212),
-                            right: card_rc.right - s(12),
-                            bottom: card_rc.top + s(232),
-                        };
-                        draw_text(
-                            mem_dc,
-                            &values.join("   ·   "),
-                            &mut rect,
-                            theme.text_primary,
-                            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
-                        );
-                    }
-                    let button_top = card_rc.top
-                        + s(if dev.battery_parts.is_some() {
-                            236
-                        } else {
-                            216
-                        });
-                    let middle = (card_rc.left + card_rc.right) / 2;
-                    let pause_label = if dev.status == ChargeStatus::Paused {
-                        s_tr.resume_polling
-                    } else {
-                        s_tr.pause_polling
-                    };
-                    for (left, right, text, command) in [
-                        (
-                            card_rc.left + s(12),
-                            middle - s(4),
-                            pause_label,
-                            CMD_PAUSE_DEVICE_POLL,
-                        ),
-                        (
-                            middle + s(4),
-                            card_rc.right - s(12),
-                            s_tr.device_report,
-                            CMD_REPORT_SELECTED_DEVICE,
-                        ),
-                    ] {
-                        let rect = RECT {
-                            left,
-                            right,
-                            top: button_top,
-                            bottom: button_top + s(22),
-                        };
-                        if command == CMD_PAUSE_DEVICE_POLL && !dev.has_stable_identity() {
-                            continue;
-                        }
-                        state.detail_hits.push((rect, idx, command));
-                        draw_pill_btn(
-                            mem_dc,
-                            &rect,
-                            text,
-                            false,
-                            hover.amount(HoverTarget::CardDetail(idx, command)),
+                        &CardDetailPaint {
+                            idx,
+                            dev,
+                            card_rc,
+                            card_h,
+                            ready,
+                            show_week: state.show_week,
+                            ui_font: &state.config.ui_font,
+                            hover_target: state.hover,
+                            bar_color,
+                            div_brush,
+                            stats,
+                            s_tr,
+                            hover: &hover,
                             theme,
-                            s,
-                        );
-                    }
-                    if !ready {
-                        state.detail_hits.truncate(detail_begin);
-                    }
-                    RestoreDC(mem_dc, detail_dc);
+                        },
+                        s,
+                        &mut state.chart_rect,
+                        &mut state.chart_range_rect,
+                        &mut state.detail_hits,
+                    );
                 }
 
                 y += this_card_h + gap;
@@ -1017,7 +752,388 @@ pub(super) unsafe fn paint_devices_view(
         }
         RestoreDC(mem_dc, saved_dc);
 
-        // Footer
+        paint_devices_footer(
+            mem_dc, w, h, pad_x, footer_top, font_small, div_brush, s_tr, &hover, s, theme, state,
+        );
+        DeleteObject(div_brush);
+
+        SelectObject(mem_dc, old_font);
+        DeleteObject(font_title);
+        DeleteObject(font_name);
+        DeleteObject(font_pct);
+        DeleteObject(font_sub);
+        DeleteObject(font_small);
+        DeleteObject(font_sym);
+    }
+}
+
+struct CardDetailPaint<'a> {
+    idx: usize,
+    dev: &'a DeviceBattery,
+    card_rc: RECT,
+    card_h: i32,
+    ready: bool,
+    show_week: bool,
+    ui_font: &'a str,
+    hover_target: HoverTarget,
+    bar_color: COLORREF,
+    div_brush: HBRUSH,
+    stats: Option<&'a DeviceStats>,
+    s_tr: &'static crate::i18n::Strings,
+    hover: &'a HoverBlend,
+    theme: &'a ThemeColors,
+}
+
+unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
+    mem_dc: HDC,
+    p: &CardDetailPaint<'_>,
+    s: &S,
+    chart_rect_out: &mut Option<RECT>,
+    chart_range_rect_out: &mut Option<RECT>,
+    detail_hits: &mut Vec<(RECT, usize, u32)>,
+) {
+    let &CardDetailPaint {
+        idx,
+        dev,
+        card_rc,
+        card_h,
+        ready,
+        show_week,
+        ui_font,
+        hover_target,
+        bar_color,
+        div_brush,
+        stats,
+        s_tr,
+        hover,
+        theme,
+    } = p;
+    unsafe {
+        let detail_dc = SaveDC(mem_dc);
+        IntersectClipRect(
+            mem_dc,
+            card_rc.left,
+            card_rc.top + card_h,
+            card_rc.right,
+            card_rc.bottom,
+        );
+        let detail_begin = detail_hits.len();
+        let sep_rc = RECT {
+            left: card_rc.left + s(12),
+            top: card_rc.top + s(94),
+            right: card_rc.right - s(12),
+            bottom: card_rc.top + s(95),
+        };
+        FillRect(mem_dc, &sep_rc, div_brush);
+
+        let span = if show_week {
+            SEVEN_DAYS_SECS
+        } else {
+            ONE_DAY_SECS
+        };
+        let (pts, now) = stats.map_or((&[][..], 0), |st| {
+            let points = if show_week {
+                &st.samples_7d
+            } else {
+                &st.samples_24h
+            };
+            (points.as_slice(), st.sampled_at_unix)
+        });
+        let chart_rc = RECT {
+            left: card_rc.left + s(12),
+            top: card_rc.top + s(100),
+            right: card_rc.right - s(12),
+            bottom: card_rc.top + s(166),
+        };
+        if ready {
+            *chart_rect_out = Some(chart_rc);
+        }
+        let hovered_x = match hover_target {
+            HoverTarget::ChartSample(x) => Some(x),
+            _ => None,
+        };
+        let selected = draw_detail_chart(
+            mem_dc,
+            &chart_rc,
+            pts,
+            (now, span),
+            (bar_color, hovered_x),
+            theme,
+            s,
+        );
+        let range_rc = RECT {
+            left: chart_rc.left + s(4),
+            top: chart_rc.top + s(3),
+            right: chart_rc.left + s(CHART_RANGE_PILL_W + 4),
+            bottom: chart_rc.top + s(23),
+        };
+        if ready {
+            *chart_range_rect_out = Some(range_rc);
+        }
+        let period = if show_week {
+            s_tr.chart_range_7d_24h
+        } else {
+            s_tr.chart_range_24h_7d
+        };
+        draw_pill_btn(
+            mem_dc,
+            &range_rc,
+            period,
+            false,
+            hover.amount(HoverTarget::ChartRange),
+            theme,
+            s,
+        );
+        if let Some((at, percent)) = selected {
+            let mut sample_rc = RECT {
+                left: range_rc.right + s(3),
+                right: chart_rc.right - s(4),
+                top: range_rc.top,
+                bottom: range_rc.bottom,
+            };
+            draw_text_fitted(
+                mem_dc,
+                ui_font,
+                s(11),
+                FW_NORMAL as i32,
+                &chart_sample_label(at, percent, now),
+                &mut sample_rc,
+                theme.text_primary,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+
+        let daily_str = match (
+            stats.and_then(|st| st.daily_drain_pct),
+            stats.and_then(|st| st.full_charge_hours),
+        ) {
+            (Some(d), Some(full_h)) => format!(
+                "~{:.0}%{} · ~{:.0}{}",
+                d.min(999.0),
+                s_tr.daily_avg_suffix,
+                full_h.round().clamp(1.0, 999.0),
+                s_tr.full_charge_life_unit
+            ),
+            (Some(d), None) => format!("~{:.0}%{}", d.min(999.0), s_tr.daily_avg_suffix),
+            _ => "—".to_string(),
+        };
+        let mut left_stat = RECT {
+            left: card_rc.left + s(12),
+            top: card_rc.top + s(170),
+            right: card_rc.left + s(164),
+            bottom: card_rc.top + s(188),
+        };
+        draw_text(
+            mem_dc,
+            &daily_str,
+            &mut left_stat,
+            theme.text_secondary,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+
+        let chg_count = stats.map(|st| st.weekly_charges).unwrap_or(0);
+        let chg_str = if let Some(days) = stats.and_then(|st| st.avg_charge_days) {
+            format!(
+                "{}: {} · {}{:.1}{}",
+                s_tr.charges_7d_label,
+                chg_count,
+                s_tr.avg_charge_prefix,
+                days,
+                s_tr.avg_charge_suffix
+            )
+        } else {
+            format!("{}: {}", s_tr.charges_7d_label, chg_count)
+        };
+        let mut right_stat = RECT {
+            left: card_rc.left + s(166),
+            top: card_rc.top + s(170),
+            right: card_rc.right - s(12),
+            bottom: card_rc.top + s(188),
+        };
+        draw_text(
+            mem_dc,
+            &chg_str,
+            &mut right_stat,
+            theme.text_secondary,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+
+        let trend = stats
+            .and_then(|st| st.health_trend)
+            .unwrap_or(BatteryHealthTrend::Calibrating);
+        let (trend_txt, trend_col) = match trend {
+            BatteryHealthTrend::Calibrating => (
+                format!("○ {}: {}", s_tr.health_label, s_tr.health_calibrating),
+                theme.text_muted,
+            ),
+            BatteryHealthTrend::Healthy(d) => (
+                if d > 0 {
+                    format!("● {}: {} (+{}%)", s_tr.health_label, s_tr.health_good, d)
+                } else {
+                    format!("● {}: {}", s_tr.health_label, s_tr.health_good)
+                },
+                if theme.light {
+                    rgb(22, 163, 74)
+                } else {
+                    rgb(74, 222, 128)
+                },
+            ),
+            BatteryHealthTrend::ModerateWear(d) => (
+                format!(
+                    "▲ {}: {} (+{}%)",
+                    s_tr.health_label, s_tr.health_moderate, d
+                ),
+                if theme.light {
+                    rgb(180, 120, 4)
+                } else {
+                    rgb(250, 204, 21)
+                },
+            ),
+            BatteryHealthTrend::HighWear(d) => (
+                format!("▲ {}: {} (+{}%)", s_tr.health_label, s_tr.health_wear, d),
+                if theme.light {
+                    rgb(220, 38, 38)
+                } else {
+                    rgb(248, 113, 113)
+                },
+            ),
+        };
+        let mut trend_rc = RECT {
+            left: card_rc.left + s(12),
+            top: card_rc.top + s(190),
+            right: card_rc.right - s(112),
+            bottom: card_rc.top + s(210),
+        };
+        draw_text(
+            mem_dc,
+            &trend_txt,
+            &mut trend_rc,
+            trend_col,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        if trend != BatteryHealthTrend::Calibrating
+            && let Some(init_r) = stats.and_then(|st| st.initial_drain_pct_per_hour)
+            && let Some(cur_r) = stats.and_then(|st| st.current_drain_pct_per_hour)
+        {
+            let mut rate_cmp_rc = RECT {
+                left: card_rc.right - s(110),
+                top: card_rc.top + s(190),
+                right: card_rc.right - s(12),
+                bottom: card_rc.top + s(210),
+            };
+            let cmp_str = format!("{:.1}→{:.1}{}", init_r, cur_r, s_tr.rate_per_hour_suffix);
+            draw_text(
+                mem_dc,
+                &cmp_str,
+                &mut rate_cmp_rc,
+                theme.text_muted,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+        if let Some(parts) = dev.battery_parts {
+            let values: Vec<_> = [
+                (s_tr.left_earbud, parts.left),
+                (s_tr.right_earbud, parts.right),
+                (s_tr.earbud_case, parts.case),
+            ]
+            .into_iter()
+            .map(|(label, reading)| {
+                let value = reading.map_or_else(
+                    || "—".into(),
+                    |(percent, charging)| {
+                        format!(
+                            "{}{}",
+                            if charging { "⚡ " } else { "" },
+                            format_percent(percent)
+                        )
+                    },
+                );
+                format!("{label} {value}")
+            })
+            .collect();
+            let mut rect = RECT {
+                left: card_rc.left + s(12),
+                top: card_rc.top + s(212),
+                right: card_rc.right - s(12),
+                bottom: card_rc.top + s(232),
+            };
+            draw_text(
+                mem_dc,
+                &values.join("   ·   "),
+                &mut rect,
+                theme.text_primary,
+                DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+            );
+        }
+        let button_top = card_rc.top
+            + s(if dev.battery_parts.is_some() {
+                236
+            } else {
+                216
+            });
+        let middle = (card_rc.left + card_rc.right) / 2;
+        let pause_label = if dev.status == ChargeStatus::Paused {
+            s_tr.resume_polling
+        } else {
+            s_tr.pause_polling
+        };
+        for (left, right, text, command) in [
+            (
+                card_rc.left + s(12),
+                middle - s(4),
+                pause_label,
+                CMD_PAUSE_DEVICE_POLL,
+            ),
+            (
+                middle + s(4),
+                card_rc.right - s(12),
+                s_tr.device_report,
+                CMD_REPORT_SELECTED_DEVICE,
+            ),
+        ] {
+            let rect = RECT {
+                left,
+                right,
+                top: button_top,
+                bottom: button_top + s(22),
+            };
+            if command == CMD_PAUSE_DEVICE_POLL && !dev.has_stable_identity() {
+                continue;
+            }
+            detail_hits.push((rect, idx, command));
+            draw_pill_btn(
+                mem_dc,
+                &rect,
+                text,
+                false,
+                hover.amount(HoverTarget::CardDetail(idx, command)),
+                theme,
+                s,
+            );
+        }
+        if !ready {
+            detail_hits.truncate(detail_begin);
+        }
+        RestoreDC(mem_dc, detail_dc);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn paint_devices_footer(
+    mem_dc: HDC,
+    w: i32,
+    h: i32,
+    pad_x: i32,
+    footer_top: i32,
+    font_small: HFONT,
+    div_brush: HBRUSH,
+    s_tr: &crate::i18n::Strings,
+    hover: &HoverBlend,
+    s: &impl Fn(i32) -> i32,
+    theme: &ThemeColors,
+    state: &mut PopupState,
+) {
+    unsafe {
         let fdiv = RECT {
             left: pad_x,
             top: footer_top,
@@ -1025,7 +1141,6 @@ pub(super) unsafe fn paint_devices_view(
             bottom: footer_top + 1,
         };
         FillRect(mem_dc, &fdiv, div_brush);
-        DeleteObject(div_brush);
 
         SelectObject(mem_dc, font_small);
         let mut upd_rc = RECT {
@@ -1079,13 +1194,5 @@ pub(super) unsafe fn paint_devices_view(
             },
             DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
-
-        SelectObject(mem_dc, old_font);
-        DeleteObject(font_title);
-        DeleteObject(font_name);
-        DeleteObject(font_pct);
-        DeleteObject(font_sub);
-        DeleteObject(font_small);
-        DeleteObject(font_sym);
     }
 }
