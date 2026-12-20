@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::hid_util::{HidDeviceEntry, HidHandle};
+use crate::hid_util::{HidDeviceEntry, HidHandle, poll_stopped};
 use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 
 /// Known USB Vendor IDs for CompX / Nordic 2.4 GHz lightweight gaming mice:
@@ -19,7 +19,7 @@ const COMPX_VENDOR_IDS: &[u16] = &[
     0x3555, // CompX OEM variant
 ];
 
-const AURORA_VENDOR_IDS: &[u16] = &[0x3554, 0x373E, 0x37B0];
+const AURORA_VENDOR_IDS: &[u16] = &[0x3554, 0x36A7, 0x373E, 0x37B0];
 const GLORIOUS_VID: u16 = 0x258A;
 
 struct GloriousSpec {
@@ -66,6 +66,7 @@ const COMPX_REQUEST: [u8; COMPX_FRAME_LEN] = [
 ];
 
 const AURORA_REPLY_TAG: u8 = 0xA1;
+const AURORA_REPLY_TAG_ALT: u8 = 0xA2;
 const AURORA_BATTERY_CMD: u8 = 0x83;
 const AURORA_LEGACY_CMD: u8 = 0x8F;
 const AURORA_REPORT_LEN: usize = 65;
@@ -206,13 +207,13 @@ fn build_aurora_request(new_protocol: bool, len: usize) -> Vec<u8> {
 /// Parse an Aurora 64/65-byte battery response (current `0x83` or legacy `0x8F`).
 pub(crate) fn parse_aurora_packet(data: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
     let (pct, state_raw) = if data.len() >= 9
-        && data[1] == AURORA_REPLY_TAG
+        && matches!(data[1], AURORA_REPLY_TAG | AURORA_REPLY_TAG_ALT)
         && data[4] == 0x02
         && data[6] == AURORA_BATTERY_CMD
     {
         (data[8], data[7])
     } else if data.len() >= 8
-        && data[0] == AURORA_REPLY_TAG
+        && matches!(data[0], AURORA_REPLY_TAG | AURORA_REPLY_TAG_ALT)
         && data[3] == 0x02
         && data[5] == AURORA_BATTERY_CMD
     {
@@ -278,6 +279,38 @@ fn classify_compx_kind(name: &str) -> DeviceKind {
     } else {
         DeviceKind::Mouse
     }
+}
+
+fn is_generic_product_name(name: &str) -> bool {
+    let t = name.trim().to_ascii_lowercase();
+    t.is_empty()
+        || matches!(
+            t.as_str(),
+            "receiver"
+                | "dongle"
+                | "usb receiver"
+                | "wireless receiver"
+                | "2.4g receiver"
+                | "8k receiver"
+        )
+}
+
+fn resolve_compx_product_name(dev: &HidDeviceEntry, all_devices: &[HidDeviceEntry]) -> String {
+    let trimmed = dev.product.trim();
+    if !is_generic_product_name(trimmed) {
+        return trimmed.to_string();
+    }
+    let key = dev.physical_key();
+    let best_sibling = all_devices
+        .iter()
+        .filter(|other| other.vid == dev.vid && other.pid == dev.pid)
+        .filter(|other| !is_generic_product_name(&other.product))
+        .max_by_key(|other| {
+            let same_phys = usize::from(other.physical_key() == key);
+            (same_phys, other.product.trim().len())
+        })
+        .map(|other| other.product.trim().to_string());
+    best_sibling.unwrap_or_else(|| fallback_compx_name(dev.vid, dev.pid))
 }
 
 fn fallback_compx_name(vid: u16, pid: u16) -> String {
@@ -371,8 +404,16 @@ fn query_compx(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
 }
 
 fn query_aurora(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
-    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
-    handle.flush_queue();
+    let feature_only =
+        dev.input_len == 0 && dev.output_len == 0 && dev.feature_len >= AURORA_REPORT_LEN as u16;
+    let handle = if feature_only {
+        HidHandle::open_feature(&dev.path).or_else(|| HidHandle::open_rw_overlapped(&dev.path))?
+    } else {
+        HidHandle::open_rw_overlapped(&dev.path).or_else(|| HidHandle::open_feature(&dev.path))?
+    };
+    if dev.input_len > 0 {
+        handle.flush_queue();
+    }
 
     let feat_len = dev.feature_len as usize;
     let out_len = dev.output_len as usize;
@@ -396,21 +437,31 @@ fn query_aurora(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
             continue;
         }
 
-        std::thread::sleep(std::time::Duration::from_millis(20));
-
         if feat_len >= AURORA_REPORT_LEN {
             let mut feat = vec![0u8; feat_len];
-            feat[0] = 0x00;
-            if handle.get_feature(&mut feat)
-                && let Some(parsed) = parse_aurora_packet(&feat)
-            {
-                return Some(parsed);
+            for delay_ms in [25u64, 35, 50, 60] {
+                if poll_stopped() {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                feat.fill(0);
+                feat[0] = 0x00;
+                if handle.get_feature(&mut feat)
+                    && let Some(parsed) = parse_aurora_packet(&feat)
+                {
+                    return Some(parsed);
+                }
             }
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
 
         if dev.input_len >= 64 {
             let mut resp = vec![0u8; in_len];
             for _ in 0..4 {
+                if poll_stopped() {
+                    return None;
+                }
                 let Some(n) = handle.read_overlapped(&mut resp, 120) else {
                     break;
                 };
@@ -661,7 +712,9 @@ fn poll_compx_with(
         let is_compx_vid = COMPX_VENDOR_IDS.contains(&dev.vid)
             || (dev.vid == GLORIOUS_VID && dev.usage_page == USAGE_PAGE_COMPX)
             || matches_brand_name(&prod_lower);
-        let is_aurora_vid = AURORA_VENDOR_IDS.contains(&dev.vid) || prod_lower.contains("lamzu");
+        let is_aurora_vid = AURORA_VENDOR_IDS.contains(&dev.vid)
+            || prod_lower.contains("lamzu")
+            || prod_lower.contains("wlmouse");
 
         // (AULA F75 devices already took the keyboard branch above with `continue`.)
         let reading = if is_compx_vid
@@ -686,11 +739,7 @@ fn poll_compx_with(
         // battery indicator disappears").
         let (percent, status) = reading.unwrap_or((None, ChargeStatus::Sleeping));
 
-        let name = if !dev.product.is_empty() {
-            dev.product.clone()
-        } else {
-            fallback_compx_name(dev.vid, dev.pid)
-        };
+        let name = resolve_compx_product_name(dev, hid_devices);
         let kind = classify_compx_kind(&name);
         let connection = infer_connection(&name, status);
 
@@ -882,6 +931,61 @@ mod tests {
             parse_aurora_packet(&legacy_pkt),
             Some((Some(82), ChargeStatus::Charging))
         );
+
+        let mut alt_pkt = [0u8; 65];
+        alt_pkt[1] = AURORA_REPLY_TAG_ALT;
+        alt_pkt[4] = 0x02;
+        alt_pkt[6] = AURORA_BATTERY_CMD;
+        alt_pkt[7] = 0; // discharging
+        alt_pkt[8] = 60;
+        assert_eq!(
+            parse_aurora_packet(&alt_pkt),
+            Some((Some(60), ChargeStatus::Discharging))
+        );
+    }
+
+    #[test]
+    fn wlmouse_beast_max_8k_routes_through_aurora_and_resolves_sibling_name() {
+        let entries = [
+            HidDeviceEntry {
+                path: Vec::new(),
+                path_str: r"\\?\hid#vid_36a7&pid_a880&mi_00#test".into(),
+                vid: 0x36A7,
+                pid: 0xA880,
+                usage_page: 0x0001,
+                usage: 0x0002,
+                input_len: 9,
+                output_len: 0,
+                feature_len: 0,
+                product: "WLMOUSE BEAST MAX 8K RECEIVER".into(),
+                container_id: Some("wlmouse-container".into()),
+            },
+            HidDeviceEntry {
+                path: Vec::new(),
+                path_str: r"\\?\hid#vid_36a7&pid_a880&mi_02#test".into(),
+                vid: 0x36A7,
+                pid: 0xA880,
+                usage_page: 0xFFFF,
+                usage: 0x0000,
+                input_len: 0,
+                output_len: 0,
+                feature_len: 65,
+                product: " RECEIVER".into(),
+                container_id: Some("wlmouse-container".into()),
+            },
+        ];
+        let mut called = Vec::new();
+        let devices = poll_compx_with(&entries, |entry, protocol| {
+            called.push((entry.path_str.clone(), protocol));
+            Some((Some(60), ChargeStatus::Discharging))
+        });
+        assert_eq!(called.len(), 1);
+        assert_eq!(called[0].1, ReceiverProtocol::Aurora);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, "WLMOUSE BEAST MAX 8K RECEIVER");
+        assert_eq!(devices[0].kind, DeviceKind::Mouse);
+        assert_eq!(devices[0].connection, ConnectionType::Wireless24G);
+        assert_eq!(devices[0].percent, Some(60));
     }
 
     #[test]
