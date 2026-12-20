@@ -44,7 +44,13 @@ fn guess_razer_kind(pid: u16, name: &str) -> DeviceKind {
         || l.contains("headset")
     {
         DeviceKind::Headset
-    } else if l.contains("blackwidow") || l.contains("deathstalker") || l.contains("keyboard") {
+    } else if l.contains("blackwidow")
+        || l.contains("deathstalker")
+        || l.contains("ornata")
+        || l.contains("huntsman")
+        || l.contains("cynosa")
+        || l.contains("keyboard")
+    {
         DeviceKind::Keyboard
     } else {
         DeviceKind::Mouse
@@ -363,6 +369,30 @@ fn razer_feature_response(
     Some(resp)
 }
 
+fn interpret_razer_battery(
+    status_code: u8,
+    raw_batt: u8,
+    charging: bool,
+    is_known_wireless: bool,
+) -> Option<(Option<u8>, ChargeStatus)> {
+    if status_code != 0x02 || (raw_batt == 0 && !charging) {
+        // Only emit Sleeping for known wireless PIDs; wired/unknown Razer peripherals
+        // (e.g. Razer Ornata V2 1532:025D) answer 0x05/0x04/0 and have no battery.
+        return is_known_wireless.then_some((None, ChargeStatus::Sleeping));
+    }
+    let pct = (((raw_batt as u32) * 100 + 127) / 255).min(100) as u8;
+    let st = if charging {
+        if pct >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(pct), st))
+}
+
 fn razer_query(handle: &HidHandle, tx_id: u8, cmd_id: u8) -> Option<(u8, u8)> {
     let resp = razer_feature_response(handle, tx_id, 0x07, cmd_id, 2)?;
     let status = resp[1];
@@ -563,7 +593,7 @@ pub(super) fn poll_razer(
                 };
                 batt_result = Some((status, val));
                 working_tx = tx;
-                if status == 0x02 {
+                if status == 0x02 || status == 0x05 {
                     break;
                 }
                 if attempt + 1 < 3 {
@@ -575,9 +605,10 @@ pub(super) fn poll_razer(
             }
         }
 
+        let is_known_wireless = spec.is_some() || headset_spec.is_some();
         let Some((status_code, raw_batt)) = batt_result else {
             // If it's a known wireless device dongle that didn't respond, report as sleeping
-            if spec.is_some() || headset_spec.is_some() {
+            if is_known_wireless {
                 sleeping.entry(dev.physical_key()).or_insert(DeviceBattery {
                     id: dev.stable_id(format!("razer:{:04x}", dev.pid)),
                     name,
@@ -604,20 +635,10 @@ pub(super) fn poll_razer(
             false
         };
 
-        let (percent, charge_status) = if status_code != 0x02 || (raw_batt == 0 && !charging) {
-            (None, ChargeStatus::Sleeping)
-        } else {
-            let pct = (((raw_batt as u32) * 100 + 127) / 255).min(100) as u8;
-            let st = if charging {
-                if pct >= 100 {
-                    ChargeStatus::Full
-                } else {
-                    ChargeStatus::Charging
-                }
-            } else {
-                ChargeStatus::Discharging
-            };
-            (Some(pct), st)
+        let Some((percent, charge_status)) =
+            interpret_razer_battery(status_code, raw_batt, charging, is_known_wireless)
+        else {
+            continue;
         };
 
         let id = dev.stable_id(format!("razer:{:04x}", dev.pid));
@@ -793,6 +814,25 @@ mod tests {
         assert_eq!(
             guess_razer_kind(0x00B9, "Razer Basilisk V3 X HyperSpeed"),
             DeviceKind::Mouse
+        );
+    }
+
+    #[test]
+    fn unknown_wired_razer_device_without_battery_is_ignored() {
+        assert_eq!(interpret_razer_battery(0x05, 0, false, false), None);
+        assert_eq!(interpret_razer_battery(0x04, 0, false, false), None);
+        assert_eq!(interpret_razer_battery(0x02, 0, false, false), None);
+        assert_eq!(
+            interpret_razer_battery(0x04, 0, false, true),
+            Some((None, ChargeStatus::Sleeping))
+        );
+        assert_eq!(
+            interpret_razer_battery(0x02, 128, false, false),
+            Some((Some(50), ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            guess_razer_kind(0x025D, "Razer Ornata V2"),
+            DeviceKind::Keyboard
         );
     }
 }
