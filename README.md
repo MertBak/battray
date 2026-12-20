@@ -192,3 +192,5 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 ## License
 
 Released under the [MIT License](LICENSE) © 2026 [MertBak](https://github.com/MertBak).
+
+*BatTray is an independent open-source project and is not affiliated with, sponsored by, or endorsed by Razer, Logitech, ASUS, SteelSeries, Corsair, HyperX, WLMouse, Sony, Microsoft, or any other hardware vendor. All product and brand names are trademarks of their respective owners.*
