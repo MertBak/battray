@@ -1,16 +1,16 @@
 {
   "id": "battray",
   "name": "BatTray",
-  "version": "2.18.2",
+  "version": "2.18.3",
   "license": "MIT",
   "by": "community",
   "author": "MertBak",
   "source": "https://github.com/MertBak/battray",
   "files": {
     "x64": {
-      "url": "https://github.com/MertBak/battray/releases/download/v2.18.2/battray-2.18.2-x64.zip",
-      "sha256": "dc03c9eac083544cb0454c7d4fcd0d436e75f1f151a89d65622e6d5646cabd0e",
-      "size": 541483
+      "url": "https://github.com/MertBak/battray/releases/download/v2.18.3/battray-2.18.3-x64.zip",
+      "sha256": "b965d8bcce7e7f2c8ac7d821840ad4c38cde960a63f9532773384d86e9aaa33c",
+      "size": 542514
     }
   },
   "icon": "https://raw.githubusercontent.com/MertBak/battray/main/docs/icon.png"
