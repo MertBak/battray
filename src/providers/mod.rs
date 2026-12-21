@@ -205,6 +205,7 @@ pub struct DevicePoller {
     last_known: HashMap<String, DeviceBattery>,
     last_observed: HashMap<String, DeviceBattery>,
     viper_v3_pro: razer::ViperV3ProIdentity,
+    logitech: logitech::LogitechCache,
     wake_inventory: Vec<crate::hid_util::HidDeviceEntry>,
     last_stats: HashMap<String, DeviceStats>,
     legacy_ids: Vec<(String, String)>,
@@ -227,6 +228,7 @@ impl DevicePoller {
             last_known: HashMap::new(),
             last_observed: HashMap::new(),
             viper_v3_pro: razer::ViperV3ProIdentity::default(),
+            logitech: logitech::LogitechCache::default(),
             wake_inventory: Vec::new(),
             last_stats: HashMap::new(),
             legacy_ids: Vec::new(),
@@ -320,7 +322,7 @@ impl DevicePoller {
         }));
         devices.extend(poll_provider("Sony", || sony::poll_sony(&hid_devices)));
         devices.extend(poll_provider("Logitech", || {
-            logitech::poll_logitech(&hid_devices, blocked)
+            logitech::poll_logitech_cached(&hid_devices, blocked, &mut self.logitech)
         }));
         devices.extend(poll_provider("Meetion", || {
             meetion::poll_meetion(&hid_devices)

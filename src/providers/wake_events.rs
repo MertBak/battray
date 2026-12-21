@@ -16,6 +16,7 @@ pub fn supported(entry: &HidDeviceEntry) -> bool {
     ) {
         (0x1EA7, 0x0064 | 0x0066, 0xFFB5, 1, 8) => entry.output_len == 8,
         (0x24AE, 0x1414 | 0x1417, 0xFF00, 2, 13 | 16 | 19) => entry.output_len == entry.input_len,
+        (0x046D, _, 0xFF00 | 0xFF43, _, 7 | 20) => entry.output_len == entry.input_len,
         _ => false,
     }
 }
@@ -30,6 +31,14 @@ fn status_event(entry: &HidDeviceEntry, data: &[u8]) -> Option<(u8, u8)> {
             if (mode & 0x0F) == 0 =>
         {
             Some((*state, *level))
+        }
+        // Logitech HID++ 1.0 Device Connection notification (0x41): bit 6 (0x40) of flags is link status.
+        (0x046D, [0x10 | 0x11, slot @ 1..=6, 0x41, _, flags, ..]) => Some((*slot, flags & 0x40)),
+        // Logitech HID++ 2.0 WirelessDeviceStatus (0x1D4B) reconnection broadcast (sw_id == 0).
+        (0x046D, [0x11, slot, feat, sw, 0x01, 0x01, 0x01, ..])
+            if (sw & 0x0F) == 0 && !matches!(feat, 0x8F | 0xFF) =>
+        {
+            Some((*slot, 0x01))
         }
         _ => None,
     }
@@ -127,5 +136,39 @@ mod tests {
             status_event(&entry, &[0xB5, 0x67, 0, 0, 0, 0, 8, 45]),
             Some((8, 45))
         );
+    }
+
+    #[test]
+    fn logitech_signals_on_hidpp_wake_and_sleep_events_only() {
+        let rx = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: String::new(),
+            vid: 0x046D,
+            pid: 0xC547,
+            usage_page: 0xFF00,
+            usage: 1,
+            input_len: 20,
+            output_len: 20,
+            feature_len: 0,
+            product: "LIGHTSPEED Receiver".into(),
+            container_id: None,
+        };
+        assert!(supported(&rx));
+
+        // 0x41 device connection: wake (flags & 0x40 == 0) and sleep (flags & 0x40 == 0x40).
+        let mut wake_pkt = [0u8; 20];
+        wake_pkt[..5].copy_from_slice(&[0x10, 0x01, 0x41, 0x04, 0x02]);
+        assert_eq!(status_event(&rx, &wake_pkt), Some((1, 0)));
+        wake_pkt[4] = 0x42;
+        assert_eq!(status_event(&rx, &wake_pkt), Some((1, 0x40)));
+
+        // 0x1D4B WirelessDeviceStatus reconnection broadcast (sw_id == 0).
+        let mut recon = [0u8; 20];
+        recon[..7].copy_from_slice(&[0x11, 0x01, 0x04, 0x00, 0x01, 0x01, 0x01]);
+        assert_eq!(status_event(&rx, &recon), Some((1, 1)));
+
+        // Normal poll reply (sw_id != 0) must NOT trigger a wake event.
+        recon[3] = 0x05;
+        assert_eq!(status_event(&rx, &recon), None);
     }
 }
