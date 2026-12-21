@@ -63,16 +63,16 @@ use crate::tray::{
     CMD_EXPORT_CONFIG, CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_FULL_TARGET_80,
     CMD_FULL_TARGET_90, CMD_FULL_TARGET_100, CMD_IMPORT_CONFIG, CMD_INTERVAL_30, CMD_INTERVAL_60,
     CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES,
-    CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LANG_ZH, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
-    CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_ALL, CMD_MONITOR_BASE, CMD_MONITOR_MAX,
-    CMD_OFFSET_0, CMD_OFFSET_M10, CMD_OFFSET_M50, CMD_OFFSET_P10, CMD_OFFSET_P50, CMD_OPEN_UPDATE,
-    CMD_PAUSE_DEVICE_POLL, CMD_PICK_LOW_CMD, CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT,
-    CMD_REPORT_DEVICE, CMD_REPORT_SELECTED_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL,
-    CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_STYLE_RING,
-    CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED,
-    CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL,
-    CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON,
-    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
+    CMD_LANG_FR, CMD_LANG_JA, CMD_LANG_KO, CMD_LANG_RU, CMD_LANG_TR, CMD_LANG_ZH,
+    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_ALL,
+    CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OFFSET_0, CMD_OFFSET_M10, CMD_OFFSET_M50,
+    CMD_OFFSET_P10, CMD_OFFSET_P50, CMD_OPEN_UPDATE, CMD_PAUSE_DEVICE_POLL, CMD_PICK_LOW_CMD,
+    CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_REPORT_SELECTED_DEVICE,
+    CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL,
+    CMD_STYLE_PERCENT, CMD_STYLE_RING, CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK,
+    CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
+    CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_CONNECT_NOTIFY,
+    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
     CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
     CMD_TOGGLE_NOTIFY, CMD_TOGGLE_ONLY_LOW_CHARGING_BAR, CMD_TOGGLE_PROBE_UNKNOWN,
     CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
@@ -1106,7 +1106,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
     match state.settings_tab {
         SettingsTab::Appearance => s(820) + extra_mon,
         SettingsTab::Notifications => s(418),
-        SettingsTab::System => s(480) + extra_hidden,
+        SettingsTab::System => s(506) + extra_hidden,
     }
 }
 
@@ -2639,6 +2639,14 @@ mod tests {
                 sys_bottom <= sys_h - 40,
                 "System (hidden={hidden}) bottom={sys_bottom} exceeds content area ({sys_h} - 40)"
             );
+            assert!(
+                st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_FR),
+                "System tab missing FR language button"
+            );
+            assert!(
+                st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_KO),
+                "System tab missing KO language button"
+            );
         }
     }
 
@@ -2764,6 +2772,36 @@ mod tests {
                     width <= chart_w,
                     "{label:?} needs {width}px but the {chart_w}px chart pill using {face} cannot fit it"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn french_and_korean_labels_fit_their_control_widths_in_every_preset() {
+        let interval_w = INTERVAL_PILL_W;
+        let chart_w = CHART_RANGE_PILL_W;
+        for lang in [crate::i18n::Lang::Fr, crate::i18n::Lang::Ko] {
+            let s = crate::i18n::strings_for(lang);
+            for face in crate::font::PRESETS {
+                for label in [
+                    s.interval_short_30,
+                    s.interval_short_60,
+                    s.interval_short_180,
+                    s.interval_short_300,
+                ] {
+                    let width = gdi_text_width(face, 11, FW_SEMIBOLD as i32, label);
+                    assert!(
+                        width <= interval_w,
+                        "{label:?} needs {width}px but the {interval_w}px interval pill using {face} cannot fit it"
+                    );
+                }
+                for label in [s.chart_range_7d_24h, s.chart_range_24h_7d] {
+                    let width = gdi_text_width(face, 11, FW_NORMAL as i32, label);
+                    assert!(
+                        width <= chart_w,
+                        "{label:?} needs {width}px but the {chart_w}px chart pill using {face} cannot fit it"
+                    );
+                }
             }
         }
     }

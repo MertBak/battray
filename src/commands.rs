@@ -551,8 +551,10 @@ impl AppState {
             CMD_LANG_EN => self.set_language(LangPref::En),
             CMD_LANG_DE => self.set_language(LangPref::De),
             CMD_LANG_ES => self.set_language(LangPref::Es),
+            CMD_LANG_FR => self.set_language(LangPref::Fr),
             CMD_LANG_RU => self.set_language(LangPref::Ru),
             CMD_LANG_JA => self.set_language(LangPref::Ja),
+            CMD_LANG_KO => self.set_language(LangPref::Ko),
             CMD_LANG_ZH => self.set_language(LangPref::Zh),
             CMD_TOGGLE_AUTOSTART => {
                 let next = !is_autostart_enabled();

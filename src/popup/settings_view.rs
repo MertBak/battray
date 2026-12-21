@@ -1512,13 +1512,13 @@ unsafe fn paint_system_core_rows<S: Fn(i32) -> i32>(
             y += s(34);
         }
 
-        // Language pills (Auto + 7 languages)
+        // Language pills (2x5 grid: Auto + 9 languages)
         {
             let row_rc = RECT {
                 left: pad_x,
                 top: y,
                 right: w - pad_x,
-                bottom: y + s(30),
+                bottom: y + s(56),
             };
             draw_round_box(
                 mem_dc,
@@ -1534,20 +1534,27 @@ unsafe fn paint_system_core_rows<S: Fn(i32) -> i32>(
                 (CMD_LANG_EN, LangPref::En, "EN"),
                 (CMD_LANG_DE, LangPref::De, "DE"),
                 (CMD_LANG_ES, LangPref::Es, "ES"),
+                (CMD_LANG_FR, LangPref::Fr, "FR"),
                 (CMD_LANG_RU, LangPref::Ru, "RU"),
                 (CMD_LANG_JA, LangPref::Ja, "JA"),
+                (CMD_LANG_KO, LangPref::Ko, "KO"),
                 (CMD_LANG_ZH, LangPref::Zh, "ZH"),
             ];
+            let cols = 5i32;
             let inner_w = (row_rc.right - row_rc.left - s(12)).max(100);
-            let gap = s(3);
-            let pill_w = (inner_w - gap * (langs.len() as i32 - 1)) / langs.len() as i32;
-            let mut lx = row_rc.left + s(6);
-            for (cmd, pref, lbl) in langs {
+            let gap = s(4);
+            let pill_w = (inner_w - gap * (cols - 1)) / cols;
+            let pill_h = s(22);
+            for (slot, (cmd, pref, lbl)) in langs.into_iter().enumerate() {
+                let col = slot as i32 % cols;
+                let row = slot as i32 / cols;
+                let lx = row_rc.left + s(6) + col * (pill_w + gap);
+                let ly = row_rc.top + s(4) + row * s(26);
                 let pr = RECT {
                     left: lx,
-                    top: row_rc.top + s(4),
+                    top: ly,
                     right: lx + pill_w,
-                    bottom: row_rc.bottom - s(4),
+                    bottom: ly + pill_h,
                 };
                 let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
                 draw_pill_btn(
@@ -1559,9 +1566,8 @@ unsafe fn paint_system_core_rows<S: Fn(i32) -> i32>(
                     theme,
                     s,
                 );
-                lx += pill_w + gap;
             }
-            y += s(34);
+            y += s(60);
         }
 
         draw_toggle_row(
