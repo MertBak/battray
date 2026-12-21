@@ -75,9 +75,7 @@ impl Drop for WinHttpHandle {
     }
 }
 
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use crate::to_wide;
 
 pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")

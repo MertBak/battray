@@ -879,10 +879,13 @@ fn sample_gamepad_fingerprint() -> u64 {
     hash
 }
 
+const GAMEPAD_IDLE_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Tracks gamepad input activity so idle Bluetooth controllers can be disconnected to save battery.
 pub struct BtGamepadIdleTracker {
     last_fingerprint: u64,
     last_activity: Instant,
+    last_sample: Option<Instant>,
     last_disconnect: Option<Instant>,
 }
 
@@ -897,13 +900,27 @@ impl BtGamepadIdleTracker {
         Self {
             last_fingerprint: 0,
             last_activity: Instant::now(),
+            last_sample: None,
             last_disconnect: None,
         }
     }
 
     pub fn tick(&mut self, idle_mins: u8, has_bt_gamepad: bool) -> bool {
+        let now = Instant::now();
+        if idle_mins == 0 || !has_bt_gamepad {
+            self.last_sample = None;
+            self.last_activity = now;
+            return false;
+        }
+        if self
+            .last_sample
+            .is_some_and(|last| now.saturating_duration_since(last) < GAMEPAD_IDLE_SAMPLE_INTERVAL)
+        {
+            return false;
+        }
+        self.last_sample = Some(now);
         let fp = sample_gamepad_fingerprint();
-        self.tick_at(idle_mins, has_bt_gamepad, fp, Instant::now())
+        self.tick_at(idle_mins, has_bt_gamepad, fp, now)
     }
 
     pub(crate) fn tick_at(

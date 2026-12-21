@@ -2,30 +2,17 @@ use super::*;
 
 impl AppState {
     pub(super) fn handle_command(&mut self, hwnd: HWND, cmd: u32, device_id: Option<&str>) {
+        if self.handle_appearance_command(hwnd, cmd)
+            || self.handle_notification_command(hwnd, cmd)
+            || self.handle_device_command(hwnd, cmd, device_id)
+        {
+            return;
+        }
+        self.handle_system_command(hwnd, cmd);
+    }
+
+    fn handle_appearance_command(&mut self, hwnd: HWND, cmd: u32) -> bool {
         match cmd {
-            CMD_REFRESH => self.trigger_refresh(),
-            CMD_OPEN_SETTINGS => {
-                if let Some(ref mut popup) = self.popup {
-                    popup.show_settings();
-                }
-            }
-            CMD_OPEN_UPDATE => self.start_install_update(hwnd),
-            CMD_REPORT_DEVICE => self.request_report(ReportTarget::All),
-            CMD_REPORT_SELECTED_DEVICE => {
-                let (lock, _) = &*self.shared;
-                let device = device_id.and_then(|id| {
-                    let ctrl = lock.lock().ok()?;
-                    ctrl.latest_devices.iter().find(|dev| dev.id == id).cloned()
-                });
-                if let Some(device) = device {
-                    self.request_report(ReportTarget::Device(Box::new(device)));
-                }
-            }
-            CMD_PAUSE_DEVICE_POLL => {
-                if let Some(id) = device_id {
-                    self.toggle_device_polling(id);
-                }
-            }
             CMD_STYLE_FULL => {
                 self.config.taskbar_style = TaskbarStyle::Full;
                 self.config.compact_bar = false;
@@ -53,46 +40,15 @@ impl AppState {
                 }
                 self.save_and_refresh();
             }
-            CMD_TOGGLE_PROBE_UNKNOWN => {
-                self.config.probe_unknown_devices = !self.config.probe_unknown_devices;
-                self.save_config();
-                {
-                    let (lock, _) = &*self.shared;
-                    if let Ok(mut ctrl) = lock.lock() {
-                        ctrl.probe_unknown_devices = self.config.probe_unknown_devices;
-                    }
+            CMD_TOGGLE_MONOCHROME => {
+                self.config.monochrome_bar = !self.config.monochrome_bar;
+                if self.config.monochrome_bar {
+                    self.config.brand_colors_bar = false;
                 }
-                self.trigger_refresh();
-                self.apply_latest_to_ui();
-            }
-            CMD_BT_IDLE_0 | CMD_BT_IDLE_15 | CMD_BT_IDLE_30 | CMD_BT_IDLE_60 => {
-                self.config.bt_idle_disconnect_mins = match cmd {
-                    CMD_BT_IDLE_15 => 15,
-                    CMD_BT_IDLE_30 => 30,
-                    CMD_BT_IDLE_60 => 60,
-                    _ => 0,
-                };
-                self.save_and_refresh();
-            }
-            CMD_TOGGLE_HOTKEY => {
-                self.set_hotkey_registration(hwnd, !self.hotkey_registered);
-                self.config.global_hotkey_enabled = self.hotkey_registered;
-                self.save_and_refresh();
-            }
-            CMD_TOGGLE_EXPORT_JSON => {
-                self.config.export_status_json = !self.config.export_status_json;
                 self.save_and_refresh();
             }
             CMD_THEME_AUTO => {
                 self.config.theme = ThemePref::Auto;
-                self.save_and_refresh();
-            }
-            crate::tray::CMD_ANIM_SYSTEM | crate::tray::CMD_ANIM_ON | crate::tray::CMD_ANIM_OFF => {
-                self.config.animations = match cmd {
-                    crate::tray::CMD_ANIM_ON => crate::config::AnimationPref::On,
-                    crate::tray::CMD_ANIM_OFF => crate::config::AnimationPref::Off,
-                    _ => crate::config::AnimationPref::System,
-                };
                 self.save_and_refresh();
             }
             CMD_THEME_DARK => {
@@ -105,6 +61,14 @@ impl AppState {
             }
             CMD_THEME_OLED => {
                 self.config.theme = ThemePref::Oled;
+                self.save_and_refresh();
+            }
+            crate::tray::CMD_ANIM_SYSTEM | crate::tray::CMD_ANIM_ON | crate::tray::CMD_ANIM_OFF => {
+                self.config.animations = match cmd {
+                    crate::tray::CMD_ANIM_ON => crate::config::AnimationPref::On,
+                    crate::tray::CMD_ANIM_OFF => crate::config::AnimationPref::Off,
+                    _ => crate::config::AnimationPref::System,
+                };
                 self.save_and_refresh();
             }
             CMD_ACCENT_AUTO => {
@@ -133,6 +97,20 @@ impl AppState {
             }
             CMD_TOGGLE_GLASS => {
                 self.config.glass_effect = !self.config.glass_effect;
+                self.save_and_refresh();
+            }
+            CMD_TOGGLE_BAR_PILL => {
+                self.config.taskbar_pill_bg = !self.config.taskbar_pill_bg;
+                self.save_and_refresh();
+            }
+            CMD_TOGGLE_BAR => {
+                if !self.config.hide_tray_icons {
+                    self.config.show_taskbar_bar = !self.config.show_taskbar_bar;
+                    self.save_and_refresh();
+                }
+            }
+            CMD_TOGGLE_COMPACT => {
+                self.config.compact_bar = !self.config.compact_bar;
                 self.save_and_refresh();
             }
             CMD_TOGGLE_HIDE_SLEEPING => {
@@ -178,8 +156,62 @@ impl AppState {
                 self.config.taskbar_scale = TaskbarScale::Large;
                 self.save_and_refresh();
             }
-            CMD_TOGGLE_BAR_PILL => {
-                self.config.taskbar_pill_bg = !self.config.taskbar_pill_bg;
+            CMD_POS_RIGHT => {
+                self.config.taskbar_position = TaskbarPosition::Right;
+                self.save_and_refresh();
+            }
+            CMD_POS_LEFT => {
+                self.config.taskbar_position = TaskbarPosition::Left;
+                self.save_and_refresh();
+            }
+            CMD_OFFSET_M50 | CMD_OFFSET_M10 | CMD_OFFSET_0 | CMD_OFFSET_P10 | CMD_OFFSET_P50 => {
+                let next = match cmd {
+                    CMD_OFFSET_M50 => self.config.taskbar_offset_px.saturating_sub(50),
+                    CMD_OFFSET_M10 => self.config.taskbar_offset_px.saturating_sub(10),
+                    CMD_OFFSET_P10 => self.config.taskbar_offset_px.saturating_add(10),
+                    CMD_OFFSET_P50 => self.config.taskbar_offset_px.saturating_add(50),
+                    _ => 0,
+                };
+                self.config.taskbar_offset_px = next.clamp(
+                    -crate::config::TASKBAR_OFFSET_MAX_PX,
+                    crate::config::TASKBAR_OFFSET_MAX_PX,
+                );
+                self.save_and_refresh();
+            }
+            CMD_MONITOR_ALL => {
+                self.config.taskbar_monitor = crate::config::TASKBAR_MONITOR_ALL;
+                self.save_and_refresh();
+            }
+            CMD_MONITOR_BASE..=CMD_MONITOR_MAX => {
+                self.config.taskbar_monitor = (cmd - CMD_MONITOR_BASE) as u8;
+                self.save_and_refresh();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn handle_notification_command(&mut self, hwnd: HWND, cmd: u32) -> bool {
+        match cmd {
+            CMD_TOGGLE_NOTIFY => {
+                self.config.low_battery_notify = !self.config.low_battery_notify;
+                self.save_and_refresh();
+            }
+            CMD_TOGGLE_FULL_NOTIFY => {
+                self.config.full_battery_notify = !self.config.full_battery_notify;
+                self.save_and_refresh();
+            }
+            CMD_FULL_TARGET_80 | CMD_FULL_TARGET_90 | CMD_FULL_TARGET_100 => {
+                self.config.full_battery_target = match cmd {
+                    CMD_FULL_TARGET_80 => 80,
+                    CMD_FULL_TARGET_90 => 90,
+                    _ => 100,
+                };
+                self.config.full_battery_notify = true;
+                self.save_and_refresh();
+            }
+            CMD_TOGGLE_QUIET_GAMES => {
+                self.config.quiet_in_games = !self.config.quiet_in_games;
                 self.save_and_refresh();
             }
             CMD_TOGGLE_CONNECT_NOTIFY => {
@@ -188,6 +220,26 @@ impl AppState {
             }
             CMD_TOGGLE_REPEAT_CRITICAL => {
                 self.config.repeat_critical_notify = !self.config.repeat_critical_notify;
+                self.save_and_refresh();
+            }
+            CMD_TOGGLE_SOUND => {
+                self.config.low_battery_sound = !self.config.low_battery_sound;
+                self.save_and_refresh();
+            }
+            CMD_LOW_THRESH_10 => {
+                self.config.low_battery_threshold = 10;
+                self.save_and_refresh();
+            }
+            CMD_LOW_THRESH_15 => {
+                self.config.low_battery_threshold = 15;
+                self.save_and_refresh();
+            }
+            CMD_LOW_THRESH_20 => {
+                self.config.low_battery_threshold = 20;
+                self.save_and_refresh();
+            }
+            CMD_LOW_THRESH_30 => {
+                self.config.low_battery_threshold = 30;
                 self.save_and_refresh();
             }
             CMD_PICK_SOUND => {
@@ -233,71 +285,229 @@ impl AppState {
                 self.tray
                     .show_info_balloon(s.test_notify_title, s.test_notify_body);
             }
+            _ => return false,
+        }
+        true
+    }
+
+    fn target_visible_device(&self, idx: usize, device_id: Option<&str>) -> Option<DeviceBattery> {
+        let (all_devs, _) = self.latest_all_devices();
+        let visible: Vec<&DeviceBattery> = all_devs
+            .iter()
+            .filter(|d| !self.config.hidden_devices.contains(&d.id))
+            .collect();
+        let device = match device_id {
+            Some(id) => visible.iter().find(|dev| dev.id == id),
+            None => visible.get(idx),
+        };
+        device
+            .filter(|dev| dev.has_stable_identity())
+            .copied()
+            .cloned()
+    }
+
+    fn handle_device_command(&mut self, hwnd: HWND, cmd: u32, device_id: Option<&str>) -> bool {
+        match cmd {
+            CMD_REPORT_SELECTED_DEVICE => {
+                let (lock, _) = &*self.shared;
+                let device = device_id.and_then(|id| {
+                    let ctrl = lock.lock().ok()?;
+                    ctrl.latest_devices.iter().find(|dev| dev.id == id).cloned()
+                });
+                if let Some(device) = device {
+                    self.request_report(ReportTarget::Device(Box::new(device)));
+                }
+            }
+            CMD_PAUSE_DEVICE_POLL => {
+                if let Some(id) = device_id {
+                    self.toggle_device_polling(id);
+                }
+            }
+            CMD_UNPIN => {
+                self.config.pinned_device_id = None;
+                self.save_and_refresh();
+            }
             CMD_UNHIDE_ALL_DEVICES => {
                 self.config.hidden_devices.clear();
                 self.save_and_refresh();
             }
-            CMD_EXPORT_CONFIG => {
-                let s = tr();
-                if let Some(path) = file_dialog::pick_save_file(
-                    hwnd,
-                    s.backup_label,
-                    "battray-config.ini",
-                    &[(s.filter_ini, "*.ini"), (s.filter_all, "*.*")],
-                ) {
-                    self.last_balloon_release_url = None;
-                    let result = config::write_atomic(&path, self.config.to_ini().as_bytes());
-                    let message = if result.is_ok() {
-                        s.export_done
-                    } else {
-                        s.backup_io_failed
-                    };
-                    self.tray.show_info_balloon(s.backup_label, message);
+            CMD_TOGGLE_DEVICE_BASE..=CMD_TOGGLE_DEVICE_MAX => {
+                let idx = (cmd - CMD_TOGGLE_DEVICE_BASE) as usize;
+                let (all_devs, _) = self.latest_all_devices();
+                let dev = match device_id {
+                    Some(id) => all_devs.iter().find(|dev| dev.id == id),
+                    None => all_devs.get(idx),
+                };
+                if let Some(dev) = dev.filter(|dev| dev.has_stable_identity()) {
+                    if !self.config.hidden_devices.remove(&dev.id) {
+                        self.config.hidden_devices.insert(dev.id.clone());
+                    }
+                    self.save_and_refresh();
                 }
             }
-            CMD_IMPORT_CONFIG => {
-                let s = tr();
-                let Some(path) = file_dialog::pick_open_file(
-                    hwnd,
-                    s.backup_label,
-                    &[(s.filter_ini, "*.ini"), (s.filter_all, "*.*")],
-                ) else {
-                    return;
+            CMD_DEV_UP_BASE..=CMD_DEV_UP_MAX | CMD_DEV_DOWN_BASE..=CMD_DEV_DOWN_MAX => {
+                let down = cmd >= CMD_DEV_DOWN_BASE;
+                let base = if down {
+                    CMD_DEV_DOWN_BASE
+                } else {
+                    CMD_DEV_UP_BASE
                 };
-                self.last_balloon_release_url = None;
-                let Ok(text) = std::fs::read_to_string(path) else {
-                    self.tray
-                        .show_info_balloon(s.backup_label, s.backup_io_failed);
-                    return;
-                };
-                let Some(imported) = self.config.import_backup(&text) else {
-                    self.tray
-                        .show_info_balloon(s.backup_label, s.backup_invalid);
-                    return;
-                };
-                if imported.try_save().is_err() {
-                    self.tray
-                        .show_info_balloon(s.backup_label, s.backup_io_failed);
-                    return;
-                }
-                self.config = imported;
-                set_lang_pref(self.config.language);
-                self.set_hotkey_registration(hwnd, self.config.global_hotkey_enabled);
-                {
-                    let (lock, cv) = &*self.shared;
-                    if let Ok(mut ctrl) = lock.lock() {
-                        ctrl.interval_secs = self.config.poll_interval_secs;
-                        ctrl.show_system_battery = self.config.show_system_battery;
-                        ctrl.probe_unknown_devices = self.config.probe_unknown_devices;
-                        ctrl.paused_devices.clone_from(&self.config.paused_devices);
-                        ctrl.refresh_now = true;
-                        cv.notify_all();
+                self.reorder_device((cmd - base) as usize, down, device_id);
+            }
+            CMD_DEV_RENAME_BASE..=CMD_DEV_RENAME_MAX => {
+                let idx = (cmd - CMD_DEV_RENAME_BASE) as usize;
+                if let Some(dev) = self.target_visible_device(idx, device_id) {
+                    let s = tr();
+                    if let Some(new_name) = rename_dialog::prompt_device_rename(
+                        hwnd,
+                        &dev.name,
+                        &self.config.ui_font,
+                        s.rename_title,
+                        s.btn_ok,
+                        s.btn_cancel,
+                    ) {
+                        self.config.device_aliases.insert(dev.id, new_name);
+                        self.save_and_refresh();
                     }
                 }
-                self.apply_latest_to_ui();
-                let s = tr();
-                self.tray.show_info_balloon(s.backup_label, s.import_done);
             }
+            CMD_DEV_RESET_NAME_BASE..=CMD_DEV_RESET_NAME_MAX => {
+                let idx = (cmd - CMD_DEV_RESET_NAME_BASE) as usize;
+                let (all_devs, _) = self.latest_all_devices();
+                if let Some(dev) = all_devs.get(idx)
+                    && self.config.device_aliases.remove(&dev.id).is_some()
+                {
+                    self.save_and_refresh();
+                }
+            }
+            CMD_DEV_THRESH_BASE..=CMD_DEV_THRESH_MAX => {
+                let idx = (cmd - CMD_DEV_THRESH_BASE) as usize;
+                if let Some(dev) = self.target_visible_device(idx, device_id) {
+                    let next = match self.config.device_thresholds.get(&dev.id).copied() {
+                        None => Some(10),
+                        Some(10) => Some(15),
+                        Some(15) => Some(20),
+                        Some(20) => Some(30),
+                        Some(_) => None,
+                    };
+                    match next {
+                        Some(v) => {
+                            self.config.device_thresholds.insert(dev.id, v);
+                        }
+                        None => {
+                            self.config.device_thresholds.remove(&dev.id);
+                        }
+                    }
+                    self.save_and_refresh();
+                }
+            }
+            CMD_DEV_ICON_BASE..=CMD_DEV_ICON_MAX => {
+                let idx = (cmd - CMD_DEV_ICON_BASE) as usize;
+                if let Some(dev) = self.target_visible_device(idx, device_id) {
+                    let next_kind = dev.kind.cycle_user_kind();
+                    self.config.device_icons.insert(dev.id, next_kind);
+                    self.save_and_refresh();
+                }
+            }
+            CMD_DEV_HIDE_BASE..=CMD_DEV_HIDE_MAX => {
+                let idx = (cmd - CMD_DEV_HIDE_BASE) as usize;
+                if let Some(dev) = self.target_visible_device(idx, device_id) {
+                    self.config.hidden_devices.insert(dev.id);
+                    self.save_and_refresh();
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn reorder_device(&mut self, fallback_idx: usize, down: bool, device_id: Option<&str>) {
+        let (all_devs, _) = self.latest_all_devices();
+        let visible: Vec<&DeviceBattery> = all_devs
+            .iter()
+            .filter(|d| !self.config.hidden_devices.contains(&d.id))
+            .collect();
+        let index = if let Some(id) = device_id {
+            visible.iter().position(|d| d.id == id)
+        } else {
+            Some(fallback_idx)
+        };
+        let Some(idx) = index.filter(|idx| *idx < visible.len()) else {
+            return;
+        };
+        let target = if down {
+            idx.checked_add(1)
+        } else {
+            idx.checked_sub(1)
+        };
+        let Some(other) = target.and_then(|i| visible.get(i)) else {
+            return;
+        };
+        if !visible[idx].has_stable_identity() || !other.has_stable_identity() {
+            return;
+        }
+        let mut order: Vec<String> = all_devs
+            .iter()
+            .filter(|d| d.has_stable_identity())
+            .map(|d| d.id.clone())
+            .collect();
+        for id in &self.config.device_order {
+            if !order.contains(id) {
+                order.push(id.clone());
+            }
+        }
+        if let (Some(a), Some(b)) = (
+            order.iter().position(|id| id == &visible[idx].id),
+            order.iter().position(|id| id == &other.id),
+        ) {
+            order.swap(a, b);
+            self.config.device_order = order;
+            self.save_and_refresh();
+        }
+    }
+
+    fn handle_system_command(&mut self, hwnd: HWND, cmd: u32) {
+        match cmd {
+            CMD_REFRESH => self.trigger_refresh(),
+            CMD_OPEN_SETTINGS => {
+                if let Some(ref mut popup) = self.popup {
+                    popup.show_settings();
+                }
+            }
+            CMD_OPEN_UPDATE => self.start_install_update(hwnd),
+            CMD_REPORT_DEVICE => self.request_report(ReportTarget::All),
+            CMD_TOGGLE_PROBE_UNKNOWN => {
+                self.config.probe_unknown_devices = !self.config.probe_unknown_devices;
+                self.save_config();
+                {
+                    let (lock, _) = &*self.shared;
+                    if let Ok(mut ctrl) = lock.lock() {
+                        ctrl.probe_unknown_devices = self.config.probe_unknown_devices;
+                    }
+                }
+                self.trigger_refresh();
+                self.apply_latest_to_ui();
+            }
+            CMD_BT_IDLE_0 | CMD_BT_IDLE_15 | CMD_BT_IDLE_30 | CMD_BT_IDLE_60 => {
+                self.config.bt_idle_disconnect_mins = match cmd {
+                    CMD_BT_IDLE_15 => 15,
+                    CMD_BT_IDLE_30 => 30,
+                    CMD_BT_IDLE_60 => 60,
+                    _ => 0,
+                };
+                self.save_and_refresh();
+            }
+            CMD_TOGGLE_HOTKEY => {
+                self.set_hotkey_registration(hwnd, !self.hotkey_registered);
+                self.config.global_hotkey_enabled = self.hotkey_registered;
+                self.save_and_refresh();
+            }
+            CMD_TOGGLE_EXPORT_JSON => {
+                self.config.export_status_json = !self.config.export_status_json;
+                self.save_and_refresh();
+            }
+            CMD_EXPORT_CONFIG => self.export_config_dialog(hwnd),
+            CMD_IMPORT_CONFIG => self.import_config_dialog(hwnd),
             CMD_TOGGLE_SYS_BATTERY => {
                 self.config.show_system_battery = !self.config.show_system_battery;
                 self.save_config();
@@ -313,104 +523,11 @@ impl AppState {
                 self.config.auto_check_updates = !self.config.auto_check_updates;
                 self.save_and_refresh();
             }
-            CMD_TOGGLE_MONOCHROME => {
-                self.config.monochrome_bar = !self.config.monochrome_bar;
-                if self.config.monochrome_bar {
-                    self.config.brand_colors_bar = false;
-                }
-                self.save_and_refresh();
-            }
-            CMD_TOGGLE_SOUND => {
-                self.config.low_battery_sound = !self.config.low_battery_sound;
-                self.save_and_refresh();
-            }
             CMD_CHECK_UPDATES => {
                 self.start_update_check(hwnd, true, 0);
             }
-            CMD_UNPIN => {
-                self.config.pinned_device_id = None;
-                self.save_and_refresh();
-            }
-            CMD_TOGGLE_BAR => {
-                if self.config.hide_tray_icons {
-                    return;
-                }
-                self.config.show_taskbar_bar = !self.config.show_taskbar_bar;
-                self.save_and_refresh();
-            }
-            CMD_TOGGLE_COMPACT => {
-                self.config.compact_bar = !self.config.compact_bar;
-                self.save_and_refresh();
-            }
             CMD_TOGGLE_MULTI => {
                 self.config.multi_icon_mode = !self.config.multi_icon_mode;
-                self.save_and_refresh();
-            }
-            CMD_TOGGLE_NOTIFY => {
-                self.config.low_battery_notify = !self.config.low_battery_notify;
-                self.save_and_refresh();
-            }
-            CMD_TOGGLE_FULL_NOTIFY => {
-                self.config.full_battery_notify = !self.config.full_battery_notify;
-                self.save_and_refresh();
-            }
-            CMD_FULL_TARGET_80 | CMD_FULL_TARGET_90 | CMD_FULL_TARGET_100 => {
-                self.config.full_battery_target = match cmd {
-                    CMD_FULL_TARGET_80 => 80,
-                    CMD_FULL_TARGET_90 => 90,
-                    _ => 100,
-                };
-                self.config.full_battery_notify = true;
-                self.save_and_refresh();
-            }
-            CMD_TOGGLE_QUIET_GAMES => {
-                self.config.quiet_in_games = !self.config.quiet_in_games;
-                self.save_and_refresh();
-            }
-            CMD_POS_RIGHT => {
-                self.config.taskbar_position = TaskbarPosition::Right;
-                self.save_and_refresh();
-            }
-            CMD_POS_LEFT => {
-                self.config.taskbar_position = TaskbarPosition::Left;
-                self.save_and_refresh();
-            }
-            CMD_OFFSET_M50 | CMD_OFFSET_M10 | CMD_OFFSET_0 | CMD_OFFSET_P10 | CMD_OFFSET_P50 => {
-                let next = match cmd {
-                    CMD_OFFSET_M50 => self.config.taskbar_offset_px.saturating_sub(50),
-                    CMD_OFFSET_M10 => self.config.taskbar_offset_px.saturating_sub(10),
-                    CMD_OFFSET_P10 => self.config.taskbar_offset_px.saturating_add(10),
-                    CMD_OFFSET_P50 => self.config.taskbar_offset_px.saturating_add(50),
-                    _ => 0,
-                };
-                self.config.taskbar_offset_px = next.clamp(
-                    -crate::config::TASKBAR_OFFSET_MAX_PX,
-                    crate::config::TASKBAR_OFFSET_MAX_PX,
-                );
-                self.save_and_refresh();
-            }
-            CMD_MONITOR_ALL => {
-                self.config.taskbar_monitor = crate::config::TASKBAR_MONITOR_ALL;
-                self.save_and_refresh();
-            }
-            CMD_MONITOR_BASE..=CMD_MONITOR_MAX => {
-                self.config.taskbar_monitor = (cmd - CMD_MONITOR_BASE) as u8;
-                self.save_and_refresh();
-            }
-            CMD_LOW_THRESH_10 => {
-                self.config.low_battery_threshold = 10;
-                self.save_and_refresh();
-            }
-            CMD_LOW_THRESH_15 => {
-                self.config.low_battery_threshold = 15;
-                self.save_and_refresh();
-            }
-            CMD_LOW_THRESH_20 => {
-                self.config.low_battery_threshold = 20;
-                self.save_and_refresh();
-            }
-            CMD_LOW_THRESH_30 => {
-                self.config.low_battery_threshold = 30;
                 self.save_and_refresh();
             }
             CMD_INTERVAL_30 => {
@@ -446,168 +563,6 @@ impl AppState {
                 }
                 self.apply_latest_to_ui();
             }
-            CMD_TOGGLE_DEVICE_BASE..=CMD_TOGGLE_DEVICE_MAX => {
-                let idx = (cmd - CMD_TOGGLE_DEVICE_BASE) as usize;
-                let (all_devs, _) = self.latest_all_devices();
-                let dev = match device_id {
-                    Some(id) => all_devs.iter().find(|dev| dev.id == id),
-                    None => all_devs.get(idx),
-                };
-                if let Some(dev) = dev.filter(|dev| dev.has_stable_identity()) {
-                    if !self.config.hidden_devices.remove(&dev.id) {
-                        self.config.hidden_devices.insert(dev.id.clone());
-                    }
-                    self.save_and_refresh();
-                }
-            }
-            CMD_DEV_UP_BASE..=CMD_DEV_UP_MAX | CMD_DEV_DOWN_BASE..=CMD_DEV_DOWN_MAX => {
-                let down = cmd >= CMD_DEV_DOWN_BASE;
-                let base = if down {
-                    CMD_DEV_DOWN_BASE
-                } else {
-                    CMD_DEV_UP_BASE
-                };
-                let (all_devs, _) = self.latest_all_devices();
-                let visible: Vec<&DeviceBattery> = all_devs
-                    .iter()
-                    .filter(|d| !self.config.hidden_devices.contains(&d.id))
-                    .collect();
-                let index = if let Some(id) = device_id {
-                    visible.iter().position(|d| d.id == id)
-                } else {
-                    Some((cmd - base) as usize)
-                };
-                let Some(idx) = index.filter(|idx| *idx < visible.len()) else {
-                    return;
-                };
-                let target = if down {
-                    idx.checked_add(1)
-                } else {
-                    idx.checked_sub(1)
-                };
-                let Some(other) = target.and_then(|i| visible.get(i)) else {
-                    return;
-                };
-                if !visible[idx].has_stable_identity() || !other.has_stable_identity() {
-                    return;
-                }
-                let mut order: Vec<String> = all_devs
-                    .iter()
-                    .filter(|d| d.has_stable_identity())
-                    .map(|d| d.id.clone())
-                    .collect();
-                for id in &self.config.device_order {
-                    if !order.contains(id) {
-                        order.push(id.clone());
-                    }
-                }
-                if let (Some(a), Some(b)) = (
-                    order.iter().position(|id| id == &visible[idx].id),
-                    order.iter().position(|id| id == &other.id),
-                ) {
-                    order.swap(a, b);
-                    self.config.device_order = order;
-                    self.save_and_refresh();
-                }
-            }
-            CMD_DEV_RENAME_BASE..=CMD_DEV_RENAME_MAX => {
-                let idx = (cmd - CMD_DEV_RENAME_BASE) as usize;
-                let (all_devs, _) = self.latest_all_devices();
-                let visible: Vec<&DeviceBattery> = all_devs
-                    .iter()
-                    .filter(|d| !self.config.hidden_devices.contains(&d.id))
-                    .collect();
-                let device = match device_id {
-                    Some(id) => visible.iter().find(|dev| dev.id == id),
-                    None => visible.get(idx),
-                };
-                if let Some(dev) = device.filter(|dev| dev.has_stable_identity()) {
-                    let s = tr();
-                    if let Some(new_name) = rename_dialog::prompt_device_rename(
-                        hwnd,
-                        &dev.name,
-                        &self.config.ui_font,
-                        s.rename_title,
-                        s.btn_ok,
-                        s.btn_cancel,
-                    ) {
-                        self.config.device_aliases.insert(dev.id.clone(), new_name);
-                        self.save_and_refresh();
-                    }
-                }
-            }
-            CMD_DEV_RESET_NAME_BASE..=CMD_DEV_RESET_NAME_MAX => {
-                let idx = (cmd - CMD_DEV_RESET_NAME_BASE) as usize;
-                let (all_devs, _) = self.latest_all_devices();
-                if let Some(dev) = all_devs.get(idx)
-                    && self.config.device_aliases.remove(&dev.id).is_some()
-                {
-                    self.save_and_refresh();
-                }
-            }
-            CMD_DEV_THRESH_BASE..=CMD_DEV_THRESH_MAX => {
-                let idx = (cmd - CMD_DEV_THRESH_BASE) as usize;
-                let (all_devs, _) = self.latest_all_devices();
-                let visible: Vec<&DeviceBattery> = all_devs
-                    .iter()
-                    .filter(|d| !self.config.hidden_devices.contains(&d.id))
-                    .collect();
-                let device = match device_id {
-                    Some(id) => visible.iter().find(|dev| dev.id == id),
-                    None => visible.get(idx),
-                };
-                if let Some(dev) = device.filter(|dev| dev.has_stable_identity()) {
-                    let next = match self.config.device_thresholds.get(&dev.id).copied() {
-                        None => Some(10),
-                        Some(10) => Some(15),
-                        Some(15) => Some(20),
-                        Some(20) => Some(30),
-                        Some(_) => None,
-                    };
-                    match next {
-                        Some(v) => {
-                            self.config.device_thresholds.insert(dev.id.clone(), v);
-                        }
-                        None => {
-                            self.config.device_thresholds.remove(&dev.id);
-                        }
-                    }
-                    self.save_and_refresh();
-                }
-            }
-            CMD_DEV_ICON_BASE..=CMD_DEV_ICON_MAX => {
-                let idx = (cmd - CMD_DEV_ICON_BASE) as usize;
-                let (all_devs, _) = self.latest_all_devices();
-                let visible: Vec<&DeviceBattery> = all_devs
-                    .iter()
-                    .filter(|d| !self.config.hidden_devices.contains(&d.id))
-                    .collect();
-                let device = match device_id {
-                    Some(id) => visible.iter().find(|dev| dev.id == id),
-                    None => visible.get(idx),
-                };
-                if let Some(dev) = device.filter(|dev| dev.has_stable_identity()) {
-                    let next_kind = dev.kind.cycle_user_kind();
-                    self.config.device_icons.insert(dev.id.clone(), next_kind);
-                    self.save_and_refresh();
-                }
-            }
-            CMD_DEV_HIDE_BASE..=CMD_DEV_HIDE_MAX => {
-                let idx = (cmd - CMD_DEV_HIDE_BASE) as usize;
-                let (all_devs, _) = self.latest_all_devices();
-                let visible: Vec<&DeviceBattery> = all_devs
-                    .iter()
-                    .filter(|d| !self.config.hidden_devices.contains(&d.id))
-                    .collect();
-                let device = match device_id {
-                    Some(id) => visible.iter().find(|dev| dev.id == id),
-                    None => visible.get(idx),
-                };
-                if let Some(dev) = device.filter(|dev| dev.has_stable_identity()) {
-                    self.config.hidden_devices.insert(dev.id.clone());
-                    self.save_and_refresh();
-                }
-            }
             CMD_EXIT => unsafe {
                 if let Some(ref mut bar) = self.bar {
                     bar.hide();
@@ -617,5 +572,68 @@ impl AppState {
             },
             _ => {}
         }
+    }
+
+    fn export_config_dialog(&mut self, hwnd: HWND) {
+        let s = tr();
+        if let Some(path) = file_dialog::pick_save_file(
+            hwnd,
+            s.backup_label,
+            "battray-config.ini",
+            &[(s.filter_ini, "*.ini"), (s.filter_all, "*.*")],
+        ) {
+            self.last_balloon_release_url = None;
+            let result = config::write_atomic(&path, self.config.to_ini().as_bytes());
+            let message = if result.is_ok() {
+                s.export_done
+            } else {
+                s.backup_io_failed
+            };
+            self.tray.show_info_balloon(s.backup_label, message);
+        }
+    }
+
+    fn import_config_dialog(&mut self, hwnd: HWND) {
+        let s = tr();
+        let Some(path) = file_dialog::pick_open_file(
+            hwnd,
+            s.backup_label,
+            &[(s.filter_ini, "*.ini"), (s.filter_all, "*.*")],
+        ) else {
+            return;
+        };
+        self.last_balloon_release_url = None;
+        let Ok(text) = std::fs::read_to_string(path) else {
+            self.tray
+                .show_info_balloon(s.backup_label, s.backup_io_failed);
+            return;
+        };
+        let Some(imported) = self.config.import_backup(&text) else {
+            self.tray
+                .show_info_balloon(s.backup_label, s.backup_invalid);
+            return;
+        };
+        if imported.try_save().is_err() {
+            self.tray
+                .show_info_balloon(s.backup_label, s.backup_io_failed);
+            return;
+        }
+        self.config = imported;
+        set_lang_pref(self.config.language);
+        self.set_hotkey_registration(hwnd, self.config.global_hotkey_enabled);
+        {
+            let (lock, cv) = &*self.shared;
+            if let Ok(mut ctrl) = lock.lock() {
+                ctrl.interval_secs = self.config.poll_interval_secs;
+                ctrl.show_system_battery = self.config.show_system_battery;
+                ctrl.probe_unknown_devices = self.config.probe_unknown_devices;
+                ctrl.paused_devices.clone_from(&self.config.paused_devices);
+                ctrl.refresh_now = true;
+                cv.notify_all();
+            }
+        }
+        self.apply_latest_to_ui();
+        let s = tr();
+        self.tray.show_info_balloon(s.backup_label, s.import_done);
     }
 }

@@ -76,9 +76,7 @@ pub const WM_APP_BAR_MIDDLE_CLICK: u32 = 0x8000 + 32;
 const BAR_CLASS_NAME: &str = "BatTrayTaskbarWidgetClass";
 const TIP_CLASS_NAME: &str = "BatTrayHoverTipClass";
 
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use crate::to_wide;
 
 struct BarState {
     owner_hwnd: HWND,
@@ -400,26 +398,28 @@ impl TaskbarWidget {
     }
 
     pub fn tick_anchor(&mut self) {
-        if !self.state.enabled || !self.is_alive() {
+        if !self.state.enabled {
             return;
         }
-        let light = is_system_light_theme();
-        let theme_changed = light != self.state.last_light;
-        let has_critical = self
-            .state
-            .devices
-            .iter()
-            .take(self.state.layout_count)
-            .any(|d| {
-                !d.is_charging() && !d.is_inactive() && matches!(d.percent, Some(p) if p <= 10)
-            });
-        let was_pulsing = self.state.pulse_phase;
-        if has_critical && self.state.animations.enabled() {
-            self.state.pulse_phase = !self.state.pulse_phase;
-        } else {
-            self.state.pulse_phase = false;
+        if self.is_alive() {
+            let light = is_system_light_theme();
+            let theme_changed = light != self.state.last_light;
+            let has_critical = self
+                .state
+                .devices
+                .iter()
+                .take(self.state.layout_count)
+                .any(|d| {
+                    !d.is_charging() && !d.is_inactive() && matches!(d.percent, Some(p) if p <= 10)
+                });
+            let was_pulsing = self.state.pulse_phase;
+            if has_critical && self.state.animations.enabled() {
+                self.state.pulse_phase = !self.state.pulse_phase;
+            } else {
+                self.state.pulse_phase = false;
+            }
+            self.redraw_and_anchor(theme_changed || was_pulsing != self.state.pulse_phase);
         }
-        self.redraw_and_anchor(theme_changed || was_pulsing != self.state.pulse_phase);
         for extra in &mut self.extra_bars {
             extra.tick_anchor();
         }
@@ -456,16 +456,16 @@ impl TaskbarWidget {
             return;
         }
         let Some(anchor) = find_taskbar_for_monitor(self.state.monitor_idx) else {
-            self.hide();
+            self.hide_single();
             return;
         };
         if anchor.is_explorer {
             if is_fullscreen_active(anchor.hwnd) || is_taskbar_hidden(anchor.hwnd, &anchor.tb_rc) {
-                self.hide();
+                self.hide_single();
                 return;
             }
         } else if is_fullscreen_active(anchor.hwnd) {
-            self.hide();
+            self.hide_single();
             return;
         }
         if !self.state.visible {
@@ -487,7 +487,7 @@ impl TaskbarWidget {
         }
     }
 
-    pub fn hide(&mut self) {
+    fn hide_single(&mut self) {
         self.state.fill_transitions.clear();
         unsafe {
             KillTimer(self.hwnd, TIMER_FILL);
@@ -499,8 +499,12 @@ impl TaskbarWidget {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
         }
+    }
+
+    pub fn hide(&mut self) {
+        self.hide_single();
         for extra in &mut self.extra_bars {
-            extra.hide();
+            extra.hide_single();
         }
     }
 
@@ -511,12 +515,12 @@ impl TaskbarWidget {
 
     fn redraw_and_anchor(&mut self, force_redraw: bool) {
         if !self.state.enabled || !self.is_alive() {
-            self.hide();
+            self.hide_single();
             return;
         }
 
         let Some(anchor) = find_taskbar_for_monitor(self.state.monitor_idx) else {
-            self.hide();
+            self.hide_single();
             return;
         };
         let (tb_hwnd, tb_rc, tray_rc, left_rc, dpi) = (
@@ -550,7 +554,7 @@ impl TaskbarWidget {
             && (is_fullscreen_active(tb_hwnd)
                 || (anchor.is_explorer && is_taskbar_hidden(tb_hwnd, &tb_rc)))
         {
-            self.hide();
+            self.hide_single();
             return;
         }
 
@@ -692,7 +696,7 @@ impl TaskbarWidget {
             };
         if bar_w < scale(20) || bar_h < scale(20) {
             self.state.layout_count = 0;
-            self.hide();
+            self.hide_single();
             return;
         }
         let count_changed = self.state.layout_count != layout_count;
@@ -1265,7 +1269,18 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
         bd_a,
     );
 
-    let (ar, ag, ab) = battery_bar_rgb(dev.percent, dev.status);
+    let dev_low_thresh = state
+        .device_thresholds
+        .get(&dev.id)
+        .copied()
+        .unwrap_or(state.low_battery_threshold);
+    let is_low = !dev.is_charging()
+        && !dev.is_inactive()
+        && matches!(dev.percent, Some(p) if p <= dev_low_thresh);
+    let (ar, ag, ab) = (state.brand_colors && !is_low && !dev.is_inactive())
+        .then(|| brand_color_rgb_for_device(&dev.name, &dev.id, light))
+        .flatten()
+        .unwrap_or_else(|| battery_bar_rgb(dev.percent, dev.status));
     canvas.fill_rounded_rect(
         s(6) as f32,
         s(8) as f32,

@@ -102,9 +102,7 @@ fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use crate::to_wide;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ThemeColors {
@@ -2412,6 +2410,67 @@ mod tests {
                 .iter()
                 .any(|hit| hit.cmd_id == CMD_MONITOR_BASE + 7)
         );
+    }
+
+    #[test]
+    fn settings_tabs_fit_within_content_height() {
+        let mut st = state_fixture();
+        st.view = PopupView::Settings;
+        let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
+
+        for mon in [1usize, 2, 4, 8] {
+            st.settings_tab = SettingsTab::Appearance;
+            st.monitor_count = mon;
+            let dims = compute_popup_size(&st, 96, 1400);
+            let bottom = unsafe {
+                let dc = CreateCompatibleDC(null_mut());
+                assert!(!dc.is_null());
+                let b = paint_settings_view(dc, dims.0, dims.1, &|n| n, &theme, &mut st);
+                DeleteDC(dc);
+                b
+            };
+            let expected_h = settings_content_height(&st, &|n| n);
+            assert!(
+                bottom <= expected_h - 40,
+                "Appearance (monitors={mon}) bottom={bottom} exceeds content area ({expected_h} - 40)"
+            );
+        }
+
+        st.settings_tab = SettingsTab::Notifications;
+        let dims = compute_popup_size(&st, 96, 1400);
+        let notif_bottom = unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            let b = paint_settings_view(dc, dims.0, dims.1, &|n| n, &theme, &mut st);
+            DeleteDC(dc);
+            b
+        };
+        let notif_h = settings_content_height(&st, &|n| n);
+        assert!(
+            notif_bottom <= notif_h - 40,
+            "Notifications bottom={notif_bottom} exceeds content area ({notif_h} - 40)"
+        );
+
+        for hidden in [false, true] {
+            st.settings_tab = SettingsTab::System;
+            st.config.hidden_devices.clear();
+            if hidden {
+                st.config.hidden_devices.insert("dev:hidden".to_owned());
+            }
+            let dims = compute_popup_size(&st, 96, 1400);
+            let sys_bottom = unsafe {
+                let dc = CreateCompatibleDC(null_mut());
+                assert!(!dc.is_null());
+                let b = paint_settings_view(dc, dims.0, dims.1, &|n| n, &theme, &mut st);
+                DeleteDC(dc);
+                b
+            };
+            let sys_h = settings_content_height(&st, &|n| n);
+            assert!(
+                sys_bottom <= sys_h - 40,
+                "System (hidden={hidden}) bottom={sys_bottom} exceeds content area ({sys_h} - 40)"
+            );
+        }
     }
 
     #[test]

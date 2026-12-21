@@ -738,6 +738,650 @@ pub(super) fn measure_text_width(text: &str, font_px: i32, face: &str) -> i32 {
     }
 }
 
+struct ChipPalette {
+    bar_rgb: (u8, u8, u8),
+    text_rgba: (u8, u8, u8, u8),
+    percent_only_rgba: (u8, u8, u8, u8),
+    icon_rgba: (u8, u8, u8, u8),
+    label: String,
+}
+
+fn resolve_chip_palette(
+    dev: &DeviceBattery,
+    state: &BarState,
+    is_low: bool,
+    light: bool,
+) -> ChipPalette {
+    let brand = (state.brand_colors && !is_low && !dev.is_inactive())
+        .then(|| brand_color_rgb_for_device(&dev.name, &dev.id, light))
+        .flatten();
+    let bar_rgb = if let Some(rgb) = brand {
+        rgb
+    } else if state.monochrome && !is_low {
+        if light { (36, 36, 44) } else { (236, 238, 244) }
+    } else {
+        battery_bar_rgb(dev.percent, dev.status)
+    };
+    let label = match dev.percent {
+        Some(p) if dev.is_charging() => format!("⚡{}", format_percent(p)),
+        Some(p) => format_percent(p),
+        None => "—".to_string(),
+    };
+    let text_rgba = if is_low {
+        if light {
+            (220, 38, 38, 255)
+        } else {
+            (252, 165, 165, 255)
+        }
+    } else if dev.is_inactive() {
+        if light {
+            (110, 115, 128, 210)
+        } else {
+            (170, 175, 188, 210)
+        }
+    } else if dev.is_charging() && !state.monochrome {
+        if light {
+            (2, 132, 199, 255)
+        } else {
+            (125, 211, 252, 255)
+        }
+    } else if light {
+        (24, 24, 28, 255)
+    } else {
+        (248, 248, 252, 255)
+    };
+    let percent_only_rgba = if !dev.is_charging()
+        && let Some((cr, cg, cb)) = brand
+    {
+        (cr, cg, cb, 255)
+    } else {
+        text_rgba
+    };
+    let icon_rgba = if is_low {
+        (248, 113, 113, 255)
+    } else if dev.is_inactive() {
+        if light {
+            (110, 115, 128, 200)
+        } else {
+            (165, 170, 184, 200)
+        }
+    } else if let Some((cr, cg, cb)) = brand {
+        (cr, cg, cb, 255)
+    } else if dev.is_charging() && !state.monochrome {
+        (56, 189, 248, 255)
+    } else if light {
+        (28, 28, 34, 245)
+    } else {
+        (244, 244, 248, 245)
+    };
+    ChipPalette {
+        bar_rgb,
+        text_rgba,
+        percent_only_rgba,
+        icon_rgba,
+        label,
+    }
+}
+
+fn chip_flags(dev: &DeviceBattery, state: &BarState) -> (bool, bool) {
+    let dev_low_thresh = state
+        .device_thresholds
+        .get(&dev.id)
+        .copied()
+        .unwrap_or(state.low_battery_threshold);
+    let is_low = !dev.is_charging()
+        && !dev.is_inactive()
+        && matches!(dev.percent, Some(p) if p <= dev_low_thresh);
+    let is_critical_pulse = state.pulse_phase
+        && !dev.is_charging()
+        && !dev.is_inactive()
+        && matches!(dev.percent, Some(p) if p <= 10);
+    (is_low, is_critical_pulse)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_ring_chip_content(
+    canvas: &mut Canvas,
+    dev: &DeviceBattery,
+    state: &BarState,
+    frame_time: Instant,
+    palette: &ChipPalette,
+    rcx: f32,
+    rcy: f32,
+    rad: f32,
+    thick: f32,
+    max_icon_sz: i32,
+    light: bool,
+) {
+    let (tkr, tkg, tkb, tka) = if light {
+        (0, 0, 0, 44)
+    } else {
+        (255, 255, 255, 50)
+    };
+    canvas.stroke_ring_arc(rcx, rcy, rad, thick, 1.0, tkr, tkg, tkb, tka);
+    if let Some(p) = dev.percent {
+        let level = state
+            .fill_transitions
+            .get(&dev.id)
+            .map_or(f32::from(p), |t| t.value(frame_time));
+        let (br, bg_c, bb) = palette.bar_rgb;
+        canvas.stroke_ring_arc(rcx, rcy, rad, thick, level / 100.0, br, bg_c, bb, 245);
+    }
+    let inner_sz = ((rad * 1.15).round() as i32).clamp(10, max_icon_sz);
+    let icon_mask = render_icon_mask(inner_sz, dev.kind, &dev.name);
+    let (ir, ig, ib, ia) = palette.icon_rgba;
+    let ix = (rcx - inner_sz as f32 * 0.5).round() as i32;
+    let iy = (rcy - inner_sz as f32 * 0.5).round() as i32;
+    canvas.blit_mask_rect(&icon_mask, inner_sz, inner_sz, ix, iy, ir, ig, ib, ia);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_battery_bar(
+    canvas: &mut Canvas,
+    dev: &DeviceBattery,
+    state: &BarState,
+    frame_time: Instant,
+    bar_x0: f32,
+    bar_y0: f32,
+    bar_x1: f32,
+    bar_y1: f32,
+    bar_radius: f32,
+    light: bool,
+    bar_rgb: (u8, u8, u8),
+) {
+    let (tkr, tkg, tkb, tka) = if light {
+        (0, 0, 0, 38)
+    } else {
+        (255, 255, 255, 42)
+    };
+    canvas.fill_rounded_rect(
+        bar_x0, bar_y0, bar_x1, bar_y1, bar_radius, tkr, tkg, tkb, tka,
+    );
+    if let Some(p) = dev.percent {
+        let full_w = bar_x1 - bar_x0;
+        let level = state
+            .fill_transitions
+            .get(&dev.id)
+            .map_or(f32::from(p), |t| t.value(frame_time));
+        let fill_w = (full_w * (level / 100.0)).max(3.0).min(full_w);
+        let (br, bg_c, bb) = bar_rgb;
+        canvas.fill_rounded_rect(
+            bar_x0,
+            bar_y0,
+            bar_x0 + fill_w,
+            bar_y1,
+            bar_radius,
+            br,
+            bg_c,
+            bb,
+            245,
+        );
+    }
+}
+
+struct BarLayout<'a> {
+    w: i32,
+    h: i32,
+    dpi: u32,
+    count: usize,
+    pad_x: i32,
+    chip_gap: i32,
+    radius: f32,
+    light: bool,
+    use_unified_capsule: bool,
+    is_floating_island: bool,
+    frame_time: Instant,
+    s: &'a dyn Fn(i32) -> i32,
+}
+
+fn paint_empty_chip(canvas: &mut Canvas, state: &mut BarState, layout: &BarLayout<'_>) {
+    let s = layout.s;
+    let r = RECT {
+        left: if state.dock_edge.is_vertical() {
+            s(2)
+        } else {
+            layout.pad_x
+        },
+        top: if state.dock_edge.is_vertical() {
+            s(6)
+        } else {
+            s(1)
+        },
+        right: layout.w
+            - if state.dock_edge.is_vertical() {
+                s(2)
+            } else {
+                layout.pad_x
+            },
+        bottom: layout.h
+            - if state.dock_edge.is_vertical() {
+                s(6)
+            } else {
+                s(1)
+            },
+    };
+    state.chip_rects.push(r);
+    let hovered = state.hovered_chip == Some(0);
+    if !layout.use_unified_capsule || hovered {
+        draw_chip_bg(
+            canvas,
+            &r,
+            layout.radius,
+            layout.light,
+            hovered,
+            false,
+            false,
+            state.pill_bg && !layout.use_unified_capsule,
+            layout.is_floating_island && !layout.use_unified_capsule,
+            state.glass_effect,
+        );
+    }
+    let empty_lbl = if state.dock_edge.is_vertical() {
+        "BT"
+    } else {
+        "BatTray"
+    };
+    let mask = render_text_mask(
+        r.right - r.left,
+        r.bottom - r.top,
+        s(12),
+        empty_lbl,
+        true,
+        &state.ui_font,
+        false,
+    );
+    let (tr, tg, tb) = if layout.light {
+        (45, 45, 55)
+    } else {
+        (220, 222, 230)
+    };
+    canvas.blit_mask_rect(
+        &mask,
+        r.right - r.left,
+        r.bottom - r.top,
+        r.left,
+        r.top,
+        tr,
+        tg,
+        tb,
+        220,
+    );
+}
+
+fn paint_vertical_chips(canvas: &mut Canvas, state: &mut BarState, layout: &BarLayout<'_>) {
+    let s = layout.s;
+    let style = state.style;
+    let compact = style != TaskbarStyle::Full;
+    let sf = state.effective_scale;
+    let pad_y = if layout.use_unified_capsule {
+        s(9)
+    } else {
+        s(4)
+    };
+    let v_gap = s(4);
+    let (caption_h, chip_h) = vertical_chip_metrics(style, &state.device_captions, s, sf);
+    let icon_sz = ((s(if compact { 14 } else { 15 }) as f32) * sf)
+        .round()
+        .clamp(10.0, (layout.w - s(10)).max(10) as f32) as i32;
+    let font_px = ((s(12) as f32) * sf)
+        .round()
+        .clamp(9.0, (layout.w - s(10)).max(9) as f32) as i32;
+    let mut cursor_y = pad_y;
+
+    for (i, dev) in state.devices.iter().take(layout.count).enumerate() {
+        let r = RECT {
+            left: s(3),
+            top: cursor_y,
+            right: layout.w - s(3),
+            bottom: cursor_y + chip_h,
+        };
+        cursor_y += chip_h + v_gap;
+        state.chip_rects.push(r);
+
+        let (is_low, is_critical_pulse) = chip_flags(dev, state);
+        let hovered = state.hovered_chip == Some(i);
+        if !layout.use_unified_capsule || hovered || is_low {
+            draw_chip_bg(
+                canvas,
+                &r,
+                layout.radius,
+                layout.light,
+                hovered,
+                is_low,
+                is_critical_pulse,
+                state.pill_bg && !layout.use_unified_capsule,
+                layout.is_floating_island && !layout.use_unified_capsule,
+                state.glass_effect,
+            );
+        }
+        if layout.use_unified_capsule && i + 1 < layout.count {
+            let sep_y = (r.bottom + v_gap / 2) as f32;
+            let sep_w = (layout.w as f32 * 0.56).max(s(16) as f32);
+            let sep_x0 = (layout.w as f32 - sep_w) * 0.5;
+            let (sr, sg, sb, sa) = if layout.light {
+                (0, 0, 0, 24)
+            } else {
+                (255, 255, 255, 32)
+            };
+            canvas.fill_rounded_rect(
+                sep_x0,
+                sep_y - 0.5,
+                sep_x0 + sep_w,
+                sep_y + 0.5,
+                0.5,
+                sr,
+                sg,
+                sb,
+                sa,
+            );
+        }
+
+        let palette = resolve_chip_palette(dev, state, is_low, layout.light);
+        let (tr, tg, tb, ta) = palette.text_rgba;
+
+        if let Some(caption) = &state.device_captions[i] {
+            let width = (r.right - r.left - s(4)).max(1);
+            let mask = render_text_mask(
+                width,
+                caption_h,
+                font_px.min(caption_h - 1),
+                caption,
+                true,
+                &state.ui_font,
+                true,
+            );
+            canvas.blit_mask_rect(
+                &mask,
+                width,
+                caption_h,
+                r.left + s(2),
+                r.top + s(1),
+                tr,
+                tg,
+                tb,
+                ta,
+            );
+        }
+        let r = RECT {
+            top: r.top + caption_h,
+            ..r
+        };
+
+        if style == TaskbarStyle::Ring {
+            let avail_w = r.right - r.left;
+            let avail_h = r.bottom - r.top;
+            let rcx = r.left as f32 + avail_w as f32 * 0.5;
+            let rcy = r.top as f32 + avail_h as f32 * 0.5;
+            let rad = (avail_w.min(avail_h) as f32 * 0.40).max(8.0);
+            let thick = (s(2) as f32 * sf).max(2.0);
+            paint_ring_chip_content(
+                canvas,
+                dev,
+                state,
+                layout.frame_time,
+                &palette,
+                rcx,
+                rcy,
+                rad,
+                thick,
+                icon_sz,
+                layout.light,
+            );
+            continue;
+        }
+
+        if style == TaskbarStyle::PercentOnly {
+            let txt_w = (r.right - r.left - s(4)).max(s(22));
+            let txt_h = (r.bottom - r.top - s(2)).max(s(14));
+            let txt_mask = render_text_mask(
+                txt_w,
+                txt_h,
+                font_px,
+                &palette.label,
+                true,
+                &state.ui_font,
+                true,
+            );
+            let (pr, pg, pb, pa) = palette.percent_only_rgba;
+            canvas.blit_mask_rect(
+                &txt_mask,
+                txt_w,
+                txt_h,
+                r.left + s(2),
+                r.top + s(1),
+                pr,
+                pg,
+                pb,
+                pa,
+            );
+            continue;
+        }
+
+        let icon_x = (layout.w - icon_sz) / 2;
+        let icon_y = r.top + s(3);
+        let icon_mask = render_icon_mask(icon_sz, dev.kind, &dev.name);
+        let (ir, ig, ib, ia) = palette.icon_rgba;
+        canvas.blit_mask_rect(&icon_mask, icon_sz, icon_sz, icon_x, icon_y, ir, ig, ib, ia);
+
+        let txt_y = icon_y + icon_sz + s(1);
+        let bar_reserve = if style == TaskbarStyle::Full {
+            s(5)
+        } else {
+            s(1)
+        };
+        let txt_w = (r.right - r.left - s(4)).max(s(22));
+        let txt_h = (r.bottom - bar_reserve - txt_y).max(s(12));
+        let txt_mask = render_text_mask(
+            txt_w,
+            txt_h,
+            font_px,
+            &palette.label,
+            true,
+            &state.ui_font,
+            true,
+        );
+        canvas.blit_mask_rect(
+            &txt_mask,
+            txt_w,
+            txt_h,
+            r.left + s(2),
+            txt_y,
+            tr,
+            tg,
+            tb,
+            ta,
+        );
+
+        if style == TaskbarStyle::Full {
+            let bar_y1 = (r.bottom - s(2)) as f32;
+            paint_battery_bar(
+                canvas,
+                dev,
+                state,
+                layout.frame_time,
+                (r.left + s(6)) as f32,
+                bar_y1 - s(2).max(2) as f32,
+                (r.right - s(6)) as f32,
+                bar_y1,
+                1.0,
+                layout.light,
+                palette.bar_rgb,
+            );
+        }
+    }
+}
+
+fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &BarLayout<'_>) {
+    let s = layout.s;
+    let style = state.style;
+    let compact = style != TaskbarStyle::Full;
+    let sf = state.effective_scale;
+    let icon_sz = ((s(if compact { 16 } else { 17 }) as f32) * sf).round() as i32;
+    let icon_sz = icon_sz.clamp(11, (layout.h - s(6)).max(11));
+    let font_px = ((s(13) as f32) * sf).round() as i32;
+    let font_px = font_px.clamp(9, (layout.h - s(8)).max(9));
+    let mut cursor_x = layout.pad_x;
+
+    for (i, dev) in state.devices.iter().take(layout.count).enumerate() {
+        let caption = state.device_captions[i].as_deref();
+        let chip_w = chip_width_for(dev, caption.is_some(), layout.dpi, style, sf);
+        let r = RECT {
+            left: cursor_x,
+            top: s(1),
+            right: cursor_x + chip_w,
+            bottom: layout.h - s(1),
+        };
+        cursor_x += chip_w + layout.chip_gap;
+        state.chip_rects.push(r);
+
+        let (is_low, is_critical_pulse) = chip_flags(dev, state);
+        let hovered = state.hovered_chip == Some(i);
+        if !layout.use_unified_capsule || hovered || is_low {
+            let chip_r = if layout.use_unified_capsule {
+                RECT {
+                    left: r.left,
+                    top: s(4),
+                    right: r.right,
+                    bottom: layout.h - s(4),
+                }
+            } else {
+                r
+            };
+            draw_chip_bg(
+                canvas,
+                &chip_r,
+                layout.radius,
+                layout.light,
+                hovered,
+                is_low,
+                is_critical_pulse,
+                state.pill_bg && !layout.use_unified_capsule,
+                layout.is_floating_island && !layout.use_unified_capsule,
+                state.glass_effect,
+            );
+        }
+        if layout.use_unified_capsule && i + 1 < layout.count {
+            let sep_x = (r.right + layout.chip_gap / 2) as f32;
+            let sep_h = (layout.h as f32 * 0.44).max(s(12) as f32);
+            let sep_y0 = (layout.h as f32 - sep_h) * 0.5;
+            let (sr, sg, sb, sa) = if layout.light {
+                (0, 0, 0, 24)
+            } else {
+                (255, 255, 255, 32)
+            };
+            canvas.fill_rounded_rect(
+                sep_x - 0.5,
+                sep_y0,
+                sep_x + 0.5,
+                sep_y0 + sep_h,
+                0.5,
+                sr,
+                sg,
+                sb,
+                sa,
+            );
+        }
+
+        let palette = resolve_chip_palette(dev, state, is_low, layout.light);
+        let (tr, tg, tb, ta) = palette.text_rgba;
+        let label = match caption {
+            Some(caption) => format!("{caption}  {}", palette.label),
+            None => palette.label.clone(),
+        };
+
+        if style == TaskbarStyle::Ring {
+            let avail_h = r.bottom - r.top;
+            let avail_w = r.right - r.left;
+            let rcy = r.top as f32 + avail_h as f32 * 0.5;
+            let rcx = if caption.is_some() {
+                r.right as f32 - avail_h as f32 * 0.5
+            } else {
+                r.left as f32 + avail_w as f32 * 0.5
+            };
+            let rad = (avail_h as f32 * 0.39).max(8.0);
+            let thick = (s(2) as f32 * sf).max(2.0);
+            paint_ring_chip_content(
+                canvas,
+                dev,
+                state,
+                layout.frame_time,
+                &palette,
+                rcx,
+                rcy,
+                rad,
+                thick,
+                icon_sz,
+                layout.light,
+            );
+            if let Some(cap) = caption {
+                let cw = (rcx - rad - r.left as f32).max(s(14) as f32) as i32;
+                let ch = (avail_h - s(2)).max(s(12));
+                let cmask = render_text_mask(
+                    cw,
+                    ch,
+                    (font_px - s(2)).max(9),
+                    cap,
+                    true,
+                    &state.ui_font,
+                    true,
+                );
+                canvas.blit_mask_rect(&cmask, cw, ch, r.left + s(2), r.top + s(1), tr, tg, tb, ta);
+            }
+            continue;
+        }
+
+        if style == TaskbarStyle::PercentOnly {
+            let txt_w = (r.right - r.left - s(6)).max(s(22));
+            let txt_h = (r.bottom - r.top - s(2)).max(s(14));
+            let txt_mask =
+                render_text_mask(txt_w, txt_h, font_px, &label, true, &state.ui_font, true);
+            let (pr, pg, pb, pa) = palette.percent_only_rgba;
+            canvas.blit_mask_rect(
+                &txt_mask,
+                txt_w,
+                txt_h,
+                r.left + s(3),
+                r.top + s(1),
+                pr,
+                pg,
+                pb,
+                pa,
+            );
+            continue;
+        }
+
+        let icon_x = r.left + s(if compact { 6 } else { 7 });
+        let bottom_reserve = if compact { 0 } else { s(4) };
+        let icon_y = r.top + (r.bottom - r.top - bottom_reserve - icon_sz) / 2;
+        let icon_mask = render_icon_mask(icon_sz, dev.kind, &dev.name);
+        let (ir, ig, ib, ia) = palette.icon_rgba;
+        canvas.blit_mask_rect(&icon_mask, icon_sz, icon_sz, icon_x, icon_y, ir, ig, ib, ia);
+
+        let txt_x = icon_x + icon_sz + s(if compact { 4 } else { 5 });
+        let txt_w = (r.right - s(if compact { 4 } else { 6 }) - txt_x).max(s(22));
+        let txt_h = (r.bottom - r.top - if compact { s(2) } else { s(5) }).max(s(14));
+        let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, false, &state.ui_font, true);
+        canvas.blit_mask_rect(&txt_mask, txt_w, txt_h, txt_x, r.top + s(1), tr, tg, tb, ta);
+
+        if style == TaskbarStyle::Full {
+            let bar_y1 = (r.bottom - s(if layout.use_unified_capsule { 5 } else { 3 })) as f32;
+            paint_battery_bar(
+                canvas,
+                dev,
+                state,
+                layout.frame_time,
+                (r.left + s(7)) as f32,
+                bar_y1 - s(3).max(2) as f32,
+                (r.right - s(7)) as f32,
+                bar_y1,
+                1.5,
+                layout.light,
+                palette.bar_rgb,
+            );
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_layered_bar(
     hwnd: HWND,
@@ -760,11 +1404,7 @@ pub(super) fn paint_layered_bar(
         return;
     };
 
-    let count = state.layout_count;
-    let frame_time = Instant::now();
-    let style = state.style;
-    let compact = style != TaskbarStyle::Full;
-    let low_thresh = state.low_battery_threshold;
+    let compact = state.style != TaskbarStyle::Full;
     let is_floating_island = !is_docked && !state.has_backdrop;
     let use_unified_capsule =
         !is_docked && state.pill_bg && (!state.has_backdrop || state.glass_effect);
@@ -802,644 +1442,27 @@ pub(super) fn paint_layered_bar(
         );
     }
 
-    if count == 0 {
-        let r = RECT {
-            left: if state.dock_edge.is_vertical() {
-                s(2)
-            } else {
-                pad_x
-            },
-            top: if state.dock_edge.is_vertical() {
-                s(6)
-            } else {
-                s(1)
-            },
-            right: w - if state.dock_edge.is_vertical() {
-                s(2)
-            } else {
-                pad_x
-            },
-            bottom: h - if state.dock_edge.is_vertical() {
-                s(6)
-            } else {
-                s(1)
-            },
-        };
-        state.chip_rects.push(r);
-        let hovered = state.hovered_chip == Some(0);
-        if !use_unified_capsule || hovered {
-            draw_chip_bg(
-                &mut canvas,
-                &r,
-                radius,
-                light,
-                hovered,
-                false,
-                false,
-                state.pill_bg && !use_unified_capsule,
-                is_floating_island && !use_unified_capsule,
-                state.glass_effect,
-            );
-        }
-        let empty_lbl = if state.dock_edge.is_vertical() {
-            "BT"
-        } else {
-            "BatTray"
-        };
-        let mask = render_text_mask(
-            r.right - r.left,
-            r.bottom - r.top,
-            s(12),
-            empty_lbl,
-            true,
-            &state.ui_font,
-            false,
-        );
-        let (tr, tg, tb) = if light { (45, 45, 55) } else { (220, 222, 230) };
-        canvas.blit_mask_rect(
-            &mask,
-            r.right - r.left,
-            r.bottom - r.top,
-            r.left,
-            r.top,
-            tr,
-            tg,
-            tb,
-            220,
-        );
+    let layout = BarLayout {
+        w,
+        h,
+        dpi,
+        count: state.layout_count,
+        pad_x,
+        chip_gap,
+        radius,
+        light,
+        use_unified_capsule,
+        is_floating_island,
+        frame_time: Instant::now(),
+        s: &s,
+    };
+
+    if layout.count == 0 {
+        paint_empty_chip(&mut canvas, state, &layout);
     } else if state.dock_edge.is_vertical() {
-        let sf = state.effective_scale;
-        let pad_y = if use_unified_capsule { s(9) } else { s(4) };
-        let v_gap = s(4);
-        let (caption_h, chip_h) = vertical_chip_metrics(style, &state.device_captions, s, sf);
-        let icon_sz = ((s(if compact { 14 } else { 15 }) as f32) * sf)
-            .round()
-            .clamp(10.0, (w - s(10)).max(10) as f32) as i32;
-        let font_px = ((s(12) as f32) * sf)
-            .round()
-            .clamp(9.0, (w - s(10)).max(9) as f32) as i32;
-        let mut cursor_y = pad_y;
-
-        for (i, dev) in state.devices.iter().take(count).enumerate() {
-            let r = RECT {
-                left: s(3),
-                top: cursor_y,
-                right: w - s(3),
-                bottom: cursor_y + chip_h,
-            };
-            cursor_y += chip_h + v_gap;
-            state.chip_rects.push(r);
-
-            let dev_low_thresh = state
-                .device_thresholds
-                .get(&dev.id)
-                .copied()
-                .unwrap_or(low_thresh);
-            let is_low = !dev.is_charging()
-                && !dev.is_inactive()
-                && matches!(dev.percent, Some(p) if p <= dev_low_thresh);
-            let is_critical_pulse = state.pulse_phase
-                && !dev.is_charging()
-                && !dev.is_inactive()
-                && matches!(dev.percent, Some(p) if p <= 10);
-            let hovered = state.hovered_chip == Some(i);
-            if !use_unified_capsule || hovered || is_low {
-                draw_chip_bg(
-                    &mut canvas,
-                    &r,
-                    radius,
-                    light,
-                    hovered,
-                    is_low,
-                    is_critical_pulse,
-                    state.pill_bg && !use_unified_capsule,
-                    is_floating_island && !use_unified_capsule,
-                    state.glass_effect,
-                );
-            }
-            if use_unified_capsule && i + 1 < count {
-                let sep_y = (r.bottom + v_gap / 2) as f32;
-                let sep_w = (w as f32 * 0.56).max(s(16) as f32);
-                let sep_x0 = (w as f32 - sep_w) * 0.5;
-                let (sr, sg, sb, sa) = if light {
-                    (0, 0, 0, 24)
-                } else {
-                    (255, 255, 255, 32)
-                };
-                canvas.fill_rounded_rect(
-                    sep_x0,
-                    sep_y - 0.5,
-                    sep_x0 + sep_w,
-                    sep_y + 0.5,
-                    0.5,
-                    sr,
-                    sg,
-                    sb,
-                    sa,
-                );
-            }
-
-            let brand = (state.brand_colors && !is_low && !dev.is_inactive())
-                .then(|| brand_color_rgb_for_device(&dev.name, &dev.id, light))
-                .flatten();
-            let (br, bg_c, bb) = if let Some(rgb) = brand {
-                rgb
-            } else if state.monochrome && !is_low {
-                if light { (36, 36, 44) } else { (236, 238, 244) }
-            } else {
-                battery_bar_rgb(dev.percent, dev.status)
-            };
-            let label = match dev.percent {
-                Some(p) if dev.is_charging() => format!("⚡{}", format_percent(p)),
-                Some(p) => format_percent(p),
-                None => "—".to_string(),
-            };
-            let (tr, tg, tb, ta) = if is_low {
-                if light {
-                    (220, 38, 38, 255)
-                } else {
-                    (252, 165, 165, 255)
-                }
-            } else if dev.is_inactive() {
-                if light {
-                    (110, 115, 128, 210)
-                } else {
-                    (170, 175, 188, 210)
-                }
-            } else if dev.is_charging() && !state.monochrome {
-                if light {
-                    (2, 132, 199, 255)
-                } else {
-                    (125, 211, 252, 255)
-                }
-            } else if light {
-                (24, 24, 28, 255)
-            } else {
-                (248, 248, 252, 255)
-            };
-
-            if let Some(caption) = &state.device_captions[i] {
-                let width = (r.right - r.left - s(4)).max(1);
-                let mask = render_text_mask(
-                    width,
-                    caption_h,
-                    font_px.min(caption_h - 1),
-                    caption,
-                    true,
-                    &state.ui_font,
-                    true,
-                );
-                canvas.blit_mask_rect(
-                    &mask,
-                    width,
-                    caption_h,
-                    r.left + s(2),
-                    r.top + s(1),
-                    tr,
-                    tg,
-                    tb,
-                    ta,
-                );
-            }
-            let r = RECT {
-                top: r.top + caption_h,
-                ..r
-            };
-
-            if style == TaskbarStyle::Ring {
-                let avail_w = r.right - r.left;
-                let avail_h = r.bottom - r.top;
-                let rcx = r.left as f32 + avail_w as f32 * 0.5;
-                let rcy = r.top as f32 + avail_h as f32 * 0.5;
-                let rad = (avail_w.min(avail_h) as f32 * 0.40).max(8.0);
-                let thick = (s(2) as f32 * state.effective_scale).max(2.0);
-                let (tkr, tkg, tkb, tka) = if light {
-                    (0, 0, 0, 44)
-                } else {
-                    (255, 255, 255, 50)
-                };
-                canvas.stroke_ring_arc(rcx, rcy, rad, thick, 1.0, tkr, tkg, tkb, tka);
-                if let Some(p) = dev.percent {
-                    let level = state
-                        .fill_transitions
-                        .get(&dev.id)
-                        .map_or(f32::from(p), |t| t.value(frame_time));
-                    canvas.stroke_ring_arc(rcx, rcy, rad, thick, level / 100.0, br, bg_c, bb, 245);
-                }
-                let inner_sz = ((rad * 1.15).round() as i32).clamp(10, icon_sz);
-                let icon_mask = render_icon_mask(inner_sz, dev.kind, &dev.name);
-                let (ir, ig, ib, ia) = if is_low {
-                    (248, 113, 113, 255)
-                } else if dev.is_inactive() {
-                    if light {
-                        (110, 115, 128, 200)
-                    } else {
-                        (165, 170, 184, 200)
-                    }
-                } else if let Some((cr, cg, cb)) = brand {
-                    (cr, cg, cb, 255)
-                } else if dev.is_charging() && !state.monochrome {
-                    (56, 189, 248, 255)
-                } else if light {
-                    (28, 28, 34, 245)
-                } else {
-                    (244, 244, 248, 245)
-                };
-                let ix = (rcx - inner_sz as f32 * 0.5).round() as i32;
-                let iy = (rcy - inner_sz as f32 * 0.5).round() as i32;
-                canvas.blit_mask_rect(&icon_mask, inner_sz, inner_sz, ix, iy, ir, ig, ib, ia);
-                continue;
-            }
-
-            if style == TaskbarStyle::PercentOnly {
-                let txt_w = (r.right - r.left - s(4)).max(s(22));
-                let txt_h = (r.bottom - r.top - s(2)).max(s(14));
-                let txt_mask =
-                    render_text_mask(txt_w, txt_h, font_px, &label, true, &state.ui_font, true);
-                let (pr, pg, pb, pa) = if !dev.is_charging()
-                    && let Some((cr, cg, cb)) = brand
-                {
-                    (cr, cg, cb, 255)
-                } else {
-                    (tr, tg, tb, ta)
-                };
-                canvas.blit_mask_rect(
-                    &txt_mask,
-                    txt_w,
-                    txt_h,
-                    r.left + s(2),
-                    r.top + s(1),
-                    pr,
-                    pg,
-                    pb,
-                    pa,
-                );
-                continue;
-            }
-
-            let icon_x = (w - icon_sz) / 2;
-            let icon_y = r.top + s(3);
-            let icon_mask = render_icon_mask(icon_sz, dev.kind, &dev.name);
-            let (ir, ig, ib, ia) = if is_low {
-                (248, 113, 113, 255)
-            } else if dev.is_inactive() {
-                if light {
-                    (110, 115, 128, 200)
-                } else {
-                    (165, 170, 184, 200)
-                }
-            } else if let Some((cr, cg, cb)) = brand {
-                (cr, cg, cb, 255)
-            } else if dev.is_charging() && !state.monochrome {
-                (56, 189, 248, 255)
-            } else if light {
-                (28, 28, 34, 245)
-            } else {
-                (244, 244, 248, 245)
-            };
-            canvas.blit_mask_rect(&icon_mask, icon_sz, icon_sz, icon_x, icon_y, ir, ig, ib, ia);
-
-            let txt_y = icon_y + icon_sz + s(1);
-            let bar_reserve = if style == TaskbarStyle::Full {
-                s(5)
-            } else {
-                s(1)
-            };
-            let txt_w = (r.right - r.left - s(4)).max(s(22));
-            let txt_h = (r.bottom - bar_reserve - txt_y).max(s(12));
-            let txt_mask =
-                render_text_mask(txt_w, txt_h, font_px, &label, true, &state.ui_font, true);
-            canvas.blit_mask_rect(
-                &txt_mask,
-                txt_w,
-                txt_h,
-                r.left + s(2),
-                txt_y,
-                tr,
-                tg,
-                tb,
-                ta,
-            );
-
-            if style == TaskbarStyle::Full {
-                let bar_x0 = (r.left + s(6)) as f32;
-                let bar_x1 = (r.right - s(6)) as f32;
-                let bar_y1 = (r.bottom - s(2)) as f32;
-                let bar_y0 = bar_y1 - s(2).max(2) as f32;
-                let (tkr, tkg, tkb, tka) = if light {
-                    (0, 0, 0, 38)
-                } else {
-                    (255, 255, 255, 42)
-                };
-                canvas.fill_rounded_rect(bar_x0, bar_y0, bar_x1, bar_y1, 1.0, tkr, tkg, tkb, tka);
-                if let Some(p) = dev.percent {
-                    let full_w = bar_x1 - bar_x0;
-                    let level = state
-                        .fill_transitions
-                        .get(&dev.id)
-                        .map_or(f32::from(p), |t| t.value(frame_time));
-                    let fill_w = (full_w * (level / 100.0)).max(3.0).min(full_w);
-                    canvas.fill_rounded_rect(
-                        bar_x0,
-                        bar_y0,
-                        bar_x0 + fill_w,
-                        bar_y1,
-                        1.0,
-                        br,
-                        bg_c,
-                        bb,
-                        245,
-                    );
-                }
-            }
-        }
+        paint_vertical_chips(&mut canvas, state, &layout);
     } else {
-        let sf = state.effective_scale;
-        let icon_sz = ((s(if compact { 16 } else { 17 }) as f32) * sf).round() as i32;
-        let icon_sz = icon_sz.clamp(11, (h - s(6)).max(11));
-        let font_px = ((s(13) as f32) * sf).round() as i32;
-        let font_px = font_px.clamp(9, (h - s(8)).max(9));
-        let mut cursor_x = pad_x;
-
-        for (i, dev) in state.devices.iter().take(count).enumerate() {
-            let caption = state.device_captions[i].as_deref();
-            let chip_w = chip_width_for(dev, caption.is_some(), dpi, style, sf);
-            let r = RECT {
-                left: cursor_x,
-                top: s(1),
-                right: cursor_x + chip_w,
-                bottom: h - s(1),
-            };
-            cursor_x += chip_w + chip_gap;
-            state.chip_rects.push(r);
-
-            let dev_low_thresh = state
-                .device_thresholds
-                .get(&dev.id)
-                .copied()
-                .unwrap_or(low_thresh);
-            let is_low = !dev.is_charging()
-                && !dev.is_inactive()
-                && matches!(dev.percent, Some(p) if p <= dev_low_thresh);
-            let is_critical_pulse = state.pulse_phase
-                && !dev.is_charging()
-                && !dev.is_inactive()
-                && matches!(dev.percent, Some(p) if p <= 10);
-            let hovered = state.hovered_chip == Some(i);
-            if !use_unified_capsule || hovered || is_low {
-                let chip_r = if use_unified_capsule {
-                    RECT {
-                        left: r.left,
-                        top: s(4),
-                        right: r.right,
-                        bottom: h - s(4),
-                    }
-                } else {
-                    r
-                };
-                draw_chip_bg(
-                    &mut canvas,
-                    &chip_r,
-                    radius,
-                    light,
-                    hovered,
-                    is_low,
-                    is_critical_pulse,
-                    state.pill_bg && !use_unified_capsule,
-                    is_floating_island && !use_unified_capsule,
-                    state.glass_effect,
-                );
-            }
-            if use_unified_capsule && i + 1 < count {
-                let sep_x = (r.right + chip_gap / 2) as f32;
-                let sep_h = (h as f32 * 0.44).max(s(12) as f32);
-                let sep_y0 = (h as f32 - sep_h) * 0.5;
-                let (sr, sg, sb, sa) = if light {
-                    (0, 0, 0, 24)
-                } else {
-                    (255, 255, 255, 32)
-                };
-                canvas.fill_rounded_rect(
-                    sep_x - 0.5,
-                    sep_y0,
-                    sep_x + 0.5,
-                    sep_y0 + sep_h,
-                    0.5,
-                    sr,
-                    sg,
-                    sb,
-                    sa,
-                );
-            }
-
-            let brand = (state.brand_colors && !is_low && !dev.is_inactive())
-                .then(|| brand_color_rgb_for_device(&dev.name, &dev.id, light))
-                .flatten();
-            let (br, bg_c, bb) = if let Some(rgb) = brand {
-                rgb
-            } else if state.monochrome && !is_low {
-                if light { (36, 36, 44) } else { (236, 238, 244) }
-            } else {
-                battery_bar_rgb(dev.percent, dev.status)
-            };
-
-            let label = match dev.percent {
-                Some(p) if dev.is_charging() => format!("⚡{}", format_percent(p)),
-                Some(p) => format_percent(p),
-                None => "—".to_string(),
-            };
-            let (tr, tg, tb, ta) = if is_low {
-                if light {
-                    (220, 38, 38, 255)
-                } else {
-                    (252, 165, 165, 255)
-                }
-            } else if dev.is_inactive() {
-                if light {
-                    (110, 115, 128, 210)
-                } else {
-                    (170, 175, 188, 210)
-                }
-            } else if dev.is_charging() && !state.monochrome {
-                if light {
-                    (2, 132, 199, 255)
-                } else {
-                    (125, 211, 252, 255)
-                }
-            } else if light {
-                (24, 24, 28, 255)
-            } else {
-                (248, 248, 252, 255)
-            };
-
-            let label = match caption {
-                Some(caption) => format!("{caption}  {label}"),
-                None => label,
-            };
-            if style == TaskbarStyle::Ring {
-                let avail_h = r.bottom - r.top;
-                let avail_w = r.right - r.left;
-                let rcy = r.top as f32 + avail_h as f32 * 0.5;
-                let rcx = if caption.is_some() {
-                    r.right as f32 - avail_h as f32 * 0.5
-                } else {
-                    r.left as f32 + avail_w as f32 * 0.5
-                };
-                let rad = (avail_h as f32 * 0.39).max(8.0);
-                let thick = (s(2) as f32 * state.effective_scale).max(2.0);
-                let (tkr, tkg, tkb, tka) = if light {
-                    (0, 0, 0, 44)
-                } else {
-                    (255, 255, 255, 50)
-                };
-                canvas.stroke_ring_arc(rcx, rcy, rad, thick, 1.0, tkr, tkg, tkb, tka);
-                if let Some(p) = dev.percent {
-                    let level = state
-                        .fill_transitions
-                        .get(&dev.id)
-                        .map_or(f32::from(p), |t| t.value(frame_time));
-                    canvas.stroke_ring_arc(rcx, rcy, rad, thick, level / 100.0, br, bg_c, bb, 245);
-                }
-                let inner_sz = ((rad * 1.15).round() as i32).clamp(10, icon_sz);
-                let icon_mask = render_icon_mask(inner_sz, dev.kind, &dev.name);
-                let (ir, ig, ib, ia) = if is_low {
-                    (248, 113, 113, 255)
-                } else if dev.is_inactive() {
-                    if light {
-                        (110, 115, 128, 200)
-                    } else {
-                        (165, 170, 184, 200)
-                    }
-                } else if let Some((cr, cg, cb)) = brand {
-                    (cr, cg, cb, 255)
-                } else if dev.is_charging() && !state.monochrome {
-                    (56, 189, 248, 255)
-                } else if light {
-                    (28, 28, 34, 245)
-                } else {
-                    (244, 244, 248, 245)
-                };
-                let ix = (rcx - inner_sz as f32 * 0.5).round() as i32;
-                let iy = (rcy - inner_sz as f32 * 0.5).round() as i32;
-                canvas.blit_mask_rect(&icon_mask, inner_sz, inner_sz, ix, iy, ir, ig, ib, ia);
-                if let Some(cap) = caption {
-                    let cw = (rcx - rad - r.left as f32).max(s(14) as f32) as i32;
-                    let ch = (avail_h - s(2)).max(s(12));
-                    let cmask = render_text_mask(
-                        cw,
-                        ch,
-                        (font_px - s(2)).max(9),
-                        cap,
-                        true,
-                        &state.ui_font,
-                        true,
-                    );
-                    canvas.blit_mask_rect(
-                        &cmask,
-                        cw,
-                        ch,
-                        r.left + s(2),
-                        r.top + s(1),
-                        tr,
-                        tg,
-                        tb,
-                        ta,
-                    );
-                }
-                continue;
-            }
-
-            if style == TaskbarStyle::PercentOnly {
-                let txt_w = (r.right - r.left - s(6)).max(s(22));
-                let txt_h = (r.bottom - r.top - s(2)).max(s(14));
-                let txt_mask =
-                    render_text_mask(txt_w, txt_h, font_px, &label, true, &state.ui_font, true);
-                let (pr, pg, pb, pa) = if !dev.is_charging()
-                    && let Some((cr, cg, cb)) = brand
-                {
-                    (cr, cg, cb, 255)
-                } else {
-                    (tr, tg, tb, ta)
-                };
-                canvas.blit_mask_rect(
-                    &txt_mask,
-                    txt_w,
-                    txt_h,
-                    r.left + s(3),
-                    r.top + s(1),
-                    pr,
-                    pg,
-                    pb,
-                    pa,
-                );
-                continue;
-            }
-
-            // Device vector icon on the left side of the chip
-            let icon_x = r.left + s(if compact { 6 } else { 7 });
-            let bottom_reserve = if compact { 0 } else { s(4) };
-            let icon_y = r.top + (r.bottom - r.top - bottom_reserve - icon_sz) / 2;
-            let icon_mask = render_icon_mask(icon_sz, dev.kind, &dev.name);
-            let (ir, ig, ib, ia) = if is_low {
-                (248, 113, 113, 255)
-            } else if dev.is_inactive() {
-                if light {
-                    (110, 115, 128, 200)
-                } else {
-                    (165, 170, 184, 200)
-                }
-            } else if let Some((cr, cg, cb)) = brand {
-                (cr, cg, cb, 255)
-            } else if dev.is_charging() && !state.monochrome {
-                (56, 189, 248, 255)
-            } else if light {
-                (28, 28, 34, 245)
-            } else {
-                (244, 244, 248, 245)
-            };
-            canvas.blit_mask_rect(&icon_mask, icon_sz, icon_sz, icon_x, icon_y, ir, ig, ib, ia);
-
-            // Live percentage text to the right of the icon
-            let txt_x = icon_x + icon_sz + s(if compact { 4 } else { 5 });
-            let txt_w = (r.right - s(if compact { 4 } else { 6 }) - txt_x).max(s(22));
-            let txt_h = (r.bottom - r.top - if compact { s(2) } else { s(5) }).max(s(14));
-            let txt_mask =
-                render_text_mask(txt_w, txt_h, font_px, &label, false, &state.ui_font, true);
-            canvas.blit_mask_rect(&txt_mask, txt_w, txt_h, txt_x, r.top + s(1), tr, tg, tb, ta);
-
-            // Crisp bottom battery level bar inside the chip (Full style only)
-            if style == TaskbarStyle::Full {
-                let bar_x0 = (r.left + s(7)) as f32;
-                let bar_x1 = (r.right - s(7)) as f32;
-                let bar_y1 = (r.bottom - s(if use_unified_capsule { 5 } else { 3 })) as f32;
-                let bar_y0 = bar_y1 - s(3).max(2) as f32;
-                let (tkr, tkg, tkb, tka) = if light {
-                    (0, 0, 0, 38)
-                } else {
-                    (255, 255, 255, 42)
-                };
-                canvas.fill_rounded_rect(bar_x0, bar_y0, bar_x1, bar_y1, 1.5, tkr, tkg, tkb, tka);
-                if let Some(p) = dev.percent {
-                    let full_w = bar_x1 - bar_x0;
-                    let level = state
-                        .fill_transitions
-                        .get(&dev.id)
-                        .map_or(f32::from(p), |t| t.value(frame_time));
-                    let fill_w = (full_w * (level / 100.0)).max(3.0).min(full_w);
-                    canvas.fill_rounded_rect(
-                        bar_x0,
-                        bar_y0,
-                        bar_x0 + fill_w,
-                        bar_y1,
-                        1.5,
-                        br,
-                        bg_c,
-                        bb,
-                        245,
-                    );
-                }
-            }
-        }
+        paint_horizontal_chips(&mut canvas, state, &layout);
     }
 
     if !canvas.present(hwnd, win_x, win_y, is_docked) {

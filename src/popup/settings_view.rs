@@ -249,6 +249,18 @@ pub(super) unsafe fn paint_settings_view(
 unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
     state: &mut PopupState,
+    y: i32,
+) -> i32 {
+    unsafe {
+        let y = paint_font_and_bar_toggles(ctx, state, y);
+        let y = paint_taskbar_style_and_theme(ctx, state, y);
+        paint_position_and_monitor(ctx, state, y)
+    }
+}
+
+unsafe fn paint_font_and_bar_toggles<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    state: &mut PopupState,
     mut y: i32,
 ) -> i32 {
     let &SettingsTabCtx {
@@ -256,7 +268,7 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
         w,
         pad_x,
         font_row,
-        font_pill,
+        font_pill: _,
         s_tr,
         ref hover_blend,
         theme,
@@ -350,6 +362,30 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
             &mut state.setting_hits,
         );
         y += s(34);
+        y
+    }
+}
+
+unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    state: &mut PopupState,
+    mut y: i32,
+) -> i32 {
+    let &SettingsTabCtx {
+        mem_dc,
+        w,
+        pad_x,
+        font_row,
+        font_pill,
+        s_tr,
+        ref hover_blend,
+        theme,
+        s,
+    } = ctx;
+    let draw_toggle_row = |hdc, y_pos, label, is_on, cmd_id, hover, hits: &mut Vec<HitBox>| unsafe {
+        ctx.draw_toggle_row(hdc, y_pos, label, is_on, cmd_id, hover, hits);
+    };
+    unsafe {
         // Taskbar Style row (Full / Compact / PercentOnly)
         {
             let row_rc = RECT {
@@ -740,7 +776,27 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
             &mut state.setting_hits,
         );
         y += s(34);
+        y
+    }
+}
 
+unsafe fn paint_position_and_monitor<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    state: &mut PopupState,
+    mut y: i32,
+) -> i32 {
+    let &SettingsTabCtx {
+        mem_dc,
+        w,
+        pad_x,
+        font_row,
+        font_pill,
+        s_tr,
+        ref hover_blend,
+        theme,
+        s,
+    } = ctx;
+    unsafe {
         // Position row (Right / Left)
         {
             let row_rc = RECT {
@@ -1369,6 +1425,17 @@ unsafe fn paint_notifications_tab<S: Fn(i32) -> i32>(
 unsafe fn paint_system_tab<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
     state: &mut PopupState,
+    y: i32,
+) -> i32 {
+    unsafe {
+        let y = paint_system_core_rows(ctx, state, y);
+        paint_system_extra_rows(ctx, state, y)
+    }
+}
+
+unsafe fn paint_system_core_rows<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    state: &mut PopupState,
     mut y: i32,
 ) -> i32 {
     let &SettingsTabCtx {
@@ -1547,6 +1614,30 @@ unsafe fn paint_system_tab<S: Fn(i32) -> i32>(
             &mut state.setting_hits,
         );
         y += s(32);
+        y
+    }
+}
+
+unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    state: &mut PopupState,
+    mut y: i32,
+) -> i32 {
+    let &SettingsTabCtx {
+        mem_dc,
+        w,
+        pad_x,
+        font_row,
+        font_pill,
+        s_tr,
+        ref hover_blend,
+        theme,
+        s,
+    } = ctx;
+    let draw_toggle_row = |hdc, y_pos, label, is_on, cmd_id, hover, hits: &mut Vec<HitBox>| unsafe {
+        ctx.draw_toggle_row(hdc, y_pos, label, is_on, cmd_id, hover, hits);
+    };
+    unsafe {
         // Config Backup row (Export / Import)
         {
             let row_rc = RECT {

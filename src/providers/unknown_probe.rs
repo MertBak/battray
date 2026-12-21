@@ -25,6 +25,7 @@ fn is_backed_off(key: &str, now: Instant) -> bool {
 fn mark_backoff(key: String, now: Instant) {
     let lock = NEGATIVE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut guard) = lock.lock() {
+        guard.retain(|_, until| *until > now);
         guard.insert(key, now + BACKOFF);
     }
 }
@@ -124,9 +125,7 @@ fn try_probe_device(dev: &HidDeviceEntry) -> Option<(u8, ChargeStatus, DeviceKin
             let mut req = vec![0u8; usize::from(dev.output_len)];
             req[0] = 0x08;
             req[1] = 0x04;
-            if let Some(last) = req.last_mut() {
-                *last = 0x49;
-            }
+            req[16] = 0x49;
             if !handle.write_overlapped(&req, 150) {
                 return None;
             }
@@ -195,12 +194,40 @@ fn try_probe_device(dev: &HidDeviceEntry) -> Option<(u8, ChargeStatus, DeviceKin
     }
 }
 
+fn is_claimed_by_existing(
+    dev: &HidDeviceEntry,
+    claimed_cids: &HashSet<&str>,
+    claimed_hashes: &HashSet<&str>,
+    existing_ids_lower: &[String],
+) -> bool {
+    if let Some(cid) = dev.container_id.as_deref()
+        && claimed_cids.contains(cid)
+    {
+        return true;
+    }
+    let key_hash = format!(
+        "{:016x}",
+        crate::hid_util::physical_id_hash(dev.physical_key())
+    );
+    if claimed_hashes.contains(key_hash.as_str()) {
+        return true;
+    }
+    let vid_pid = format!("{:04x}:{:04x}", dev.vid, dev.pid);
+    existing_ids_lower.iter().any(|id| id.contains(&vid_pid))
+}
+
 pub fn poll(hid_devices: &[HidDeviceEntry], existing: &[DeviceBattery]) -> Vec<DeviceBattery> {
     let now = Instant::now();
     let claimed_cids: HashSet<&str> = existing
         .iter()
         .filter_map(|d| d.container_id.as_deref())
         .collect();
+    let claimed_hashes: HashSet<&str> = existing
+        .iter()
+        .filter_map(|d| d.id.rsplit_once('@').map(|(_, h)| h))
+        .collect();
+    let existing_ids_lower: Vec<String> =
+        existing.iter().map(|d| d.id.to_ascii_lowercase()).collect();
     let mut seen: HashSet<&str> = HashSet::new();
     let mut out = Vec::new();
 
@@ -208,9 +235,7 @@ pub fn poll(hid_devices: &[HidDeviceEntry], existing: &[DeviceBattery]) -> Vec<D
         if should_skip_entry(dev) || seen.contains(dev.physical_key()) {
             continue;
         }
-        if let Some(cid) = dev.container_id.as_deref()
-            && claimed_cids.contains(cid)
-        {
+        if is_claimed_by_existing(dev, &claimed_cids, &claimed_hashes, &existing_ids_lower) {
             continue;
         }
         let cache_key = format!("{:04x}:{:04x}:{}", dev.vid, dev.pid, dev.path_str);
@@ -293,10 +318,53 @@ mod tests {
     #[test]
     fn negative_cache_backs_off_non_responding_paths() {
         let now = Instant::now();
+        let expired_key = "test:0000:0000:expired".to_owned();
         let key = "test:0000:0000:backoff".to_owned();
-        assert!(!is_backed_off(&key, now));
-        mark_backoff(key.clone(), now);
-        assert!(is_backed_off(&key, now + Duration::from_secs(30)));
-        assert!(!is_backed_off(&key, now + BACKOFF + Duration::from_secs(1)));
+        mark_backoff(expired_key.clone(), now);
+        assert!(is_backed_off(&expired_key, now + Duration::from_secs(30)));
+        // Inserting after BACKOFF elapses prunes the expired entry.
+        let later = now + BACKOFF + Duration::from_secs(1);
+        mark_backoff(key.clone(), later);
+        assert!(!is_backed_off(&expired_key, later));
+        assert!(is_backed_off(&key, later + Duration::from_secs(30)));
+        assert!(!is_backed_off(
+            &key,
+            later + BACKOFF + Duration::from_secs(1)
+        ));
+    }
+
+    #[test]
+    fn skips_devices_claimed_by_hash_or_vid_pid_without_container_id() {
+        let entry = HidDeviceEntry {
+            path: vec![0],
+            path_str: r"\\?\hid#vid_3554&pid_f508#dup".to_owned(),
+            vid: 0x3554,
+            pid: 0xF508,
+            usage_page: 0xFF02,
+            usage: 0x0002,
+            input_len: 17,
+            output_len: 17,
+            feature_len: 0,
+            product: "Test Mouse".to_owned(),
+            container_id: None,
+        };
+        let by_hash = entry.stable_id("compx:mouse".to_owned());
+        let hashes: HashSet<&str> = [by_hash.rsplit_once('@').map(|(_, h)| h).unwrap_or("")]
+            .into_iter()
+            .collect();
+        let empty_cids: HashSet<&str> = HashSet::new();
+        assert!(is_claimed_by_existing(&entry, &empty_cids, &hashes, &[]));
+        assert!(is_claimed_by_existing(
+            &entry,
+            &empty_cids,
+            &HashSet::new(),
+            &["custom:3554:f508".to_owned()]
+        ));
+        assert!(!is_claimed_by_existing(
+            &entry,
+            &empty_cids,
+            &HashSet::new(),
+            &["other:1234:5678".to_owned()]
+        ));
     }
 }

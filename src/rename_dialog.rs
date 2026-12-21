@@ -26,9 +26,7 @@ const ID_OK: i32 = 1;
 const ID_CANCEL: i32 = 2;
 const EM_SETSEL: u32 = 0x00B1;
 
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use crate::to_wide;
 
 struct DialogState {
     edit_hwnd: HWND,

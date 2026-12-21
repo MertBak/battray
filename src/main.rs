@@ -144,7 +144,7 @@ unsafe extern "system" fn shell_win_event_proc(
     }
 }
 
-fn to_wide(s: &str) -> Vec<u16> {
+pub(crate) fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -501,6 +501,18 @@ impl AppState {
             }
             Err(_) => (Vec::new(), String::from("--:--:--")),
         }
+    }
+
+    fn has_active_bt_gamepad(&self) -> bool {
+        let (lock, _) = &*self.shared;
+        let Ok(ctrl) = lock.lock() else {
+            return false;
+        };
+        ctrl.latest_devices.iter().any(|d| {
+            d.kind == model::DeviceKind::Gamepad
+                && d.connection == model::ConnectionType::Bluetooth
+                && !d.is_inactive()
+        })
     }
 
     fn save_config(&mut self) {
@@ -1650,11 +1662,7 @@ fn dispatch_host_message(
                     app.tray.sync(&visible, &app.config, hide_icons, false);
                 }
                 if app.config.bt_idle_disconnect_mins > 0 {
-                    let has_bt_gamepad = app.latest_all_devices().0.iter().any(|d| {
-                        d.kind == model::DeviceKind::Gamepad
-                            && d.connection == model::ConnectionType::Bluetooth
-                            && !d.is_inactive()
-                    });
+                    let has_bt_gamepad = app.has_active_bt_gamepad();
                     if app
                         .bt_idle
                         .tick(app.config.bt_idle_disconnect_mins, has_bt_gamepad)

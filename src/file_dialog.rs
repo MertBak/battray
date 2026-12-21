@@ -44,9 +44,7 @@ unsafe extern "system" {
     fn GetSaveFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
 }
 
-fn to_wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+use crate::to_wide;
 
 fn build_filter_wide(filters: &[(&str, &str)]) -> Vec<u16> {
     let mut out = Vec::new();
