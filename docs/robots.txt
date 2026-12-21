@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://mertbak.github.io/battray/sitemap.xml
