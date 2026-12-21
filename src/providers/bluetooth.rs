@@ -4,8 +4,9 @@ use std::ptr::{null, null_mut};
 use std::time::Instant;
 
 use windows_sys::Win32::Devices::Bluetooth::{
-    BLUETOOTH_GATT_FLAG_NONE, BTH_LE_GATT_CHARACTERISTIC, BTH_LE_GATT_CHARACTERISTIC_VALUE,
-    BluetoothGATTGetCharacteristicValue, BluetoothGATTGetCharacteristics,
+    BLUETOOTH_FIND_RADIO_PARAMS, BLUETOOTH_GATT_FLAG_NONE, BTH_LE_GATT_CHARACTERISTIC,
+    BTH_LE_GATT_CHARACTERISTIC_VALUE, BluetoothFindFirstRadio, BluetoothFindNextRadio,
+    BluetoothFindRadioClose, BluetoothGATTGetCharacteristicValue, BluetoothGATTGetCharacteristics,
 };
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_ALLCLASSES, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO, SP_DEVICE_INTERFACE_DATA,
@@ -17,10 +18,14 @@ use windows_sys::Win32::Devices::Properties::{
     DEVPKEY_Device_Class, DEVPKEY_Device_ContainerId, DEVPKEY_Device_DeviceDesc,
     DEVPKEY_Device_FriendlyName, DEVPROPKEY,
 };
-use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE, S_OK};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, S_OK,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
+use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
 use windows_sys::core::GUID;
 
 use crate::hid_util::guid_to_string;
@@ -672,6 +677,267 @@ pub fn poll_bluetooth(blocked: &std::collections::HashSet<&str>) -> Vec<DeviceBa
     out
 }
 
+const IOCTL_BTH_DISCONNECT_DEVICE: u32 = 0x0041_000C;
+
+#[repr(C)]
+struct JoyInfoEx {
+    dw_size: u32,
+    dw_flags: u32,
+    dw_xpos: u32,
+    dw_ypos: u32,
+    dw_zpos: u32,
+    dw_rpos: u32,
+    dw_upos: u32,
+    dw_vpos: u32,
+    dw_buttons: u32,
+    dw_button_number: u32,
+    dw_pov: u32,
+    dw_reserved1: u32,
+    dw_reserved2: u32,
+}
+
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn joyGetPosEx(u_joy_id: u32, pji: *mut JoyInfoEx) -> u32;
+}
+
+/// Parse a 12-hex-digit Bluetooth device address (`BTHENUM\DEV_AABBCCDDEEFF`) into a `u64`.
+#[cfg(test)]
+pub(crate) fn parse_bt_addr_hex(hex: &str) -> Option<u64> {
+    let clean: String = hex.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if clean.len() != 12 {
+        return None;
+    }
+    u64::from_str_radix(&clean, 16).ok().filter(|&v| v != 0)
+}
+
+/// Disconnect a Bluetooth Classic device via `IOCTL_BTH_DISCONNECT_DEVICE` on local radios.
+pub fn disconnect_bt_device(addr: u64) -> bool {
+    if addr == 0 {
+        return false;
+    }
+    let params = BLUETOOTH_FIND_RADIO_PARAMS {
+        dwSize: size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32,
+    };
+    let mut radio: HANDLE = null_mut();
+    let hfind = unsafe { BluetoothFindFirstRadio(&params, &mut radio) };
+    if hfind.is_null() {
+        return false;
+    }
+    let mut disconnected = false;
+    loop {
+        if !radio.is_null() && radio != INVALID_HANDLE_VALUE {
+            let mut target = addr;
+            let mut bytes_ret = 0u32;
+            let ok = unsafe {
+                DeviceIoControl(
+                    radio,
+                    IOCTL_BTH_DISCONNECT_DEVICE,
+                    (&mut target as *mut u64).cast(),
+                    size_of::<u64>() as u32,
+                    null_mut(),
+                    0,
+                    &mut bytes_ret,
+                    null_mut(),
+                )
+            };
+            if ok != 0 {
+                disconnected = true;
+            }
+            unsafe {
+                CloseHandle(radio);
+            }
+        }
+        radio = null_mut();
+        if unsafe { BluetoothFindNextRadio(hfind, &mut radio) } == 0 {
+            break;
+        }
+    }
+    unsafe {
+        BluetoothFindRadioClose(hfind);
+    }
+    disconnected
+}
+
+#[derive(Default)]
+struct BtGamepadCandidate {
+    primary: Option<String>,
+    fallback: Option<String>,
+    addr: Option<u64>,
+    cod: Option<u32>,
+    connected: bool,
+}
+
+/// Return `(name, addr)` for all currently connected Bluetooth Classic gamepads.
+pub fn connected_bt_gamepad_addresses() -> Vec<(String, u64)> {
+    let mut groups: HashMap<String, BtGamepadCandidate> = HashMap::new();
+    let dev_info = unsafe {
+        SetupDiGetClassDevsW(null(), null(), null_mut(), DIGCF_PRESENT | DIGCF_ALLCLASSES)
+    };
+    if dev_info == 0 || dev_info == INVALID_HANDLE_VALUE as isize {
+        return Vec::new();
+    }
+    let mut idx = 0u32;
+    loop {
+        let mut dev_data: SP_DEVINFO_DATA = unsafe { zeroed() };
+        dev_data.cbSize = size_of::<SP_DEVINFO_DATA>() as u32;
+        if unsafe { SetupDiEnumDeviceInfo(dev_info, idx, &mut dev_data) } == 0 {
+            break;
+        }
+        idx += 1;
+        let mut id_buf = [0u16; 512];
+        let mut req = 0u32;
+        if unsafe {
+            SetupDiGetDeviceInstanceIdW(
+                dev_info,
+                &dev_data,
+                id_buf.as_mut_ptr(),
+                id_buf.len() as u32,
+                &mut req,
+            )
+        } == 0
+        {
+            continue;
+        }
+        let end = id_buf.iter().position(|&c| c == 0).unwrap_or(id_buf.len());
+        let upper = String::from_utf16_lossy(&id_buf[..end]).to_ascii_uppercase();
+        if !upper.starts_with("BTHENUM\\") {
+            continue;
+        }
+        let Some(cid) = read_prop_guid(dev_info, &dev_data, &DEVPKEY_Device_ContainerId) else {
+            continue;
+        };
+        let entry = groups.entry(cid).or_default();
+        if let Some(conn) = read_prop_u8(dev_info, &dev_data, &DEVPKEY_DEVICE_IS_CONNECTED)
+            && conn != 0
+        {
+            entry.connected = true;
+            if entry.addr.is_none() {
+                entry.addr = classic_address(&upper);
+            }
+        }
+        if entry.cod.is_none()
+            && let Some(cod) =
+                read_prop_u32(dev_info, &dev_data, &DEVPKEY_BLUETOOTH_CLASS_OF_DEVICE)
+            && cod != 0
+        {
+            entry.cod = Some(cod);
+        }
+        if let Some(name) = read_prop_string(dev_info, &dev_data, &DEVPKEY_Device_FriendlyName)
+            .or_else(|| read_prop_string(dev_info, &dev_data, &DEVPKEY_Device_DeviceDesc))
+            && !is_noise_name(&name)
+        {
+            if upper.starts_with("BTHENUM\\DEV_") {
+                entry.primary = Some(name);
+            } else if entry.fallback.is_none() {
+                entry.fallback = Some(name);
+            }
+        }
+    }
+    unsafe {
+        SetupDiDestroyDeviceInfoList(dev_info);
+    }
+    groups
+        .into_values()
+        .filter_map(|c| {
+            if !c.connected {
+                return None;
+            }
+            let addr = c.addr?;
+            let name = c.primary.or(c.fallback)?;
+            if classify_bt_device(&name, c.cod, false) == DeviceKind::Gamepad {
+                Some((name, addr))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn sample_gamepad_fingerprint() -> u64 {
+    let mut hash = 0xCBF2_9CE4_8422_2325u64;
+    let mut mix = |v: u64| {
+        hash ^= v;
+        hash = hash.wrapping_mul(0x0100_0000_01B3);
+    };
+    for slot in 0..4u32 {
+        let mut st: XINPUT_STATE = unsafe { zeroed() };
+        if unsafe { XInputGetState(slot, &mut st) } == 0 {
+            mix(u64::from(slot) << 32 | u64::from(st.dwPacketNumber));
+        }
+    }
+    for joy_id in 0..16u32 {
+        let mut ji: JoyInfoEx = unsafe { zeroed() };
+        ji.dw_size = size_of::<JoyInfoEx>() as u32;
+        ji.dw_flags = 0xFF;
+        if unsafe { joyGetPosEx(joy_id, &mut ji) } == 0 {
+            mix(u64::from(joy_id));
+            mix(u64::from(ji.dw_xpos) | (u64::from(ji.dw_ypos) << 32));
+            mix(u64::from(ji.dw_buttons) | (u64::from(ji.dw_pov) << 32));
+        }
+    }
+    hash
+}
+
+/// Tracks gamepad input activity so idle Bluetooth controllers can be disconnected to save battery.
+pub struct BtGamepadIdleTracker {
+    last_fingerprint: u64,
+    last_activity: Instant,
+    last_disconnect: Option<Instant>,
+}
+
+impl Default for BtGamepadIdleTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BtGamepadIdleTracker {
+    pub fn new() -> Self {
+        Self {
+            last_fingerprint: 0,
+            last_activity: Instant::now(),
+            last_disconnect: None,
+        }
+    }
+
+    pub fn tick(&mut self, idle_mins: u8, has_bt_gamepad: bool) -> bool {
+        let fp = sample_gamepad_fingerprint();
+        self.tick_at(idle_mins, has_bt_gamepad, fp, Instant::now())
+    }
+
+    pub(crate) fn tick_at(
+        &mut self,
+        idle_mins: u8,
+        has_bt_gamepad: bool,
+        fingerprint: u64,
+        now: Instant,
+    ) -> bool {
+        if idle_mins == 0 || !has_bt_gamepad {
+            self.last_fingerprint = fingerprint;
+            self.last_activity = now;
+            return false;
+        }
+        if fingerprint != self.last_fingerprint {
+            self.last_fingerprint = fingerprint;
+            self.last_activity = now;
+            return false;
+        }
+        if let Some(last) = self.last_disconnect
+            && now.saturating_duration_since(last) < std::time::Duration::from_secs(120)
+        {
+            return false;
+        }
+        let limit = std::time::Duration::from_secs(u64::from(idle_mins) * 60);
+        if now.saturating_duration_since(self.last_activity) >= limit {
+            self.last_disconnect = Some(now);
+            self.last_activity = now;
+            return true;
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,5 +986,28 @@ mod tests {
             classify_bt_device("AULA F75", None, false),
             DeviceKind::Keyboard
         );
+    }
+
+    #[test]
+    fn parses_bt_addr_and_tracks_gamepad_idle() {
+        assert_eq!(parse_bt_addr_hex("AABBCCDDEEFF"), Some(0xAABB_CCDD_EEFF));
+        assert_eq!(
+            parse_bt_addr_hex("AA:BB:CC:DD:EE:FF"),
+            Some(0xAABB_CCDD_EEFF)
+        );
+        assert_eq!(parse_bt_addr_hex("000000000000"), None);
+        assert_eq!(parse_bt_addr_hex("short"), None);
+
+        let mut trk = BtGamepadIdleTracker::new();
+        let t0 = Instant::now();
+        assert!(!trk.tick_at(15, false, 1, t0));
+        assert!(!trk.tick_at(15, true, 1, t0 + std::time::Duration::from_secs(600)));
+        // Input change resets idle timer
+        assert!(!trk.tick_at(15, true, 2, t0 + std::time::Duration::from_secs(890)));
+        assert!(!trk.tick_at(15, true, 2, t0 + std::time::Duration::from_secs(1500)));
+        // Triggers once 15 full minutes pass with unchanged input
+        assert!(trk.tick_at(15, true, 2, t0 + std::time::Duration::from_secs(1795)));
+        // Cooldown prevents repeated fire
+        assert!(!trk.tick_at(15, true, 2, t0 + std::time::Duration::from_secs(1810)));
     }
 }

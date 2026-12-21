@@ -78,28 +78,29 @@ use taskbar_bar::{
 };
 use tray::{
     CMD_ACCENT_AUTO, CMD_ACCENT_CYAN, CMD_ACCENT_GREEN, CMD_ACCENT_ORANGE, CMD_ACCENT_PURPLE,
-    CMD_ACCENT_ROSE, CMD_CHECK_UPDATES, CMD_CLEAR_LOW_CMD, CMD_CLEAR_SOUND, CMD_DEV_DOWN_BASE,
-    CMD_DEV_DOWN_MAX, CMD_DEV_HIDE_BASE, CMD_DEV_HIDE_MAX, CMD_DEV_ICON_BASE, CMD_DEV_ICON_MAX,
-    CMD_DEV_RENAME_BASE, CMD_DEV_RENAME_MAX, CMD_DEV_RESET_NAME_BASE, CMD_DEV_RESET_NAME_MAX,
-    CMD_DEV_THRESH_BASE, CMD_DEV_THRESH_MAX, CMD_DEV_UP_BASE, CMD_DEV_UP_MAX, CMD_EXIT,
-    CMD_EXPORT_CONFIG, CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_FONT_PRESET_MAX,
-    CMD_FULL_TARGET_80, CMD_FULL_TARGET_90, CMD_FULL_TARGET_100, CMD_IMPORT_CONFIG,
-    CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO,
-    CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LANG_ZH,
-    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_BASE,
-    CMD_MONITOR_MAX, CMD_OFFSET_0, CMD_OFFSET_M10, CMD_OFFSET_M50, CMD_OFFSET_P10, CMD_OFFSET_P50,
+    CMD_ACCENT_ROSE, CMD_BT_IDLE_0, CMD_BT_IDLE_15, CMD_BT_IDLE_30, CMD_BT_IDLE_60,
+    CMD_CHECK_UPDATES, CMD_CLEAR_LOW_CMD, CMD_CLEAR_SOUND, CMD_DEV_DOWN_BASE, CMD_DEV_DOWN_MAX,
+    CMD_DEV_HIDE_BASE, CMD_DEV_HIDE_MAX, CMD_DEV_ICON_BASE, CMD_DEV_ICON_MAX, CMD_DEV_RENAME_BASE,
+    CMD_DEV_RENAME_MAX, CMD_DEV_RESET_NAME_BASE, CMD_DEV_RESET_NAME_MAX, CMD_DEV_THRESH_BASE,
+    CMD_DEV_THRESH_MAX, CMD_DEV_UP_BASE, CMD_DEV_UP_MAX, CMD_EXIT, CMD_EXPORT_CONFIG,
+    CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_FONT_PRESET_MAX, CMD_FULL_TARGET_80,
+    CMD_FULL_TARGET_90, CMD_FULL_TARGET_100, CMD_IMPORT_CONFIG, CMD_INTERVAL_30, CMD_INTERVAL_60,
+    CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES,
+    CMD_LANG_JA, CMD_LANG_RU, CMD_LANG_TR, CMD_LANG_ZH, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
+    CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_ALL, CMD_MONITOR_BASE, CMD_MONITOR_MAX,
+    CMD_OFFSET_0, CMD_OFFSET_M10, CMD_OFFSET_M50, CMD_OFFSET_P10, CMD_OFFSET_P50,
     CMD_OPEN_SETTINGS, CMD_OPEN_UPDATE, CMD_PAUSE_DEVICE_POLL, CMD_PICK_LOW_CMD, CMD_PICK_SOUND,
     CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE, CMD_REPORT_SELECTED_DEVICE,
     CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL,
-    CMD_STYLE_PERCENT, CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT,
-    CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
-    CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_COMPACT, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_DEVICE_BASE,
-    CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS,
-    CMD_TOGGLE_HIDE_DISCONNECTED, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY,
+    CMD_STYLE_PERCENT, CMD_STYLE_RING, CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK,
+    CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
+    CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_COMPACT, CMD_TOGGLE_CONNECT_NOTIFY,
+    CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY,
+    CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY,
     CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY,
-    CMD_TOGGLE_ONLY_LOW_CHARGING_BAR, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL,
-    CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES, CMD_UNPIN, TrayManager,
-    WM_APP_TRAY_CALLBACK,
+    CMD_TOGGLE_ONLY_LOW_CHARGING_BAR, CMD_TOGGLE_PROBE_UNKNOWN, CMD_TOGGLE_QUIET_GAMES,
+    CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES,
+    CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
     InstallResult, UpdateCheckResult, UpdateInfo, apply_staged_update, check_for_update,
@@ -173,6 +174,7 @@ struct PollControl {
     stop: bool,
     history: Option<Arc<Mutex<history::BatteryHistory>>>,
     show_system_battery: bool,
+    probe_unknown_devices: bool,
     latest_devices: Vec<DeviceBattery>,
     latest_stats: HashMap<String, DeviceStats>,
     latest_time: String,
@@ -202,6 +204,7 @@ struct AppState {
     update_cleanup_ticks: u8,
     last_balloon_release_url: Option<String>,
     last_poll_completed: Instant,
+    bt_idle: providers::bluetooth::BtGamepadIdleTracker,
 }
 
 struct HostState {
@@ -856,7 +859,11 @@ fn run_cli_diagnostics() {
     let cfg = load_cli_config();
     let mut poller = DevicePoller::new_ephemeral();
     let (devices, report) = diagnostics::capture(|| {
-        poller.poll_all_with_options(cfg.show_system_battery, &cfg.paused_devices)
+        poller.poll_all_with_flags(
+            cfg.show_system_battery,
+            cfg.probe_unknown_devices,
+            &cfg.paused_devices,
+        )
     });
     print!("{}", format_diagnostics(&cfg, &devices, &report));
 }
@@ -1005,6 +1012,7 @@ fn main() {
             stop: false,
             history: None,
             show_system_battery: config.show_system_battery,
+            probe_unknown_devices: config.probe_unknown_devices,
             latest_devices: Vec::new(),
             latest_stats: HashMap::new(),
             latest_time: String::from("--:--:--"),
@@ -1123,6 +1131,7 @@ fn main() {
             update_cleanup_ticks: if wait_update { 12 } else { 0 },
             last_balloon_release_url: startup_release_url,
             last_poll_completed: Instant::now() - Duration::from_secs(60),
+            bt_idle: providers::bluetooth::BtGamepadIdleTracker::new(),
         };
 
         if version_changed || app.config.autostart_initialized != was_initialized {
@@ -1196,7 +1205,7 @@ fn main() {
                 }
             });
             loop {
-                let (include_sys, paused, report_requested) = {
+                let (include_sys, probe_unknown, paused, report_requested) = {
                     let (lock, _) = &*worker_shared;
                     let Ok(mut ctrl) = lock.lock() else { break };
                     if ctrl.stop {
@@ -1208,13 +1217,15 @@ fn main() {
                     }
                     (
                         ctrl.show_system_battery,
+                        ctrl.probe_unknown_devices,
                         ctrl.paused_devices.clone(),
                         ctrl.report_requested.take(),
                     )
                 };
                 let (mut devices, report) = if let Some(target) = report_requested {
-                    let (devices, mut report) =
-                        diagnostics::capture(|| poller.poll_all_with_options(include_sys, &paused));
+                    let (devices, mut report) = diagnostics::capture(|| {
+                        poller.poll_all_with_flags(include_sys, probe_unknown, &paused)
+                    });
                     let reported_devices = match target {
                         ReportTarget::All => devices.clone(),
                         ReportTarget::Device(target) => {
@@ -1230,7 +1241,10 @@ fn main() {
                     };
                     (devices, Some((reported_devices, report)))
                 } else {
-                    (poller.poll_all_with_options(include_sys, &paused), None)
+                    (
+                        poller.poll_all_with_flags(include_sys, probe_unknown, &paused),
+                        None,
+                    )
                 };
                 if crate::hid_util::poll_stopped() {
                     break;
@@ -1634,6 +1648,25 @@ fn dispatch_host_message(
                         .filter(|d| !app.config.hidden_devices.contains(&d.id))
                         .collect::<Vec<_>>();
                     app.tray.sync(&visible, &app.config, hide_icons, false);
+                }
+                if app.config.bt_idle_disconnect_mins > 0 {
+                    let has_bt_gamepad = app.latest_all_devices().0.iter().any(|d| {
+                        d.kind == model::DeviceKind::Gamepad
+                            && d.connection == model::ConnectionType::Bluetooth
+                            && !d.is_inactive()
+                    });
+                    if app
+                        .bt_idle
+                        .tick(app.config.bt_idle_disconnect_mins, has_bt_gamepad)
+                    {
+                        std::thread::spawn(|| {
+                            for (_name, addr) in
+                                providers::bluetooth::connected_bt_gamepad_addresses()
+                            {
+                                providers::bluetooth::disconnect_bt_device(addr);
+                            }
+                        });
+                    }
                 }
                 app.acknowledge_update_ready();
             }

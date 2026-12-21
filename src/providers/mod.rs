@@ -20,6 +20,7 @@ pub mod sony;
 mod sony_headphones;
 pub mod standard_hid;
 pub mod steelseries;
+pub mod unknown_probe;
 pub mod vendor_gamepads;
 pub mod wake_events;
 
@@ -268,6 +269,15 @@ impl DevicePoller {
         include_system_power: bool,
         paused: &HashMap<String, String>,
     ) -> Vec<DeviceBattery> {
+        self.poll_all_with_flags(include_system_power, false, paused)
+    }
+
+    pub fn poll_all_with_flags(
+        &mut self,
+        include_system_power: bool,
+        probe_unknown: bool,
+        paused: &HashMap<String, String>,
+    ) -> Vec<DeviceBattery> {
         let mut hid_devices = enumerate_hid_devices();
         diagnostics::inventory(&hid_devices);
         let bluetooth_migrations = logitech::bluetooth_slot_migrations(&hid_devices);
@@ -351,6 +361,13 @@ impl DevicePoller {
             custom_profiles::poll_custom_profiles(&hid_devices, &devices)
         });
         devices.extend(custom);
+
+        if probe_unknown {
+            let probed = poll_provider("Unknown probe", || {
+                unknown_probe::poll(&hid_devices, &devices)
+            });
+            devices.extend(probed);
+        }
 
         let standard = poll_provider("Standard HID", || {
             standard_hid::poll(&hid_devices, &devices)

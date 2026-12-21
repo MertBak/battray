@@ -380,9 +380,10 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             SelectObject(mem_dc, font_pill);
-            let pw = s(64);
+            let pw = s(48);
             let mut rx = row_rc.right - s(8);
             for (cmd, st, lbl) in [
+                (CMD_STYLE_RING, TaskbarStyle::Ring, s_tr.style_ring),
                 (
                     CMD_STYLE_PERCENT,
                     TaskbarStyle::PercentOnly,
@@ -729,6 +730,16 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
             &mut state.setting_hits,
         );
         y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.brand_colors_label,
+            state.config.brand_colors_bar,
+            CMD_TOGGLE_BRAND_COLORS,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
 
         // Position row (Right / Left)
         {
@@ -864,11 +875,22 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
 
         // Monitor row (only when multi-monitor)
         if state.monitor_count > 1 {
+            let mcount = state
+                .monitor_count
+                .min((CMD_MONITOR_MAX - CMD_MONITOR_BASE + 1) as usize);
+            let total_pills = mcount + 1;
+            let row_h = if total_pills > 8 {
+                86
+            } else if total_pills > 4 {
+                58
+            } else {
+                30
+            };
             let row_rc = RECT {
                 left: pad_x,
                 top: y,
                 right: w - pad_x,
-                bottom: y + s(if state.monitor_count > 4 { 58 } else { 30 }),
+                bottom: y + s(row_h),
             };
             draw_round_box(
                 mem_dc,
@@ -892,16 +914,33 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
             SelectObject(mem_dc, font_pill);
-            let mcount = state
-                .monitor_count
-                .min((CMD_MONITOR_MAX - CMD_MONITOR_BASE + 1) as usize);
             let gap = s(4);
             let right = row_rc.right - s(8);
             let left = (row_rc.left + s(110)).min(right - s(96));
             let bw = (right - left - 3 * gap) / 4;
+            // Pill 0: "All" monitors
+            {
+                let pr = RECT {
+                    left,
+                    right: left + bw,
+                    top: row_rc.top + s(4),
+                    bottom: row_rc.top + s(26),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, CMD_MONITOR_ALL, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    s_tr.monitor_all,
+                    state.config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+            }
             for m in 0..mcount {
-                let bx = left + (m % 4) as i32 * (bw + gap);
-                let by = row_rc.top + s(4) + (m / 4) as i32 * s(28);
+                let slot = m + 1;
+                let bx = left + (slot % 4) as i32 * (bw + gap);
+                let by = row_rc.top + s(4) + (slot / 4) as i32 * s(28);
                 let pr = RECT {
                     left: bx,
                     right: bx + bw,
@@ -1571,6 +1610,73 @@ unsafe fn paint_system_tab<S: Fn(i32) -> i32>(
                 theme,
                 s,
             );
+        }
+        y += s(32);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.probe_unknown_label,
+            state.config.probe_unknown_devices,
+            CMD_TOGGLE_PROBE_UNKNOWN,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(32);
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(28),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(142),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.bt_idle_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let mut rx = row_rc.right - s(8);
+            for (cmd, mins, lbl) in [
+                (CMD_BT_IDLE_60, 60u8, "60m"),
+                (CMD_BT_IDLE_30, 30, "30m"),
+                (CMD_BT_IDLE_15, 15, "15m"),
+                (CMD_BT_IDLE_0, 0, s_tr.bt_idle_off),
+            ] {
+                let pw = s(if mins == 0 { 44 } else { 36 });
+                let pr = RECT {
+                    left: rx - pw,
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    lbl,
+                    state.config.bt_idle_disconnect_mins == mins,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(4);
+            }
         }
         if !state.config.hidden_devices.is_empty() {
             y += s(32);

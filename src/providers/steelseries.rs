@@ -14,6 +14,8 @@ enum SsProtocol {
     NovaPercentage,
     /// Original Nova 7 / 7X / 7P: MI_03 (UP 0xFFC0), cmd [0x00, 0xB0], discrete 0..=4 at r[3], status at r[4]
     NovaDiscrete,
+    /// Arctis Nova Pro Omni GameHub (`1038:2290`): MI_03 (UP 0xFFC0), cmd [0x01, 0xB0].
+    NovaProOmni,
     /// Legacy Arctis 7 / 9 / 1 Wireless: UP 0xFF43, cmd [0x06, 0x18], direct % at r[3]
     LegacyArctis,
 }
@@ -80,6 +82,16 @@ const KNOWN_STEELSERIES: &[SsSpec] = &[
         pid: 0x12E5,
         name: "Arctis Nova Pro Wireless X",
         proto: SsProtocol::NovaDiscrete,
+    },
+    SsSpec {
+        pid: 0x225D,
+        name: "Arctis Nova Pro Wireless",
+        proto: SsProtocol::NovaDiscrete,
+    },
+    SsSpec {
+        pid: 0x2290,
+        name: "Arctis Nova Pro Omni",
+        proto: SsProtocol::NovaProOmni,
     },
     // Arctis Nova 5 series
     SsSpec {
@@ -211,6 +223,56 @@ fn parse_nova5_status_packet(report: &[u8]) -> Option<(Option<u8>, ChargeStatus)
         _ => ChargeStatus::Discharging,
     };
     Some((Some(percent), status))
+}
+
+fn parse_nova_pro_omni_reply(resp: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
+    let pkt = if resp.first() == Some(&0x00) && resp.len() >= 17 {
+        &resp[1..]
+    } else {
+        resp
+    };
+    if pkt.len() < 16 || pkt[0] != 0x01 || pkt[1] != 0xB0 {
+        return None;
+    }
+    if pkt[14] != 0x08 || pkt[15] == 0x01 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    let raw_pct = pkt[6];
+    if raw_pct > 100 {
+        return None;
+    }
+    let pct = if raw_pct == 99 { 100 } else { raw_pct };
+    let status = if pkt[15] == 0x02 {
+        if pct >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(pct), status))
+}
+
+fn poll_nova_pro_omni(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    let out_len = (dev.output_len as usize).max(64);
+    let in_len = (dev.input_len as usize).max(64);
+    handle.flush_queue();
+    let mut req = vec![0u8; out_len];
+    req[0] = 0x01;
+    req[1] = 0xB0;
+    if !handle.write_overlapped(&req, 350) {
+        return None;
+    }
+    let mut resp = vec![0u8; in_len];
+    for _ in 0..4 {
+        let n = handle.read_overlapped(&mut resp, 350)?;
+        if let Some(parsed) = parse_nova_pro_omni_reply(&resp[..n]) {
+            return Some(parsed);
+        }
+    }
+    None
 }
 
 fn poll_nova(dev: &HidDeviceEntry, proto: SsProtocol) -> Option<(Option<u8>, ChargeStatus)> {
@@ -636,13 +698,16 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         // Match interface by usage page
         let proto = match spec {
             Some(s) => match s.proto {
-                SsProtocol::Nova5 | SsProtocol::NovaPercentage | SsProtocol::NovaDiscrete => {
+                SsProtocol::Nova5
+                | SsProtocol::NovaPercentage
+                | SsProtocol::NovaDiscrete
+                | SsProtocol::NovaProOmni => {
                     if dev.usage_page != 0xFFC0
-                        || dev.usage != 0x0001
-                        || (matches!(s.proto, SsProtocol::Nova5)
+                        || (matches!(s.proto, SsProtocol::Nova5 | SsProtocol::NovaProOmni)
                             && !crate::diagnostics::interface_name(&dev.path_str)
                                 .split('&')
                                 .any(|component| component == "mi_03"))
+                        || (!matches!(s.proto, SsProtocol::NovaProOmni) && dev.usage != 0x0001)
                     {
                         continue;
                     }
@@ -681,6 +746,7 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             SsProtocol::Nova5 | SsProtocol::NovaPercentage | SsProtocol::NovaDiscrete => {
                 poll_nova(dev, proto)
             }
+            SsProtocol::NovaProOmni => poll_nova_pro_omni(dev),
             SsProtocol::LegacyArctis => poll_legacy(dev),
         };
 
@@ -777,6 +843,31 @@ mod tests {
         assert_eq!(
             parse_nova_status_packet(&gen1, true),
             Some((Some(75), ChargeStatus::Discharging))
+        );
+    }
+
+    #[test]
+    fn parses_nova_pro_omni_reply() {
+        let mut pkt = [0u8; 64];
+        pkt[0] = 0x01;
+        pkt[1] = 0xB0;
+        pkt[6] = 99;
+        pkt[14] = 0x08;
+        pkt[15] = 0x00;
+        assert_eq!(
+            parse_nova_pro_omni_reply(&pkt),
+            Some((Some(100), ChargeStatus::Discharging))
+        );
+        pkt[6] = 64;
+        pkt[15] = 0x02;
+        assert_eq!(
+            parse_nova_pro_omni_reply(&pkt),
+            Some((Some(64), ChargeStatus::Charging))
+        );
+        pkt[15] = 0x01;
+        assert_eq!(
+            parse_nova_pro_omni_reply(&pkt),
+            Some((None, ChargeStatus::Sleeping))
         );
     }
 

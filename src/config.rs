@@ -11,6 +11,7 @@ use crate::i18n::LangPref;
 use crate::model::{DeviceBattery, DeviceKind};
 
 pub const TASKBAR_OFFSET_MAX_PX: i32 = 800;
+pub const TASKBAR_MONITOR_ALL: u8 = u8::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskbarPosition {
@@ -40,6 +41,7 @@ pub enum TaskbarStyle {
     Full,
     Compact,
     PercentOnly,
+    Ring,
 }
 
 impl TaskbarStyle {
@@ -48,6 +50,7 @@ impl TaskbarStyle {
             TaskbarStyle::Full => "full",
             TaskbarStyle::Compact => "compact",
             TaskbarStyle::PercentOnly => "percent",
+            TaskbarStyle::Ring => "ring",
         }
     }
 
@@ -56,6 +59,8 @@ impl TaskbarStyle {
             TaskbarStyle::Compact
         } else if s.eq_ignore_ascii_case("percent") {
             TaskbarStyle::PercentOnly
+        } else if s.eq_ignore_ascii_case("ring") {
+            TaskbarStyle::Ring
         } else {
             TaskbarStyle::Full
         }
@@ -210,9 +215,12 @@ pub struct AppConfig {
     pub ui_font: String,
     pub taskbar_pill_bg: bool,
     pub monochrome_bar: bool,
+    pub brand_colors_bar: bool,
     pub hide_sleeping_bar: bool,
     pub hide_disconnected_bar: bool,
     pub only_low_or_charging_bar: bool,
+    pub probe_unknown_devices: bool,
+    pub bt_idle_disconnect_mins: u8,
     pub theme: ThemePref,
     pub animations: AnimationPref,
     pub accent: AccentPref,
@@ -260,9 +268,12 @@ impl Default for AppConfig {
             ui_font: crate::font::DEFAULT_FACE.to_owned(),
             taskbar_pill_bg: true,
             monochrome_bar: false,
+            brand_colors_bar: false,
             hide_sleeping_bar: false,
             hide_disconnected_bar: false,
             only_low_or_charging_bar: false,
+            probe_unknown_devices: false,
+            bt_idle_disconnect_mins: 0,
             theme: ThemePref::Auto,
             animations: AnimationPref::System,
             accent: AccentPref::Auto,
@@ -496,6 +507,9 @@ impl AppConfig {
                     saw_taskbar_style = true;
                 }
                 "monochrome_bar" => cfg.monochrome_bar = v == "1" || v.eq_ignore_ascii_case("true"),
+                "brand_colors_bar" => {
+                    cfg.brand_colors_bar = v == "1" || v.eq_ignore_ascii_case("true")
+                }
                 "hide_sleeping_bar" => {
                     cfg.hide_sleeping_bar = v == "1" || v.eq_ignore_ascii_case("true")
                 }
@@ -504,6 +518,19 @@ impl AppConfig {
                 }
                 "only_low_or_charging_bar" => {
                     cfg.only_low_or_charging_bar = v == "1" || v.eq_ignore_ascii_case("true")
+                }
+                "probe_unknown_devices" => {
+                    cfg.probe_unknown_devices = v == "1" || v.eq_ignore_ascii_case("true")
+                }
+                "bt_idle_disconnect_mins" => {
+                    if let Ok(m) = v.parse::<u8>() {
+                        cfg.bt_idle_disconnect_mins = match m {
+                            0 | 15 | 30 | 60 => m,
+                            1..=22 => 15,
+                            23..=45 => 30,
+                            _ => 60,
+                        };
+                    }
                 }
                 "theme" => cfg.theme = ThemePref::from_str(v),
                 "animations" => cfg.animations = AnimationPref::from_str(v),
@@ -517,8 +544,14 @@ impl AppConfig {
                     }
                 }
                 "taskbar_monitor" => {
-                    if let Ok(m) = v.parse::<u8>() {
-                        cfg.taskbar_monitor = m.min(7);
+                    if v.eq_ignore_ascii_case("all") {
+                        cfg.taskbar_monitor = TASKBAR_MONITOR_ALL;
+                    } else if let Ok(m) = v.parse::<u8>() {
+                        cfg.taskbar_monitor = if m == TASKBAR_MONITOR_ALL {
+                            TASKBAR_MONITOR_ALL
+                        } else {
+                            m.min(7)
+                        };
                     }
                 }
                 "taskbar_scale" => cfg.taskbar_scale = TaskbarScale::from_str(v),
@@ -718,6 +751,10 @@ impl AppConfig {
             if self.monochrome_bar { 1 } else { 0 }
         ));
         out.push_str(&format!(
+            "brand_colors_bar={}\n",
+            u8::from(self.brand_colors_bar)
+        ));
+        out.push_str(&format!(
             "hide_sleeping_bar={}\n",
             if self.hide_sleeping_bar { 1 } else { 0 }
         ));
@@ -728,6 +765,14 @@ impl AppConfig {
         out.push_str(&format!(
             "only_low_or_charging_bar={}\n",
             u8::from(self.only_low_or_charging_bar)
+        ));
+        out.push_str(&format!(
+            "probe_unknown_devices={}\n",
+            u8::from(self.probe_unknown_devices)
+        ));
+        out.push_str(&format!(
+            "bt_idle_disconnect_mins={}\n",
+            self.bt_idle_disconnect_mins
         ));
         out.push_str(&format!("theme={}\n", self.theme.as_str()));
         out.push_str(&format!("animations={}\n", self.animations.as_str()));
@@ -741,7 +786,11 @@ impl AppConfig {
             self.taskbar_position.as_str()
         ));
         out.push_str(&format!("taskbar_offset_px={}\n", self.taskbar_offset_px));
-        out.push_str(&format!("taskbar_monitor={}\n", self.taskbar_monitor));
+        if self.taskbar_monitor == TASKBAR_MONITOR_ALL {
+            out.push_str("taskbar_monitor=all\n");
+        } else {
+            out.push_str(&format!("taskbar_monitor={}\n", self.taskbar_monitor));
+        }
         out.push_str(&format!(
             "multi_icon_mode={}\n",
             if self.multi_icon_mode { 1 } else { 0 }
@@ -1497,6 +1546,21 @@ mod tests {
             AppConfig::parse_ini("taskbar_offset_px=-999").taskbar_offset_px,
             -TASKBAR_OFFSET_MAX_PX
         );
+
+        let v218 = AppConfig {
+            taskbar_style: TaskbarStyle::Ring,
+            taskbar_monitor: TASKBAR_MONITOR_ALL,
+            brand_colors_bar: true,
+            probe_unknown_devices: true,
+            bt_idle_disconnect_mins: 30,
+            ..Default::default()
+        };
+        let rep = AppConfig::parse_ini(&v218.to_ini());
+        assert_eq!(rep.taskbar_style, TaskbarStyle::Ring);
+        assert_eq!(rep.taskbar_monitor, TASKBAR_MONITOR_ALL);
+        assert!(rep.brand_colors_bar);
+        assert!(rep.probe_unknown_devices);
+        assert_eq!(rep.bt_idle_disconnect_mins, 30);
 
         let mut devs = vec![
             DeviceBattery {

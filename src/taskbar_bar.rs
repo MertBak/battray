@@ -88,6 +88,7 @@ struct BarState {
     enabled: bool,
     style: TaskbarStyle,
     monochrome: bool,
+    brand_colors: bool,
     low_battery_threshold: u8,
     device_thresholds: HashMap<String, u8>,
     position: TaskbarPosition,
@@ -114,6 +115,7 @@ struct BarState {
     last_light: bool,
     last_style: TaskbarStyle,
     last_monochrome: bool,
+    last_brand_colors: bool,
     last_low_thresh: u8,
     last_position: TaskbarPosition,
     last_offset_px: i32,
@@ -131,10 +133,15 @@ struct BarState {
 pub struct TaskbarWidget {
     pub hwnd: HWND,
     state: Box<BarState>,
+    extra_bars: Vec<TaskbarWidget>,
 }
 
 impl TaskbarWidget {
     pub fn new(owner_hwnd: HWND, enabled: bool) -> Option<Self> {
+        Self::new_for_monitor(owner_hwnd, enabled, 0)
+    }
+
+    fn new_for_monitor(owner_hwnd: HWND, enabled: bool, monitor_idx: u8) -> Option<Self> {
         unsafe {
             let hinst = GetModuleHandleW(null());
             let class_w = to_wide(BAR_CLASS_NAME);
@@ -215,11 +222,12 @@ impl TaskbarWidget {
                 enabled,
                 style: TaskbarStyle::Full,
                 monochrome: false,
+                brand_colors: false,
                 low_battery_threshold: 20,
                 device_thresholds: HashMap::new(),
                 position: TaskbarPosition::Right,
                 offset_px: 0,
-                monitor_idx: 0,
+                monitor_idx,
                 bar_scale: TaskbarScale::Normal,
                 ui_font: crate::font::DEFAULT_FACE.to_owned(),
                 effective_scale: 1.0,
@@ -241,10 +249,11 @@ impl TaskbarWidget {
                 last_light: is_system_light_theme(),
                 last_style: TaskbarStyle::Full,
                 last_monochrome: false,
+                last_brand_colors: false,
                 last_low_thresh: 20,
                 last_position: TaskbarPosition::Right,
                 last_offset_px: 0,
-                last_monitor: 0,
+                last_monitor: monitor_idx,
                 last_scale: TaskbarScale::Normal,
                 last_effective_scale_pct: 100,
                 last_has_backdrop: true,
@@ -257,7 +266,11 @@ impl TaskbarWidget {
 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut BarState) as isize);
 
-            Some(Self { hwnd, state })
+            Some(Self {
+                hwnd,
+                state,
+                extra_bars: Vec::new(),
+            })
         }
     }
 
@@ -266,6 +279,33 @@ impl TaskbarWidget {
     }
 
     pub fn update(&mut self, config: &AppConfig, devices: &[DeviceBattery]) {
+        if config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL {
+            self.update_single(config, devices, 0);
+            let target_extra = taskbar_monitor_count().min(8).saturating_sub(1);
+            self.extra_bars.retain(|b| b.is_alive());
+            while self.extra_bars.len() > target_extra {
+                self.extra_bars.pop();
+            }
+            while self.extra_bars.len() < target_extra {
+                let mon_idx = (self.extra_bars.len() + 1) as u8;
+                if let Some(bar) =
+                    Self::new_for_monitor(self.state.owner_hwnd, config.show_taskbar_bar, mon_idx)
+                {
+                    self.extra_bars.push(bar);
+                } else {
+                    break;
+                }
+            }
+            for (i, extra) in self.extra_bars.iter_mut().enumerate() {
+                extra.update_single(config, devices, (i + 1) as u8);
+            }
+        } else {
+            self.extra_bars.clear();
+            self.update_single(config, devices, config.taskbar_monitor);
+        }
+    }
+
+    fn update_single(&mut self, config: &AppConfig, devices: &[DeviceBattery], monitor_idx: u8) {
         self.state.animations = config.animations;
         self.state.enabled = config.show_taskbar_bar;
         self.state.style = config.taskbar_style;
@@ -274,6 +314,7 @@ impl TaskbarWidget {
         self.state.pill_bg = config.taskbar_pill_bg;
         self.state.glass_effect = config.glass_effect;
         self.state.monochrome = config.monochrome_bar;
+        self.state.brand_colors = config.brand_colors_bar;
         self.state.low_battery_threshold = config.low_battery_threshold;
         self.state
             .device_thresholds
@@ -283,7 +324,7 @@ impl TaskbarWidget {
             -crate::config::TASKBAR_OFFSET_MAX_PX,
             crate::config::TASKBAR_OFFSET_MAX_PX,
         );
-        self.state.monitor_idx = config.taskbar_monitor;
+        self.state.monitor_idx = monitor_idx;
 
         self.update_fill_transitions(devices);
         self.state.device_captions = device_captions(&devices[..devices.len().min(5)]);
@@ -378,10 +419,20 @@ impl TaskbarWidget {
             self.state.pulse_phase = false;
         }
         self.redraw_and_anchor(theme_changed || was_pulsing != self.state.pulse_phase);
+        for extra in &mut self.extra_bars {
+            extra.tick_anchor();
+        }
     }
 
     /// Ultra-fast Z-order guard triggered immediately by WinEvent hook.
     pub fn reassert_zorder(&mut self) {
+        self.reassert_zorder_single();
+        for extra in &mut self.extra_bars {
+            extra.reassert_zorder_single();
+        }
+    }
+
+    fn reassert_zorder_single(&mut self) {
         if !self.state.enabled || !self.is_alive() {
             return;
         }
@@ -447,10 +498,14 @@ impl TaskbarWidget {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
         }
+        for extra in &mut self.extra_bars {
+            extra.hide();
+        }
     }
 
     pub fn is_visible(&self) -> bool {
-        self.is_alive() && unsafe { IsWindowVisible(self.hwnd) != 0 }
+        (self.is_alive() && unsafe { IsWindowVisible(self.hwnd) != 0 })
+            || self.extra_bars.iter().any(Self::is_visible)
     }
 
     fn redraw_and_anchor(&mut self, force_redraw: bool) {
@@ -696,6 +751,7 @@ impl TaskbarWidget {
             || self.state.pill_bg != self.state.last_pill_bg
             || self.state.glass_effect != self.state.last_glass_effect
             || self.state.monochrome != self.state.last_monochrome
+            || self.state.brand_colors != self.state.last_brand_colors
             || self.state.low_battery_threshold != self.state.last_low_thresh
             || self.state.position != self.state.last_position
             || self.state.offset_px != self.state.last_offset_px
@@ -720,6 +776,7 @@ impl TaskbarWidget {
             self.state.last_pill_bg = self.state.pill_bg;
             self.state.last_glass_effect = self.state.glass_effect;
             self.state.last_monochrome = self.state.monochrome;
+            self.state.last_brand_colors = self.state.brand_colors;
             self.state.last_low_thresh = self.state.low_battery_threshold;
             self.state.last_position = self.state.position;
             self.state.last_offset_px = self.state.offset_px;
@@ -867,6 +924,7 @@ fn vertical_chip_metrics(
         TaskbarStyle::PercentOnly => 26,
         TaskbarStyle::Compact => 38,
         TaskbarStyle::Full => 44,
+        TaskbarStyle::Ring => 38,
     };
     let scaled = |v| ((scale(v) as f32) * effective_scale).round() as i32;
     let caption_h = if captions.iter().any(Option::is_some) {
@@ -886,6 +944,10 @@ fn chip_width_for(
 ) -> i32 {
     let sf = scale_factor;
     let caption_space = if has_caption { 34 } else { 0 };
+    if style == TaskbarStyle::Ring {
+        let base = 36;
+        return ((((base + caption_space) as f32) * sf) * (dpi as f32) / 96.0).round() as i32;
+    }
     if style == TaskbarStyle::PercentOnly {
         let base = match dev.percent {
             Some(p) if p >= 100 => 48,
@@ -1622,6 +1684,7 @@ mod tests {
             TaskbarStyle::PercentOnly,
             TaskbarStyle::Compact,
             TaskbarStyle::Full,
+            TaskbarStyle::Ring,
         ] {
             let bare = chip_width_for(&devices[0], false, 144, style, 0.8);
             assert!(chip_width_for(&devices[0], true, 144, style, 0.8) > bare);

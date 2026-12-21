@@ -165,6 +165,56 @@ impl Canvas {
         self.buf[off + 3] = (sa + (da * inv + 127) / 255).min(255) as u8;
     }
 
+    /// Antialiased circular progress ring starting at 12 o'clock and sweeping clockwise.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn stroke_ring_arc(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        thickness: f32,
+        fraction: f32,
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+    ) {
+        let half_t = thickness * 0.5;
+        let outer = radius + half_t + 1.0;
+        let min_x = (cx - outer).floor().max(0.0) as i32;
+        let max_x = (cx + outer).ceil().min((self.w - 1) as f32) as i32;
+        let min_y = (cy - outer).floor().max(0.0) as i32;
+        let max_y = (cy + outer).ceil().min((self.h - 1) as f32) as i32;
+        let sweep = fraction.clamp(0.0, 1.0) * std::f32::consts::TAU;
+        if sweep <= 0.001 {
+            return;
+        }
+        let full = sweep >= std::f32::consts::TAU - 0.002;
+        for py in min_y..=max_y {
+            for px in min_x..=max_x {
+                let dx = (px as f32 + 0.5) - cx;
+                let dy = (py as f32 + 0.5) - cy;
+                let dist = dx.hypot(dy);
+                let ring_d = (dist - radius).abs() - half_t;
+                let cov = (0.5 - ring_d).clamp(0.0, 1.0);
+                if cov <= 0.004 {
+                    continue;
+                }
+                if !full {
+                    let mut angle = dy.atan2(dx) + std::f32::consts::FRAC_PI_2;
+                    if angle < 0.0 {
+                        angle += std::f32::consts::TAU;
+                    }
+                    if angle > sweep {
+                        continue;
+                    }
+                }
+                let pa = ((a as f32) * cov).round() as u8;
+                self.blend_px(px, py, r, g, b, pa);
+            }
+        }
+    }
+
     /// Anti-aliased rounded rectangle using signed distance field coverage.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn fill_rounded_rect(
@@ -889,8 +939,13 @@ pub(super) fn paint_layered_bar(
                 );
             }
 
+            let brand = (state.brand_colors && !state.monochrome && !is_low && !dev.is_inactive())
+                .then(|| brand_color_rgb(&dev.name, light))
+                .flatten();
             let (br, bg_c, bb) = if state.monochrome && !is_low {
                 if light { (36, 36, 44) } else { (236, 238, 244) }
+            } else if let Some(rgb) = brand {
+                rgb
             } else {
                 battery_bar_rgb(dev.percent, dev.status)
             };
@@ -950,6 +1005,51 @@ pub(super) fn paint_layered_bar(
                 top: r.top + caption_h,
                 ..r
             };
+
+            if style == TaskbarStyle::Ring {
+                let avail_w = r.right - r.left;
+                let avail_h = r.bottom - r.top;
+                let rcx = r.left as f32 + avail_w as f32 * 0.5;
+                let rcy = r.top as f32 + avail_h as f32 * 0.5;
+                let rad = (avail_w.min(avail_h) as f32 * 0.40).max(8.0);
+                let thick = (s(2) as f32 * state.effective_scale).max(2.0);
+                let (tkr, tkg, tkb, tka) = if light {
+                    (0, 0, 0, 44)
+                } else {
+                    (255, 255, 255, 50)
+                };
+                canvas.stroke_ring_arc(rcx, rcy, rad, thick, 1.0, tkr, tkg, tkb, tka);
+                if let Some(p) = dev.percent {
+                    let level = state
+                        .fill_transitions
+                        .get(&dev.id)
+                        .map_or(f32::from(p), |t| t.value(frame_time));
+                    canvas.stroke_ring_arc(rcx, rcy, rad, thick, level / 100.0, br, bg_c, bb, 245);
+                }
+                let inner_sz = ((rad * 1.15).round() as i32).clamp(10, icon_sz);
+                let icon_mask = render_icon_mask(inner_sz, dev.kind, &dev.name);
+                let (ir, ig, ib, ia) = if is_low {
+                    (248, 113, 113, 255)
+                } else if dev.is_inactive() {
+                    if light {
+                        (110, 115, 128, 200)
+                    } else {
+                        (165, 170, 184, 200)
+                    }
+                } else if let Some((cr, cg, cb)) = brand {
+                    (cr, cg, cb, 255)
+                } else if dev.is_charging() && !state.monochrome {
+                    (56, 189, 248, 255)
+                } else if light {
+                    (28, 28, 34, 245)
+                } else {
+                    (244, 244, 248, 245)
+                };
+                let ix = (rcx - inner_sz as f32 * 0.5).round() as i32;
+                let iy = (rcy - inner_sz as f32 * 0.5).round() as i32;
+                canvas.blit_mask_rect(&icon_mask, inner_sz, inner_sz, ix, iy, ir, ig, ib, ia);
+                continue;
+            }
 
             if style == TaskbarStyle::PercentOnly {
                 let txt_w = (r.right - r.left - s(4)).max(s(22));
@@ -1123,8 +1223,13 @@ pub(super) fn paint_layered_bar(
                 );
             }
 
+            let brand = (state.brand_colors && !state.monochrome && !is_low && !dev.is_inactive())
+                .then(|| brand_color_rgb(&dev.name, light))
+                .flatten();
             let (br, bg_c, bb) = if state.monochrome && !is_low {
                 if light { (36, 36, 44) } else { (236, 238, 244) }
+            } else if let Some(rgb) = brand {
+                rgb
             } else {
                 battery_bar_rgb(dev.percent, dev.status)
             };
@@ -1162,6 +1267,79 @@ pub(super) fn paint_layered_bar(
                 Some(caption) => format!("{caption}  {label}"),
                 None => label,
             };
+            if style == TaskbarStyle::Ring {
+                let avail_h = r.bottom - r.top;
+                let avail_w = r.right - r.left;
+                let rcy = r.top as f32 + avail_h as f32 * 0.5;
+                let rcx = if caption.is_some() {
+                    r.right as f32 - avail_h as f32 * 0.5
+                } else {
+                    r.left as f32 + avail_w as f32 * 0.5
+                };
+                let rad = (avail_h as f32 * 0.39).max(8.0);
+                let thick = (s(2) as f32 * state.effective_scale).max(2.0);
+                let (tkr, tkg, tkb, tka) = if light {
+                    (0, 0, 0, 44)
+                } else {
+                    (255, 255, 255, 50)
+                };
+                canvas.stroke_ring_arc(rcx, rcy, rad, thick, 1.0, tkr, tkg, tkb, tka);
+                if let Some(p) = dev.percent {
+                    let level = state
+                        .fill_transitions
+                        .get(&dev.id)
+                        .map_or(f32::from(p), |t| t.value(frame_time));
+                    canvas.stroke_ring_arc(rcx, rcy, rad, thick, level / 100.0, br, bg_c, bb, 245);
+                }
+                let inner_sz = ((rad * 1.15).round() as i32).clamp(10, icon_sz);
+                let icon_mask = render_icon_mask(inner_sz, dev.kind, &dev.name);
+                let (ir, ig, ib, ia) = if is_low {
+                    (248, 113, 113, 255)
+                } else if dev.is_inactive() {
+                    if light {
+                        (110, 115, 128, 200)
+                    } else {
+                        (165, 170, 184, 200)
+                    }
+                } else if let Some((cr, cg, cb)) = brand {
+                    (cr, cg, cb, 255)
+                } else if dev.is_charging() && !state.monochrome {
+                    (56, 189, 248, 255)
+                } else if light {
+                    (28, 28, 34, 245)
+                } else {
+                    (244, 244, 248, 245)
+                };
+                let ix = (rcx - inner_sz as f32 * 0.5).round() as i32;
+                let iy = (rcy - inner_sz as f32 * 0.5).round() as i32;
+                canvas.blit_mask_rect(&icon_mask, inner_sz, inner_sz, ix, iy, ir, ig, ib, ia);
+                if let Some(cap) = caption {
+                    let cw = (rcx - rad - r.left as f32).max(s(14) as f32) as i32;
+                    let ch = (avail_h - s(2)).max(s(12));
+                    let cmask = render_text_mask(
+                        cw,
+                        ch,
+                        (font_px - s(2)).max(9),
+                        cap,
+                        true,
+                        &state.ui_font,
+                        true,
+                    );
+                    canvas.blit_mask_rect(
+                        &cmask,
+                        cw,
+                        ch,
+                        r.left + s(2),
+                        r.top + s(1),
+                        tr,
+                        tg,
+                        tb,
+                        ta,
+                    );
+                }
+                continue;
+            }
+
             if style == TaskbarStyle::PercentOnly {
                 let txt_w = (r.right - r.left - s(6)).max(s(22));
                 let txt_h = (r.bottom - r.top - s(2)).max(s(14));
@@ -1251,5 +1429,85 @@ pub(super) fn paint_layered_bar(
         unsafe {
             ShowWindow(hwnd, SW_HIDE);
         }
+    }
+}
+
+/// Optional brand accent color for peripheral makers (tuned separately for dark & light taskbars).
+pub(crate) fn brand_color_rgb(name: &str, light: bool) -> Option<(u8, u8, u8)> {
+    let l = name.to_ascii_lowercase();
+    let (dark_rgb, light_rgb) = if l.contains("razer") {
+        ((68, 214, 44), (22, 163, 74))
+    } else if l.contains("logitech")
+        || l.contains("g pro")
+        || l.contains("g502")
+        || l.contains("g915")
+        || l.contains("g305")
+        || l.contains("mx ")
+        || l.contains("astro")
+    {
+        ((0, 184, 252), (2, 132, 199))
+    } else if l.contains("steelseries") || l.contains("arctis") {
+        ((255, 118, 40), (234, 88, 12))
+    } else if l.contains("corsair") {
+        ((250, 204, 21), (202, 138, 4))
+    } else if l.contains("hyperx")
+        || l.contains("asus")
+        || l.contains("rog ")
+        || l.contains("zowie")
+        || l.contains("wlmouse")
+    {
+        ((248, 82, 82), (220, 38, 38))
+    } else if l.contains("dualsense")
+        || l.contains("dualshock")
+        || l.contains("playstation")
+        || l.contains("pulse explore")
+        || l.contains("sony")
+    {
+        ((96, 165, 250), (37, 99, 235))
+    } else if l.contains("xbox") {
+        ((74, 222, 128), (16, 124, 16))
+    } else if l.contains("8bitdo") || l.contains("lamzu") || l.contains("pulsar") {
+        ((192, 132, 252), (126, 34, 206))
+    } else if l.contains("apple") || l.contains("airpods") || l.contains("magic ") {
+        ((226, 232, 240), (51, 65, 85))
+    } else if l.contains("jbl") || l.contains("jabra") {
+        ((251, 146, 60), (234, 88, 12))
+    } else if l.contains("finalmouse")
+        || l.contains("keychron")
+        || l.contains("aula")
+        || l.contains("gamesir")
+        || l.contains("flydigi")
+        || l.contains("mojhon")
+    {
+        ((56, 189, 248), (14, 116, 144))
+    } else {
+        return None;
+    };
+    Some(if light { light_rgb } else { dark_rgb })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brand_colors_and_ring_arc_render() {
+        assert_eq!(
+            brand_color_rgb("Razer Viper V3 Pro", false),
+            Some((68, 214, 44))
+        );
+        assert_eq!(
+            brand_color_rgb("Arctis Nova 7 Gen 2", false),
+            Some((255, 118, 40))
+        );
+        assert_eq!(brand_color_rgb("Unknown Generic Mouse", false), None);
+
+        let mut c = Canvas::new(40, 40).expect("canvas");
+        c.stroke_ring_arc(20.0, 20.0, 14.0, 3.0, 0.5, 68, 214, 44, 255);
+        // Top of the ring (12 o'clock) must have alpha; center and bottom-left must be clear.
+        let alpha_at = |x: i32, y: i32| c.buf[((y * 40 + x) * 4 + 3) as usize];
+        assert!(alpha_at(20, 6) > 0);
+        assert_eq!(alpha_at(20, 20), 0);
+        assert_eq!(alpha_at(6, 20), 0);
     }
 }

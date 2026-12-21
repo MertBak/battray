@@ -41,6 +41,36 @@ impl AppState {
                 self.config.compact_bar = false;
                 self.save_and_refresh();
             }
+            CMD_STYLE_RING => {
+                self.config.taskbar_style = TaskbarStyle::Ring;
+                self.config.compact_bar = false;
+                self.save_and_refresh();
+            }
+            CMD_TOGGLE_BRAND_COLORS => {
+                self.config.brand_colors_bar = !self.config.brand_colors_bar;
+                self.save_and_refresh();
+            }
+            CMD_TOGGLE_PROBE_UNKNOWN => {
+                self.config.probe_unknown_devices = !self.config.probe_unknown_devices;
+                self.save_config();
+                {
+                    let (lock, _) = &*self.shared;
+                    if let Ok(mut ctrl) = lock.lock() {
+                        ctrl.probe_unknown_devices = self.config.probe_unknown_devices;
+                    }
+                }
+                self.trigger_refresh();
+                self.apply_latest_to_ui();
+            }
+            CMD_BT_IDLE_0 | CMD_BT_IDLE_15 | CMD_BT_IDLE_30 | CMD_BT_IDLE_60 => {
+                self.config.bt_idle_disconnect_mins = match cmd {
+                    CMD_BT_IDLE_15 => 15,
+                    CMD_BT_IDLE_30 => 30,
+                    CMD_BT_IDLE_60 => 60,
+                    _ => 0,
+                };
+                self.save_and_refresh();
+            }
             CMD_TOGGLE_HOTKEY => {
                 self.set_hotkey_registration(hwnd, !self.hotkey_registered);
                 self.config.global_hotkey_enabled = self.hotkey_registered;
@@ -255,6 +285,7 @@ impl AppState {
                     if let Ok(mut ctrl) = lock.lock() {
                         ctrl.interval_secs = self.config.poll_interval_secs;
                         ctrl.show_system_battery = self.config.show_system_battery;
+                        ctrl.probe_unknown_devices = self.config.probe_unknown_devices;
                         ctrl.paused_devices.clone_from(&self.config.paused_devices);
                         ctrl.refresh_now = true;
                         cv.notify_all();
@@ -350,6 +381,10 @@ impl AppState {
                     -crate::config::TASKBAR_OFFSET_MAX_PX,
                     crate::config::TASKBAR_OFFSET_MAX_PX,
                 );
+                self.save_and_refresh();
+            }
+            CMD_MONITOR_ALL => {
+                self.config.taskbar_monitor = crate::config::TASKBAR_MONITOR_ALL;
                 self.save_and_refresh();
             }
             CMD_MONITOR_BASE..=CMD_MONITOR_MAX => {
