@@ -258,10 +258,127 @@ fn read_flydigi(dev: &HidDeviceEntry) -> Option<Reading> {
     })
 }
 
+fn mojhon_read_request(out_len: usize, reg: u8) -> Vec<u8> {
+    let mut req = vec![0u8; out_len.max(5)];
+    let prefix = usize::from(out_len > 64);
+    let cks = 0xA5u8.wrapping_add(0x04).wrapping_add(reg);
+    req[prefix..prefix + 4].copy_from_slice(&[0xA5, 0x04, reg, cks]);
+    req
+}
+
+fn parse_mojhon_frame(report: &[u8], expected_reg: u8) -> Option<&[u8]> {
+    let frame = if report.first() == Some(&0x00) {
+        &report[1..]
+    } else {
+        report
+    };
+    if frame.len() < 4 || frame[0] != 0xA5 || frame[2] != expected_reg {
+        return None;
+    }
+    let total_len = usize::from(frame[1]);
+    if !(4..=frame.len()).contains(&total_len) {
+        return None;
+    }
+    let sum = frame[..total_len - 1]
+        .iter()
+        .fold(0u8, |acc, &b| acc.wrapping_add(b));
+    if sum != frame[total_len - 1] {
+        return None;
+    }
+    Some(&frame[3..total_len - 1])
+}
+
+fn parse_mojhon_battery(report: &[u8]) -> Option<(u8, ChargeStatus)> {
+    let &[percent @ 0..=100, flag, ..] = parse_mojhon_frame(report, 0x04)? else {
+        return None;
+    };
+    let status = match flag {
+        0x00 => ChargeStatus::Discharging,
+        0x01 if percent == 100 => ChargeStatus::Full,
+        0x01 => ChargeStatus::Charging,
+        _ => ChargeStatus::Unknown,
+    };
+    Some((percent, status))
+}
+
+fn parse_mojhon_identity(report: &[u8]) -> Option<(&'static str, bool)> {
+    let payload = parse_mojhon_frame(report, 0xE2)?;
+    let raw = payload.get(3..)?;
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    let id = std::str::from_utf8(&raw[..end]).ok()?.trim();
+    match id {
+        "C4_SERVER" => Some(("MOJHON Gale 2", false)),
+        "C4_DONGLE" => Some(("MOJHON Gale 2", true)),
+        _ => None,
+    }
+}
+
+/// MOJHON / BIGBIG WON (`E2B7:122C`) wireless controller / 2.4G dongle exposes its
+/// vendor protocol on `FFAB:0001` (65-byte reports with a leading `0x00` byte on Windows).
+/// XInput reports `BATTERY_TYPE_WIRED` (constant full) for this receiver, so we query
+/// register `0x04` (battery + charge flag) and `0xE2` (model identity) directly.
+fn read_mojhon(dev: &HidDeviceEntry) -> Option<(&'static str, Reading)> {
+    if (dev.usage_page, dev.usage) != (0xFFAB, 0x0001)
+        || !(64..=65).contains(&dev.input_len)
+        || !(64..=65).contains(&dev.output_len)
+    {
+        return None;
+    }
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    let mut reply = vec![0u8; usize::from(dev.input_len)];
+    let bat_req = mojhon_read_request(usize::from(dev.output_len), 0x04);
+    let mut battery = None;
+    for _ in 0..2 {
+        battery = interrupt_query(&handle, &bat_req, &mut reply, 450, parse_mojhon_battery);
+        if battery.is_some() {
+            break;
+        }
+    }
+    let id_req = mojhon_read_request(usize::from(dev.output_len), 0xE2);
+    let identity = interrupt_query(&handle, &id_req, &mut reply, 250, parse_mojhon_identity);
+    let name = identity
+        .map(|(n, _)| n)
+        .unwrap_or("MOJHON Wireless Controller");
+    if let Some((pct, status)) = battery {
+        return Some((name, (Some(pct), status, ConnectionType::Wireless24G)));
+    }
+    if let Some((id_name, true)) = identity {
+        return Some((
+            id_name,
+            (None, ChargeStatus::Sleeping, ConnectionType::Wireless24G),
+        ));
+    }
+    None
+}
+
 pub(super) fn poll(entries: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut seen = HashSet::new();
     let mut devices = Vec::new();
     for dev in entries {
+        if seen.contains(dev.physical_key()) {
+            continue;
+        }
+        if (dev.vid, dev.pid) == (0xE2B7, 0x122C) {
+            let Some((name, (percent, status, connection))) = read_mojhon(dev) else {
+                continue;
+            };
+            seen.insert(dev.physical_key());
+            devices.push(DeviceBattery {
+                id: dev.stable_id(format!("controller:{:04x}:{:04x}", dev.vid, dev.pid)),
+                name: name.into(),
+                kind: DeviceKind::Gamepad,
+                connection,
+                percent,
+                status,
+                container_id: dev.container_id.clone(),
+                eta_minutes: None,
+                since_charge_mins: None,
+                battery_parts: None,
+                history_points: Vec::new(),
+                last_seen: Instant::now(),
+            });
+            continue;
+        }
         let (name, read) = match (dev.vid, dev.pid) {
             (0x3537, 0x100B) => (
                 "GameSir Cyclone 2",
@@ -293,9 +410,6 @@ pub(super) fn poll(entries: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             ),
             _ => continue,
         };
-        if seen.contains(dev.physical_key()) {
-            continue;
-        }
         let Some((percent, status, connection)) = read(dev) else {
             continue;
         };
@@ -423,6 +537,57 @@ mod tests {
                 ChargeStatus::Charging,
                 ConnectionType::Wireless24G
             ))
+        );
+    }
+
+    #[test]
+    fn mojhon_decodes_battery_and_identity_frames() {
+        let bat_req = mojhon_read_request(65, 0x04);
+        assert_eq!(&bat_req[..5], &[0x00, 0xA5, 0x04, 0x04, 0xAD]);
+        let id_req = mojhon_read_request(65, 0xE2);
+        assert_eq!(&id_req[..5], &[0x00, 0xA5, 0x04, 0xE2, 0x8B]);
+
+        assert_eq!(
+            parse_mojhon_battery(&[0x00, 0xA5, 0x06, 0x04, 0x12, 0x00, 0xC1]),
+            Some((18, ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            parse_mojhon_battery(&[0x00, 0xA5, 0x06, 0x04, 0x24, 0x01, 0xD4]),
+            Some((36, ChargeStatus::Charging))
+        );
+        assert_eq!(
+            parse_mojhon_battery(&[0x00, 0xA5, 0x06, 0x04, 0x64, 0x01, 0x14]),
+            Some((100, ChargeStatus::Full))
+        );
+        // Corrupted checksum, wrong register, out-of-range percentage
+        assert_eq!(
+            parse_mojhon_battery(&[0x00, 0xA5, 0x06, 0x04, 0x24, 0x01, 0xD5]),
+            None
+        );
+        assert_eq!(
+            parse_mojhon_battery(&[0x00, 0xA5, 0x06, 0x0B, 0x24, 0x01, 0xDB]),
+            None
+        );
+        assert_eq!(
+            parse_mojhon_battery(&[0x00, 0xA5, 0x06, 0x04, 101, 0x00, 0x14]),
+            None
+        );
+
+        let build_id = |name: &[u8]| {
+            let total = (6 + name.len() + 1) as u8;
+            let mut frame = vec![0x00, 0xA5, total, 0xE2, 0x58, 0x52, 0x00];
+            frame.extend_from_slice(name);
+            let sum = frame[1..].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+            frame.push(sum);
+            frame
+        };
+        assert_eq!(
+            parse_mojhon_identity(&build_id(b"C4_SERVER")),
+            Some(("MOJHON Gale 2", false))
+        );
+        assert_eq!(
+            parse_mojhon_identity(&build_id(b"C4_DONGLE")),
+            Some(("MOJHON Gale 2", true))
         );
     }
 }
