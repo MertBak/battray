@@ -262,6 +262,9 @@ fn first_hex(toml: &str, keys: &[&str]) -> Option<(u8, u8, u8)> {
 
 fn parse_hex_rgb(s: &str) -> Option<(u8, u8, u8)> {
     let hex = s.trim().strip_prefix('#').unwrap_or(s.trim());
+    if !hex.is_ascii() {
+        return None;
+    }
     let bytes = hex.as_bytes();
     if bytes.len() == 6 || bytes.len() == 8 {
         let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -304,6 +307,7 @@ mod tests {
         assert_eq!(parse_hex_rgb("#1e1f26cc"), Some((0x1e, 0x1f, 0x26)));
         assert_eq!(parse_hex_rgb("#0f8"), Some((0x00, 0xff, 0x88)));
         assert_eq!(parse_hex_rgb("not-hex"), None);
+        assert_eq!(parse_hex_rgb("#aééa"), None);
 
         let toml = r##"
 font_family = "Inter"
