@@ -125,7 +125,7 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
                 Darkrim,
             )
         }
-        (0x1D57, 0xFA60 | 0xFA55)
+        (0x1D57, 0xFA60 | 0xFA55 | 0xFA61)
             if crate::diagnostics::interface_name(&dev.path_str) == "mi_02&col03" =>
         {
             (
@@ -657,7 +657,37 @@ fn parse_attack_shark_x11(report: &[u8]) -> Option<Reading> {
     Some((Some(*level), status))
 }
 
-fn read_attack_shark_x11(dev: &HidDeviceEntry) -> Option<Reading> {
+fn parse_attack_shark_x6(report: &[u8]) -> Option<Reading> {
+    let [3, 0x10, 0x40, state, level @ 0..=10] = report else {
+        return None;
+    };
+    let percent = *level * 10;
+    let status = match state {
+        1 => ChargeStatus::Discharging,
+        2 => {
+            if percent >= 100 {
+                ChargeStatus::Full
+            } else {
+                ChargeStatus::Unknown
+            }
+        }
+        3 => ChargeStatus::Charging,
+        _ => return None,
+    };
+    Some((Some(percent), status))
+}
+
+fn parse_attack_shark(report: &[u8]) -> Option<(&'static str, Reading)> {
+    if let Some(reading) = parse_attack_shark_x11(report) {
+        return Some(("Attack Shark X11", reading));
+    }
+    if let Some(reading) = parse_attack_shark_x6(report) {
+        return Some(("Attack Shark X6", reading));
+    }
+    None
+}
+
+fn read_attack_shark(dev: &HidDeviceEntry) -> Option<(&'static str, Reading)> {
     let handle = HidHandle::open_read(&dev.path, true)?;
     let mut previous = None;
     read_interrupt(
@@ -666,7 +696,7 @@ fn read_attack_shark_x11(dev: &HidDeviceEntry) -> Option<Reading> {
         Instant::now() + Duration::from_millis(8700),
         |report| {
             // X11 sends a single false 100% after connection before actual readings.
-            let reading = parse_attack_shark_x11(report);
+            let reading = parse_attack_shark(report);
             let confirmed = reading.is_some() && reading == previous;
             previous = reading;
             if confirmed { reading } else { None }
@@ -1173,9 +1203,11 @@ fn read_device(
     if matches!(spec.protocol, Inphic) {
         return read_inphic(dev);
     }
+    if matches!(spec.protocol, AttackSharkX11) {
+        return read_attack_shark(dev);
+    }
     let receiver = spec.connection == ConnectionType::Wireless24G;
     let reading = match spec.protocol {
-        AttackSharkX11 => read_attack_shark_x11(dev),
         Areson => read_areson(dev, entries),
         Rapoo => read_rapoo(dev, receiver),
         Machenike => read_machenike(&HidHandle::open_feature(&dev.path)?, receiver),
@@ -1386,6 +1418,23 @@ mod tests {
         ] {
             assert_eq!(parse_attack_shark_x11(&invalid), None);
         }
+        assert_eq!(
+            parse_attack_shark(&[3, 0x10, 0x40, 1, 0x0A]),
+            Some(("Attack Shark X6", (Some(100), ChargeStatus::Discharging)))
+        );
+        assert_eq!(
+            parse_attack_shark(&[3, 0x10, 0x40, 1, 0x09]),
+            Some(("Attack Shark X6", (Some(90), ChargeStatus::Discharging)))
+        );
+        assert_eq!(
+            parse_attack_shark(&[3, 0x10, 0x40, 3, 0x06]),
+            Some(("Attack Shark X6", (Some(60), ChargeStatus::Charging)))
+        );
+        assert_eq!(
+            parse_attack_shark(&[3, 0x10, 0x40, 2, 0x0A]),
+            Some(("Attack Shark X6", (Some(100), ChargeStatus::Full)))
+        );
+        assert_eq!(parse_attack_shark_x6(&[3, 0x10, 0x40, 1, 11]), None);
     }
 
     #[test]
@@ -1408,6 +1457,11 @@ mod tests {
         entry.pid = 0xFA55;
         assert_eq!(
             profile(&entry).expect("X11 USB").connection,
+            ConnectionType::Usb
+        );
+        entry.pid = 0xFA61;
+        assert_eq!(
+            profile(&entry).expect("X6 USB").connection,
             ConnectionType::Usb
         );
         entry.path_str = "mi_02&col04".into();

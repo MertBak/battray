@@ -68,6 +68,99 @@ pub(crate) fn parse_finalmouse_voltage_reply(buf: &[u8]) -> Option<u8> {
     Some(mv_to_percent(mv))
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct StarlightXState {
+    pub percent: Option<u8>,
+    pub mv: Option<u16>,
+    pub charging: Option<bool>,
+    pub linked: Option<bool>,
+}
+
+impl StarlightXState {
+    pub(crate) fn has_battery(&self) -> bool {
+        self.percent.is_some() || self.mv.is_some()
+    }
+
+    pub(crate) fn resolve(&self) -> Option<(Option<u8>, ChargeStatus)> {
+        if self.linked == Some(false) {
+            return Some((None, ChargeStatus::Sleeping));
+        }
+        let pct = match (self.percent, self.mv) {
+            (Some(p @ 1..=u8::MAX), _) => Some(p),
+            (_, Some(mv)) => Some(mv_to_percent(mv)),
+            (Some(0), None) => Some(0),
+            (None, None) => None,
+        }?;
+        let status = match self.charging {
+            Some(true) if pct >= 100 => ChargeStatus::Full,
+            Some(true) => ChargeStatus::Charging,
+            _ => ChargeStatus::Discharging,
+        };
+        Some((Some(pct), status))
+    }
+}
+
+/// Apply one Finalmouse Starlight X (`361D:0300`/`0301`) input report `0x02`
+/// (`[0x02, 2 + n, cmd, n, payload...]`) to the accumulated burst state.
+pub(crate) fn apply_finalmouse_starlight_x_report(buf: &[u8], state: &mut StarlightXState) -> bool {
+    if buf.len() < 4 || buf[0] != 0x02 {
+        return false;
+    }
+    let total_len = buf[1] as usize;
+    let cmd = buf[2];
+    let payload_len = buf[3] as usize;
+    if total_len < 2 + payload_len || 4 + payload_len > buf.len() {
+        return false;
+    }
+    let payload = &buf[4..4 + payload_len];
+    match cmd {
+        0x26 => {
+            let mut updated = false;
+            if let Some(&pct) = payload.first()
+                && pct <= 100
+            {
+                state.percent = Some(pct);
+                updated = true;
+            }
+            if payload.len() >= 3 {
+                let mv = u16::from_le_bytes([payload[1], payload[2]]);
+                if (3200..=4400).contains(&mv) {
+                    state.mv = Some(mv);
+                    updated = true;
+                }
+            }
+            updated
+        }
+        0x25 => {
+            if let Some(&flag) = payload.first() {
+                state.charging = Some(flag != 0);
+                true
+            } else {
+                false
+            }
+        }
+        0x24 => {
+            if let Some(&flag) = payload.first() {
+                state.linked = Some(flag != 0);
+                true
+            } else {
+                false
+            }
+        }
+        0x05 => {
+            if payload.len() >= 2 {
+                let mv = u16::from_le_bytes([payload[0], payload[1]]);
+                if (3200..=4400).contains(&mv) {
+                    state.mv = Some(mv);
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Parse Akko / MonsGeek / EPOMAKER (`0x3151`) Yichip/RongYuan feature report.
 pub(crate) fn parse_yichip_3151_reply(buf: &[u8]) -> Option<(u8, ChargeStatus)> {
     if buf.len() < 6 {
@@ -255,16 +348,101 @@ fn poll_endgame_gear(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
     None
 }
 
-fn poll_finalmouse(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
+fn poll_finalmouse_starlight_x(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
     let handle = HidHandle::open_rw_overlapped(&entry.path)?;
     handle.flush_queue();
     let out_len = (entry.output_len as usize).max(64);
-    let mut req = vec![0u8; out_len];
-    req[0] = 0x00;
-    req[1] = 0x05;
-    req[2] = 0x04;
-    if !handle.write_overlapped(&req, 150) {
+    let mut req1 = vec![0u8; out_len];
+    req1[..4].copy_from_slice(&[0x01, 0x02, 0xB9, 0x00]);
+    let w1 = handle.write_overlapped(&req1, 150);
+
+    let mut req2 = vec![0u8; out_len];
+    req2[..4].copy_from_slice(&[0x01, 0x02, 0xE0, 0x00]);
+    let w2 = handle.write_overlapped(&req2, 150);
+
+    if !w1 && !w2 {
         return None;
+    }
+
+    let mut deadline = Instant::now() + Duration::from_millis(1000);
+    let mut shortened = false;
+    let mut state = StarlightXState::default();
+    let mut resp = vec![0u8; (entry.input_len as usize).max(64)];
+
+    while Instant::now() < deadline {
+        let rem = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(250) as u32;
+        if rem == 0 {
+            break;
+        }
+        let t0 = Instant::now();
+        match handle.read_overlapped(&mut resp, rem) {
+            Some(n) => {
+                apply_finalmouse_starlight_x_report(&resp[..n], &mut state);
+                if !shortened && state.has_battery() {
+                    shortened = true;
+                    deadline = deadline.min(Instant::now() + Duration::from_millis(150));
+                }
+            }
+            None => {
+                if shortened
+                    || state.linked == Some(false)
+                    || t0.elapsed() < Duration::from_millis(15)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    let (percent, status) = state.resolve()?;
+    let name = if entry.product.trim().is_empty() {
+        "Finalmouse StarlightX".to_string()
+    } else {
+        entry.product.trim().to_string()
+    };
+    Some(DeviceBattery {
+        id: entry.stable_id(format!("finalmouse:{:04x}", entry.pid)),
+        name,
+        kind: DeviceKind::Mouse,
+        connection: ConnectionType::Wireless24G,
+        percent,
+        status,
+        container_id: entry.container_id.clone(),
+        eta_minutes: None,
+        since_charge_mins: None,
+        battery_parts: None,
+        history_points: Vec::new(),
+        last_seen: Instant::now(),
+    })
+}
+
+fn poll_finalmouse(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
+    if matches!(entry.pid, 0x0310 | 0x0311) {
+        return None;
+    }
+    if matches!(entry.pid, 0x0300 | 0x0301) {
+        return poll_finalmouse_starlight_x(entry);
+    }
+    let handle = HidHandle::open_rw_overlapped(&entry.path)?;
+    handle.flush_queue();
+    let out_len = (entry.output_len as usize).max(64);
+    let mut wrote = false;
+    if entry.output_len == 64 {
+        let mut req = vec![0u8; out_len];
+        req[..4].copy_from_slice(&[0x04, 0x02, 0x85, 0x00]);
+        wrote = handle.write_overlapped(&req, 150);
+    }
+    if !wrote {
+        let mut req = vec![0u8; out_len];
+        req[0] = 0x00;
+        req[1] = 0x05;
+        req[2] = 0x04;
+        if !handle.write_overlapped(&req, 150) {
+            return None;
+        }
     }
     let mut resp = vec![0u8; (entry.input_len as usize).max(64)];
     let n = handle.read_overlapped(&mut resp, 180)?;
@@ -648,6 +826,71 @@ mod tests {
         pkt[4] = bytes_mid[0];
         pkt[5] = bytes_mid[1];
         assert_eq!(parse_finalmouse_voltage_reply(&pkt), Some(52));
+    }
+
+    #[test]
+    fn parses_finalmouse_starlight_x_status_burst() {
+        let mut state = StarlightXState::default();
+        let mv_bytes = 4050u16.to_le_bytes();
+        assert!(apply_finalmouse_starlight_x_report(
+            &[0x02, 0x05, 0x26, 0x03, 82, mv_bytes[0], mv_bytes[1]],
+            &mut state
+        ));
+        assert!(apply_finalmouse_starlight_x_report(
+            &[0x02, 0x03, 0x25, 0x01, 0x01],
+            &mut state
+        ));
+        assert!(apply_finalmouse_starlight_x_report(
+            &[0x02, 0x03, 0x24, 0x01, 0x01],
+            &mut state
+        ));
+        assert_eq!(state.resolve(), Some((Some(82), ChargeStatus::Charging)));
+
+        // 100% + charging => Full
+        assert!(apply_finalmouse_starlight_x_report(
+            &[0x02, 0x05, 0x26, 0x03, 100, mv_bytes[0], mv_bytes[1]],
+            &mut state
+        ));
+        assert_eq!(state.resolve(), Some((Some(100), ChargeStatus::Full)));
+
+        // Link 0 => Sleeping even with stale battery present
+        assert!(apply_finalmouse_starlight_x_report(
+            &[0x02, 0x03, 0x24, 0x01, 0x00],
+            &mut state
+        ));
+        assert_eq!(state.resolve(), Some((None, ChargeStatus::Sleeping)));
+
+        // Voltage-only fallback (3860 mV => 52%)
+        let mut volt_state = StarlightXState::default();
+        let mv_mid = 3860u16.to_le_bytes();
+        assert!(apply_finalmouse_starlight_x_report(
+            &[0x02, 0x04, 0x05, 0x02, mv_mid[0], mv_mid[1]],
+            &mut volt_state
+        ));
+        assert_eq!(
+            volt_state.resolve(),
+            Some((Some(52), ChargeStatus::Discharging))
+        );
+
+        // Wrong report ID, truncated payload, and out-of-range values are rejected
+        let mut bad_state = StarlightXState::default();
+        assert!(!apply_finalmouse_starlight_x_report(
+            &[0x05, 0x05, 0x26, 0x03, 82, 0x00, 0x10],
+            &mut bad_state
+        ));
+        assert!(!apply_finalmouse_starlight_x_report(
+            &[0x02, 0x05, 0x26, 0x03, 82],
+            &mut bad_state
+        ));
+        assert!(!apply_finalmouse_starlight_x_report(
+            &[0x02, 0x03, 0x26, 0x01, 101],
+            &mut bad_state
+        ));
+        assert!(!apply_finalmouse_starlight_x_report(
+            &[0x02, 0x04, 0x05, 0x02, 0x00, 0x05],
+            &mut bad_state
+        ));
+        assert_eq!(bad_state.resolve(), None);
     }
 
     #[test]
