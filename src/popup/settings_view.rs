@@ -86,9 +86,11 @@ pub(super) unsafe fn paint_settings_view(
     state: &mut PopupState,
 ) -> i32 {
     unsafe {
-        let font_title = create_ui_font(&state.config.ui_font, s(15), FW_SEMIBOLD as i32);
-        let font_row = create_ui_font(&state.config.ui_font, s(13), FW_NORMAL as i32);
-        let font_pill = create_ui_font(&state.config.ui_font, s(11), FW_SEMIBOLD as i32);
+        let ui_font =
+            crate::rustyfiles_sync::effective_ui_font(&state.config.ui_font, !theme.light);
+        let font_title = create_ui_font(&ui_font, s(15), FW_SEMIBOLD as i32);
+        let font_row = create_ui_font(&ui_font, s(13), FW_NORMAL as i32);
+        let font_pill = create_ui_font(&ui_font, s(11), FW_SEMIBOLD as i32);
         let font_sym = create_ui_font(crate::font::DEFAULT_FACE, s(15), FW_SEMIBOLD as i32);
 
         let s_tr = tr();

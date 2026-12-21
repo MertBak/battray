@@ -29,7 +29,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     MonitorFromPoint, MonitorFromWindow, MoveToEx, PAINTSTRUCT, PS_SOLID, RestoreDC, RoundRect,
     SRCCOPY, SaveDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE,
@@ -184,7 +184,17 @@ impl ThemeColors {
             ThemePref::Light => true,
             ThemePref::Dark | ThemePref::Oled => false,
         };
-        let (ar, ag, ab) = resolve_accent_rgb(accent_pref, is_light);
+        let rf = (pref != ThemePref::Oled)
+            .then(|| crate::rustyfiles_sync::load_rustyfiles_theme(!is_light))
+            .flatten()
+            .filter(|t| (!t.dark) == is_light);
+        let (ar, ag, ab) = if accent_pref == AccentPref::Auto
+            && let Some(c) = rf.as_ref().and_then(|t| t.accent)
+        {
+            c
+        } else {
+            resolve_accent_rgb(accent_pref, is_light)
+        };
         let accent = rgb(ar, ag, ab);
         let luma = (ar as u32 * 299 + ag as u32 * 587 + ab as u32 * 114) / 1000;
         let pill_active_fg = if luma >= 150 {
@@ -192,7 +202,7 @@ impl ThemeColors {
         } else {
             rgb(255, 255, 255)
         };
-        if is_light {
+        let mut colors = if is_light {
             Self {
                 light: true,
                 bg: rgb(246, 247, 250),
@@ -252,7 +262,33 @@ impl ThemeColors {
                 accent,
                 eta_fg: rgb(74, 222, 128),
             }
+        };
+        if let Some(rf) = rf {
+            if let Some((r, g, b)) = rf.window_bg {
+                colors.bg = rgb(r, g, b);
+            }
+            if let Some((r, g, b)) = rf.surface_bg {
+                colors.card_bg = rgb(r, g, b);
+            }
+            if let Some((r, g, b)) = rf.hover_bg {
+                colors.card_hover = rgb(r, g, b);
+                colors.btn_hover = rgb(r, g, b);
+            }
+            if let Some((r, g, b)) = rf.border {
+                colors.card_border = rgb(r, g, b);
+                colors.divider = rgb(r, g, b);
+            }
+            if let Some((r, g, b)) = rf.text_primary {
+                colors.text_primary = rgb(r, g, b);
+            }
+            if let Some((r, g, b)) = rf.text_secondary {
+                colors.text_secondary = rgb(r, g, b);
+            }
+            if let Some((r, g, b)) = rf.text_muted {
+                colors.text_muted = rgb(r, g, b);
+            }
         }
+        colors
     }
 }
 
@@ -1022,6 +1058,68 @@ fn reposition_popup_hwnd(hwnd: HWND, state: &RefCell<PopupState>, use_cursor: bo
     }
 }
 
+#[repr(C)]
+struct AccentPolicy {
+    accent_state: u32,
+    accent_flags: u32,
+    gradient_color: u32,
+    animation_id: u32,
+}
+
+#[repr(C)]
+struct WindowCompositionAttribData {
+    attrib: u32,
+    pv_data: *mut AccentPolicy,
+    cb_data: usize,
+}
+
+/// Windows 10 fallback for acrylic backdrop when DWMWA_SYSTEMBACKDROP_TYPE (38)
+/// is unsupported. Uses GetModuleHandleW on already-loaded user32.dll to avoid
+/// leaking a LoadLibraryW refcount.
+unsafe fn apply_win10_acrylic(hwnd: HWND, dark: bool, glass: bool) {
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_DISABLED: u32 = 0;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+
+    let user32_name = to_wide("user32.dll");
+    let hmod = unsafe { GetModuleHandleW(user32_name.as_ptr()) };
+    if hmod.is_null() {
+        return;
+    }
+    let proc = unsafe { GetProcAddress(hmod, c"SetWindowCompositionAttribute".as_ptr().cast()) };
+    let Some(proc_fn) = proc else {
+        return;
+    };
+    type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+    let set_wca: SetWcaFn = unsafe { std::mem::transmute(proc_fn) };
+
+    let (r, g, b) = crate::rustyfiles_sync::load_rustyfiles_theme(dark)
+        .filter(|rf| rf.dark == dark)
+        .and_then(|rf| rf.window_bg)
+        .unwrap_or(if dark { (20, 22, 28) } else { (246, 247, 250) });
+    let alpha: u32 = if dark { 0xCC } else { 0xD8 };
+    let gradient_color = (alpha << 24) | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32);
+
+    let mut policy = AccentPolicy {
+        accent_state: if glass {
+            ACCENT_ENABLE_ACRYLICBLURBEHIND
+        } else {
+            ACCENT_DISABLED
+        },
+        accent_flags: if glass { 2 } else { 0 },
+        gradient_color: if glass { gradient_color } else { 0 },
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: WCA_ACCENT_POLICY,
+        pv_data: &mut policy,
+        cb_data: size_of::<AccentPolicy>(),
+    };
+    unsafe {
+        set_wca(hwnd, &mut data);
+    }
+}
+
 fn apply_dwm_style(hwnd: HWND, dark: bool, glass: bool) {
     unsafe {
         let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
@@ -1033,12 +1131,15 @@ fn apply_dwm_style(hwnd: HWND, dark: bool, glass: bool) {
             SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
         }
         let backdrop: i32 = if glass { 3 } else { 1 };
-        DwmSetWindowAttribute(
+        let backdrop_hr = DwmSetWindowAttribute(
             hwnd,
             38u32, // DWMWA_SYSTEMBACKDROP_TYPE (3 = Acrylic, 1 = None)
             (&backdrop as *const i32) as *const _,
             size_of::<i32>() as u32,
         );
+        if backdrop_hr != 0 {
+            apply_win10_acrylic(hwnd, dark, glass);
+        }
         let corner: i32 = DWMWCP_ROUND;
         DwmSetWindowAttribute(
             hwnd,
@@ -1769,6 +1870,7 @@ unsafe fn draw_device_glyph(
     cy: i32,
     s: impl Fn(i32) -> i32,
     kind: DeviceKind,
+    dev_name: &str,
     color: COLORREF,
 ) {
     unsafe {
@@ -1776,6 +1878,24 @@ unsafe fn draw_device_glyph(
         let null_brush = GetStockObject(HOLLOW_BRUSH);
         let old_p = SelectObject(hdc, pen);
         let old_b = SelectObject(hdc, null_brush);
+
+        if crate::rustyfiles_sync::is_earbuds_name(dev_name, kind) {
+            let fill = CreateSolidBrush(color);
+            SelectObject(hdc, fill);
+            // Left earbud head + stem
+            Ellipse(hdc, cx - s(8), cy - s(7), cx - s(2), cy - s(1));
+            MoveToEx(hdc, cx - s(6), cy - s(2), null_mut());
+            LineTo(hdc, cx - s(5), cy + s(7));
+            // Right earbud head + stem
+            Ellipse(hdc, cx + s(2), cy - s(7), cx + s(8), cy - s(1));
+            MoveToEx(hdc, cx + s(6), cy - s(2), null_mut());
+            LineTo(hdc, cx + s(5), cy + s(7));
+            SelectObject(hdc, old_b);
+            SelectObject(hdc, old_p);
+            DeleteObject(fill);
+            DeleteObject(pen);
+            return;
+        }
 
         match kind {
             DeviceKind::Mouse => {

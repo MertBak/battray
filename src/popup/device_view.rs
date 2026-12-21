@@ -111,11 +111,13 @@ pub(super) unsafe fn paint_devices_view(
     state: &mut PopupState,
 ) {
     unsafe {
-        let font_title = create_ui_font(&state.config.ui_font, s(15), FW_SEMIBOLD as i32);
-        let font_name = create_ui_font(&state.config.ui_font, s(14), FW_SEMIBOLD as i32);
-        let font_pct = create_ui_font(&state.config.ui_font, s(18), FW_BOLD as i32);
-        let font_sub = create_ui_font(&state.config.ui_font, s(12), FW_NORMAL as i32);
-        let font_small = create_ui_font(&state.config.ui_font, s(11), FW_NORMAL as i32);
+        let ui_font =
+            crate::rustyfiles_sync::effective_ui_font(&state.config.ui_font, !theme.light);
+        let font_title = create_ui_font(&ui_font, s(15), FW_SEMIBOLD as i32);
+        let font_name = create_ui_font(&ui_font, s(14), FW_SEMIBOLD as i32);
+        let font_pct = create_ui_font(&ui_font, s(18), FW_BOLD as i32);
+        let font_sub = create_ui_font(&ui_font, s(12), FW_NORMAL as i32);
+        let font_small = create_ui_font(&ui_font, s(11), FW_NORMAL as i32);
         let font_sym = create_ui_font(crate::font::DEFAULT_FACE, s(15), FW_SEMIBOLD as i32);
 
         let pad_x = s(14);
@@ -271,6 +273,7 @@ pub(super) unsafe fn paint_devices_view(
                     (icon_box.top + icon_box.bottom) / 2,
                     s,
                     dev.kind,
+                    &dev.name,
                     rgb(kr, kg, kb),
                 );
 
