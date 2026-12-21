@@ -279,7 +279,10 @@ impl TaskbarWidget {
             .device_thresholds
             .clone_from(&config.device_thresholds);
         self.state.position = config.taskbar_position;
-        self.state.offset_px = config.taskbar_offset_px.clamp(-200, 200);
+        self.state.offset_px = config.taskbar_offset_px.clamp(
+            -crate::config::TASKBAR_OFFSET_MAX_PX,
+            crate::config::TASKBAR_OFFSET_MAX_PX,
+        );
         self.state.monitor_idx = config.taskbar_monitor;
 
         self.update_fill_transitions(devices);

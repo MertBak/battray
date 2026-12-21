@@ -338,14 +338,18 @@ impl AppState {
                 self.config.taskbar_position = TaskbarPosition::Left;
                 self.save_and_refresh();
             }
-            CMD_OFFSET_M40 | CMD_OFFSET_M20 | CMD_OFFSET_0 | CMD_OFFSET_P20 | CMD_OFFSET_P40 => {
-                self.config.taskbar_offset_px = match cmd {
-                    CMD_OFFSET_M40 => -40,
-                    CMD_OFFSET_M20 => -20,
-                    CMD_OFFSET_P20 => 20,
-                    CMD_OFFSET_P40 => 40,
+            CMD_OFFSET_M50 | CMD_OFFSET_M10 | CMD_OFFSET_0 | CMD_OFFSET_P10 | CMD_OFFSET_P50 => {
+                let next = match cmd {
+                    CMD_OFFSET_M50 => self.config.taskbar_offset_px.saturating_sub(50),
+                    CMD_OFFSET_M10 => self.config.taskbar_offset_px.saturating_sub(10),
+                    CMD_OFFSET_P10 => self.config.taskbar_offset_px.saturating_add(10),
+                    CMD_OFFSET_P50 => self.config.taskbar_offset_px.saturating_add(50),
                     _ => 0,
                 };
+                self.config.taskbar_offset_px = next.clamp(
+                    -crate::config::TASKBAR_OFFSET_MAX_PX,
+                    crate::config::TASKBAR_OFFSET_MAX_PX,
+                );
                 self.save_and_refresh();
             }
             CMD_MONITOR_BASE..=CMD_MONITOR_MAX => {

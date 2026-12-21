@@ -796,7 +796,7 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
             y += s(34);
         }
 
-        // Position Offset row (-40 / -20 / 0 / +20 / +40)
+        // Position Offset row (-50 / -10 / value [reset 0] / +10 / +50)
         {
             let row_rc = RECT {
                 left: pad_x,
@@ -826,15 +826,21 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             SelectObject(mem_dc, font_pill);
-            let pw = s(36);
+            let off = state.config.taskbar_offset_px;
+            let cur_lbl = if off > 0 {
+                format!("+{off}")
+            } else {
+                off.to_string()
+            };
             let mut rx = row_rc.right - s(8);
-            for (cmd, val, lbl) in [
-                (CMD_OFFSET_P40, 40i32, "+40"),
-                (CMD_OFFSET_P20, 20, "+20"),
-                (CMD_OFFSET_0, 0, "0"),
-                (CMD_OFFSET_M20, -20, "-20"),
-                (CMD_OFFSET_M40, -40, "-40"),
+            for (cmd, pw_dp, lbl, active) in [
+                (CMD_OFFSET_P50, 34i32, "+50", false),
+                (CMD_OFFSET_P10, 34, "+10", false),
+                (CMD_OFFSET_0, 44, cur_lbl.as_str(), off != 0),
+                (CMD_OFFSET_M10, 34, "-10", false),
+                (CMD_OFFSET_M50, 34, "-50", false),
             ] {
+                let pw = s(pw_dp);
                 let pr = RECT {
                     left: rx - pw,
                     top: row_rc.top + s(4),
@@ -846,7 +852,7 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
                     mem_dc,
                     &pr,
                     lbl,
-                    state.config.taskbar_offset_px == val,
+                    active,
                     hover_blend.amount(HoverTarget::SettingItem(idx)),
                     theme,
                     s,

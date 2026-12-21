@@ -10,6 +10,8 @@ use windows_sys::Win32::System::Registry::{
 use crate::i18n::LangPref;
 use crate::model::{DeviceBattery, DeviceKind};
 
+pub const TASKBAR_OFFSET_MAX_PX: i32 = 800;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskbarPosition {
     Right,
@@ -510,7 +512,8 @@ impl AppConfig {
                 "taskbar_position" => cfg.taskbar_position = TaskbarPosition::from_str(v),
                 "taskbar_offset_px" => {
                     if let Ok(off) = v.parse::<i32>() {
-                        cfg.taskbar_offset_px = off.clamp(-200, 200);
+                        cfg.taskbar_offset_px =
+                            off.clamp(-TASKBAR_OFFSET_MAX_PX, TASKBAR_OFFSET_MAX_PX);
                     }
                 }
                 "taskbar_monitor" => {
@@ -1483,12 +1486,16 @@ mod tests {
             Some(DeviceKind::Gamepad)
         );
         assert_eq!(
+            AppConfig::parse_ini("taskbar_offset_px=350").taskbar_offset_px,
+            350
+        );
+        assert_eq!(
             AppConfig::parse_ini("taskbar_offset_px=999").taskbar_offset_px,
-            200
+            TASKBAR_OFFSET_MAX_PX
         );
         assert_eq!(
             AppConfig::parse_ini("taskbar_offset_px=-999").taskbar_offset_px,
-            -200
+            -TASKBAR_OFFSET_MAX_PX
         );
 
         let mut devs = vec![
