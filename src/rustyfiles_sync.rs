@@ -77,10 +77,7 @@ pub fn effective_ui_font(configured_face: &str, system_dark: bool) -> String {
 /// Detect earbuds / TWS / in-ear devices from their friendly name so they render
 /// with a dedicated dual-earbud silhouette instead of over-ear headphones.
 pub fn is_earbuds_name(name: &str, kind: DeviceKind) -> bool {
-    if !matches!(
-        kind,
-        DeviceKind::Headset | DeviceKind::Bluetooth | DeviceKind::Speaker
-    ) {
+    if !matches!(kind, DeviceKind::Headset | DeviceKind::Bluetooth) {
         return false;
     }
     let lower = name.to_ascii_lowercase();
@@ -95,7 +92,20 @@ pub fn is_earbuds_name(name: &str, kind: DeviceKind) -> bool {
         "freebuds",
         "in-ear",
         "open-ear",
-        "soundcore",
+        "soundcore liberty",
+        "soundcore life p",
+        "soundcore life a",
+        "soundcore space a",
+        "soundcore p20",
+        "soundcore p30",
+        "soundcore p40",
+        "soundcore a20",
+        "soundcore a30",
+        "soundcore a40",
+        "soundcore r50",
+        "soundcore sport x",
+        "soundcore aero",
+        "soundcore vr p",
         "qcy",
         "tozo",
         "maxstar",
@@ -341,5 +351,13 @@ accent = "#ff0000"
         assert!(!is_earbuds_name("HyperX Cloud III", DeviceKind::Headset));
         assert!(!is_earbuds_name("ROG Gladius III", DeviceKind::Mouse));
         assert!(!is_earbuds_name("Earbuds Mouse", DeviceKind::Mouse));
+        assert!(!is_earbuds_name("soundcore Boom 2", DeviceKind::Speaker));
+        assert!(!is_earbuds_name("soundcore Boom 2", DeviceKind::Bluetooth));
+        assert!(!is_earbuds_name("soundcore Space Q45", DeviceKind::Headset));
+        assert!(is_earbuds_name(
+            "soundcore Liberty 4 NC",
+            DeviceKind::Headset
+        ));
+        assert!(!is_earbuds_name("AirPods Pro", DeviceKind::Speaker));
     }
 }
