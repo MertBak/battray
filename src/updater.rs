@@ -143,6 +143,12 @@ pub fn extract_tag_from_github_json(body: &str) -> Option<String> {
     }
 }
 
+struct WinHttpRequest {
+    // Field order ensures the child request handle drops before its parent connection handle.
+    request: WinHttpHandle,
+    _connect: WinHttpHandle,
+}
+
 fn https_request(
     session: &WinHttpHandle,
     method: &str,
@@ -150,7 +156,7 @@ fn https_request(
     path: &str,
     headers: Option<&str>,
     disable_redirects: bool,
-) -> Option<(WinHttpHandle, u32)> {
+) -> Option<(WinHttpRequest, u32)> {
     let host_w = to_wide(host);
     let method_w = to_wide(method);
     let path_w = to_wide(path);
@@ -217,7 +223,13 @@ fn https_request(
     if !status_ok {
         return None;
     }
-    Some((request, status))
+    Some((
+        WinHttpRequest {
+            request,
+            _connect: connect,
+        },
+        status,
+    ))
 }
 
 fn query_location(request: &WinHttpHandle) -> Option<String> {
@@ -245,7 +257,7 @@ fn query_location(request: &WinHttpHandle) -> Option<String> {
 }
 
 fn fetch_latest_tag_via_redirect(session: &WinHttpHandle) -> Option<String> {
-    let (request, status) = https_request(
+    let (req, status) = https_request(
         session,
         "HEAD",
         "github.com",
@@ -256,12 +268,12 @@ fn fetch_latest_tag_via_redirect(session: &WinHttpHandle) -> Option<String> {
     if !(300..400).contains(&status) {
         return None;
     }
-    let location = query_location(&request)?;
+    let location = query_location(&req.request)?;
     extract_tag_from_redirect_url(&location)
 }
 
 fn fetch_latest_tag_via_api(session: &WinHttpHandle) -> Option<String> {
-    let (request, status) = https_request(
+    let (req, status) = https_request(
         session,
         "GET",
         "api.github.com",
@@ -280,7 +292,7 @@ fn fetch_latest_tag_via_api(session: &WinHttpHandle) -> Option<String> {
         let mut read_bytes = 0u32;
         let ok = unsafe {
             WinHttpReadData(
-                request.as_raw(),
+                req.request.as_raw(),
                 chunk.as_mut_ptr() as *mut c_void,
                 chunk.len() as u32,
                 &mut read_bytes,
@@ -412,10 +424,10 @@ fn download_https_bytes(session: &WinHttpHandle, url: &str, max_bytes: usize) ->
     let mut current_url = url.to_string();
     for _ in 0..5 {
         let (host, path) = parse_https_url(&current_url)?;
-        let (request, status) = https_request(session, "GET", host, path, None, true)?;
+        let (req, status) = https_request(session, "GET", host, path, None, true)?;
 
         if (300..400).contains(&status) {
-            current_url = query_location(&request)?;
+            current_url = query_location(&req.request)?;
             continue;
         }
 
@@ -429,7 +441,7 @@ fn download_https_bytes(session: &WinHttpHandle, url: &str, max_bytes: usize) ->
             let mut read_bytes = 0u32;
             let ok = unsafe {
                 WinHttpReadData(
-                    request.as_raw(),
+                    req.request.as_raw(),
                     chunk.as_mut_ptr() as *mut c_void,
                     chunk.len() as u32,
                     &mut read_bytes,
@@ -766,10 +778,17 @@ fn update_path(exe: &Path, token: &str, role: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+fn is_valid_update_token(token: &str) -> bool {
+    let Some((pid, nonce)) = token.split_once('-') else {
+        return false;
+    };
+    pid.parse::<u32>().is_ok() && nonce.parse::<u128>().is_ok()
+}
+
 fn update_target(stage: &Path, token: &str) -> Option<PathBuf> {
-    let (pid, nonce) = token.split_once('-')?;
-    pid.parse::<u32>().ok()?;
-    nonce.parse::<u128>().ok()?;
+    if !is_valid_update_token(token) {
+        return None;
+    }
     let path: Vec<u16> = stage.as_os_str().encode_wide().collect();
     let suffix: Vec<u16> = format!(".update-{token}.{STAGE_SUFFIX}")
         .encode_utf16()
@@ -1215,7 +1234,7 @@ fn cleanup_update_stages(exe: &Path) {
                     .or_else(|| rest.strip_suffix(".setup.exe"))
                     .or_else(|| rest.strip_suffix(".replacement"))
             });
-        if token.is_some_and(|token| update_target(&entry.path(), token).is_some()) {
+        if token.is_some_and(is_valid_update_token) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -1429,6 +1448,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(managed_store_dir(&add_on_exe), Some(addon.as_path()));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cleanup_update_stages_removes_orphaned_stage_setup_and_replacement_only() {
+        let root = std::env::temp_dir().join(format!("battray-cleanup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let exe = root.join("battray.exe");
+        let token = "1234-567890";
+        let stage = update_path(&exe, token, STAGE_SUFFIX);
+        let setup = update_path(&exe, token, "setup.exe");
+        let replacement = update_path(&exe, token, "replacement");
+        let backup = update_path(&exe, token, "backup");
+        let invalid = root.join("battray.exe.update-badtoken.setup.exe");
+        for file in [&stage, &setup, &replacement, &backup, &invalid] {
+            fs::write(file, b"fixture").unwrap();
+        }
+        cleanup_update_stages(&exe);
+        assert!(!stage.exists());
+        assert!(!setup.exists());
+        assert!(!replacement.exists());
+        assert!(backup.exists());
+        assert!(invalid.exists());
         fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::hid_util::{HidDeviceEntry, HidHandle, physical_id_hash};
@@ -358,7 +357,9 @@ fn razer_feature_response(
     }
 
     // Razer HyperPolling wireless dongles need ~150-180ms to relay to mouse and receive response
-    thread::sleep(Duration::from_millis(165));
+    if !crate::hid_util::sleep_for_poll(165) {
+        return None;
+    }
 
     let mut resp = [0u8; 91];
     resp[0] = 0x00;
@@ -431,6 +432,7 @@ struct ViperSerial {
 #[derive(Default)]
 pub(super) struct ViperV3ProIdentity {
     serials: HashMap<String, ViperSerial>,
+    non_battery_keys: HashSet<String>,
 }
 
 impl ViperV3ProIdentity {
@@ -443,6 +445,13 @@ impl ViperV3ProIdentity {
             .map(|dev| dev.stable_id(format!("razer:{:04x}", dev.pid)))
             .collect::<HashSet<_>>();
         self.serials.retain(|id, _| present.contains(id));
+        let present_razer_keys: HashSet<&str> = devices
+            .iter()
+            .filter(|dev| dev.vid == RAZER_VID && dev.feature_len >= 91)
+            .map(HidDeviceEntry::physical_key)
+            .collect();
+        self.non_battery_keys
+            .retain(|key| present_razer_keys.contains(key.as_str()));
     }
 
     pub(super) fn paused_usb(&self, device: &HidDeviceEntry, blocked: &HashSet<&str>) -> bool {
@@ -540,6 +549,7 @@ pub(super) fn poll_razer(
     let mut out = Vec::new();
     let mut resolved = HashSet::new();
     let mut sleeping = HashMap::new();
+    let mut failed_unknown: Vec<String> = Vec::new();
 
     for dev in hid_devices {
         if dev.vid != RAZER_VID || dev.feature_len < 91 {
@@ -551,6 +561,10 @@ pub(super) fn poll_razer(
 
         let spec = KNOWN_RAZER_DEVICES.iter().find(|s| s.pid == dev.pid);
         let headset_spec = RAZER_HEADSET_PIDS.iter().find(|&&(p, _, _)| p == dev.pid);
+        let is_known_wireless = spec.is_some() || headset_spec.is_some();
+        if !is_known_wireless && viper.non_battery_keys.contains(dev.physical_key()) {
+            continue;
+        }
         let name = if !dev.product.is_empty() {
             dev.product.clone()
         } else if let Some(s) = spec {
@@ -608,7 +622,6 @@ pub(super) fn poll_razer(
             }
         }
 
-        let is_known_wireless = spec.is_some() || headset_spec.is_some();
         let Some((status_code, raw_batt)) = batt_result else {
             // If it's a known wireless device dongle that didn't respond, report as sleeping
             if is_known_wireless {
@@ -626,6 +639,8 @@ pub(super) fn poll_razer(
                     history_points: Vec::new(),
                     last_seen: Instant::now(),
                 });
+            } else if !crate::hid_util::poll_stopped() {
+                failed_unknown.push(dev.physical_key().to_owned());
             }
             continue;
         };
@@ -641,6 +656,9 @@ pub(super) fn poll_razer(
         let Some((percent, charge_status)) =
             interpret_razer_battery(status_code, raw_batt, charging, is_known_wireless)
         else {
+            if !is_known_wireless && !crate::hid_util::poll_stopped() {
+                failed_unknown.push(dev.physical_key().to_owned());
+            }
             continue;
         };
 
@@ -668,6 +686,11 @@ pub(super) fn poll_razer(
             resolved.insert(dev.physical_key());
             sleeping.remove(dev.physical_key());
             out.push(device);
+        }
+    }
+    for key in failed_unknown {
+        if !resolved.contains(key.as_str()) {
+            viper.non_battery_keys.insert(key);
         }
     }
     out.extend(sleeping.into_values());

@@ -620,13 +620,25 @@ fn query_asus_keyboard(
     None
 }
 
-fn poll_asus_keyboards(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+fn poll_asus_keyboards(
+    hid_devices: &[HidDeviceEntry],
+    blocked: &HashSet<&str>,
+) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut resolved_pids = HashSet::new();
 
     for dev in hid_devices {
         if dev.vid != ASUS_VID || resolved_pids.contains(dev.physical_key()) {
             continue;
+        }
+        if dev.pid == 0x1ACE {
+            let kb_id = format!(
+                "hid:{:016x}:kb",
+                crate::hid_util::physical_id_hash(dev.physical_key())
+            );
+            if blocked.contains(kb_id.as_str()) {
+                continue;
+            }
         }
         if dev.output_len < 64 || dev.input_len < 64 {
             continue;
@@ -711,7 +723,7 @@ fn query_asus_mouse(
     None
 }
 
-pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+pub fn poll_asus(hid_devices: &[HidDeviceEntry], blocked: &HashSet<&str>) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut resolved_pids = HashSet::new();
     let mut sleeping_candidates: Vec<(&str, DeviceBattery)> = Vec::new();
@@ -719,6 +731,15 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     for dev in hid_devices {
         if dev.vid != ASUS_VID || WIRED_ONLY_PIDS.contains(&dev.pid) {
             continue;
+        }
+        if dev.pid == 0x1ACE {
+            let mouse_id = format!(
+                "hid:{:016x}",
+                crate::hid_util::physical_id_hash(dev.physical_key())
+            );
+            if blocked.contains(mouse_id.as_str()) {
+                continue;
+            }
         }
         if KNOWN_ASUS_KEYBOARDS
             .iter()
@@ -853,7 +874,7 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         out.retain(|d| !(d.id.starts_with("asus:1ace@") && d.is_sleeping()));
     }
 
-    out.extend(poll_asus_keyboards(hid_devices));
+    out.extend(poll_asus_keyboards(hid_devices, blocked));
     out
 }
 

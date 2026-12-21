@@ -151,7 +151,7 @@ fn assign_physical_ids(devices: &mut [DeviceBattery]) -> Vec<(String, String)> {
                 if legacy.starts_with("logitech:") && dev.connection != ConnectionType::Bluetooth {
                     let slot = legacy.rsplit(':').next().unwrap_or(legacy);
                     format!("hid:{instance}:{slot}")
-                } else if legacy.starts_with("asus:kb:") {
+                } else if legacy == "asus:kb:1ace" {
                     format!("hid:{instance}:kb")
                 } else {
                     format!("hid:{instance}")
@@ -182,7 +182,6 @@ pub(crate) fn paused_hid(blocked: &HashSet<&str>, key: &str) -> bool {
     blocked.contains(id.as_str())
         || blocked.contains(format!("{id}:255").as_str())
         || blocked.contains(format!("{id}:hs").as_str())
-        || blocked.contains(format!("{id}:kb").as_str())
 }
 
 fn paused_placeholder(id: &str, name: &str) -> DeviceBattery {
@@ -289,8 +288,14 @@ impl DevicePoller {
         let blocked = &paused_canonical;
         self.viper_v3_pro.retain_connected(&hid_devices);
         hid_devices.retain(|device| {
-            !paused_hid(blocked, device.physical_key())
-                && !self.viper_v3_pro.paused_usb(device, blocked)
+            let is_omni = device.vid == 0x0B05 && device.pid == 0x1ACE;
+            let blocked_dev = if is_omni {
+                let id = format!("hid:{:016x}", physical_id_hash(device.physical_key()));
+                blocked.contains(id.as_str()) && blocked.contains(format!("{id}:kb").as_str())
+            } else {
+                paused_hid(blocked, device.physical_key())
+            };
+            !blocked_dev && !self.viper_v3_pro.paused_usb(device, blocked)
         });
         self.wake_inventory = hid_devices
             .iter()
@@ -302,7 +307,9 @@ impl DevicePoller {
         devices.extend(poll_provider("Razer", || {
             razer::poll_razer(&hid_devices, &mut self.viper_v3_pro)
         }));
-        devices.extend(poll_provider("ASUS", || asus::poll_asus(&hid_devices)));
+        devices.extend(poll_provider("ASUS", || {
+            asus::poll_asus(&hid_devices, blocked)
+        }));
         devices.extend(poll_provider("OEM", || oem::poll(&hid_devices)));
         devices.extend(poll_provider("SONiX", || sonix::poll(&hid_devices)));
         devices.extend(poll_provider("CompX", || compx::poll_compx(&hid_devices)));
@@ -745,5 +752,20 @@ mod tests {
         let ids: HashSet<&str> = deduped.iter().map(|d| d.id.as_str()).collect();
         assert!(ids.contains("hid:deadbeefdeadbeef"));
         assert!(ids.contains("hid:deadbeefdeadbeef:kb"));
+
+        let mut standalone_kb = paused_placeholder("asus:kb:1a85@cafebabecafebabe", "ROG Azoth");
+        standalone_kb.kind = DeviceKind::Keyboard;
+        standalone_kb.connection = ConnectionType::Wireless24G;
+        standalone_kb.status = ChargeStatus::Discharging;
+        standalone_kb.percent = Some(80);
+        let mut standalone = vec![standalone_kb];
+        assign_physical_ids(&mut standalone);
+        assert_eq!(standalone[0].id, "hid:cafebabecafebabe");
+
+        let omni_kb_paused = format!("hid:{:016x}:kb", physical_id_hash("omni-cid"));
+        assert!(!paused_hid(
+            &HashSet::from([omni_kb_paused.as_str()]),
+            "omni-cid"
+        ));
     }
 }

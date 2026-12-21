@@ -309,7 +309,10 @@ fn is_noise_name(name: &str) -> bool {
 
 /// Query BLE GATT Battery Service (0x180F / 0x2A19) directly via bluetoothapis.dll.
 /// Returns a map of ContainerId -> battery percentage.
-fn query_ble_gatt_batteries(blocked: &std::collections::HashSet<&str>) -> HashMap<String, u8> {
+fn query_ble_gatt_batteries(
+    blocked: &std::collections::HashSet<&str>,
+    wanted_containers: &std::collections::HashSet<String>,
+) -> HashMap<String, u8> {
     let mut map = HashMap::new();
     unsafe {
         let dev_info = SetupDiGetClassDevsW(
@@ -324,6 +327,9 @@ fn query_ble_gatt_batteries(blocked: &std::collections::HashSet<&str>) -> HashMa
 
         let mut idx = 0u32;
         loop {
+            if crate::hid_util::poll_stopped() {
+                break;
+            }
             let mut iface_data: SP_DEVICE_INTERFACE_DATA = zeroed();
             iface_data.cbSize = size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
             if SetupDiEnumDeviceInterfaces(
@@ -374,7 +380,7 @@ fn query_ble_gatt_batteries(blocked: &std::collections::HashSet<&str>) -> HashMa
                 continue;
             };
 
-            if super::paused_hid(blocked, &cid) {
+            if !wanted_containers.contains(&cid) || super::paused_hid(blocked, &cid) {
                 continue;
             }
             let path_ptr = (raw.as_ptr() as *const u8).add(4) as *const u16;
@@ -484,7 +490,6 @@ fn classic_address(instance: &str) -> Option<u64> {
 }
 
 pub fn poll_bluetooth(blocked: &std::collections::HashSet<&str>) -> Vec<DeviceBattery> {
-    let gatt_batteries = query_ble_gatt_batteries(blocked);
     let mut groups: HashMap<String, BtContainerGroup> = HashMap::new();
 
     unsafe {
@@ -602,6 +607,21 @@ pub fn poll_bluetooth(blocked: &std::collections::HashSet<&str>) -> Vec<DeviceBa
 
         SetupDiDestroyDeviceInfoList(dev_info);
     }
+
+    let need_gatt: std::collections::HashSet<String> = groups
+        .values()
+        .filter(|g| {
+            !g.is_system_adapter
+                && g.battery.is_none()
+                && (g.connected || !g.explicitly_disconnected)
+        })
+        .map(|g| g.container_id.clone())
+        .collect();
+    let gatt_batteries = if need_gatt.is_empty() || crate::hid_util::poll_stopped() {
+        HashMap::new()
+    } else {
+        query_ble_gatt_batteries(blocked, &need_gatt)
+    };
 
     let mut out = Vec::new();
     for (_, mut g) in groups {

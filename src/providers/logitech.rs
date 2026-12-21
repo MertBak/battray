@@ -580,6 +580,11 @@ pub fn poll_logitech_cached(
             continue;
         }
 
+        let phys_key = dev.physical_key().to_owned();
+        if !probed_phys_keys.iter().any(|k| k == &phys_key) {
+            probed_phys_keys.push(phys_key.clone());
+        }
+
         let Some(handle) = HidHandle::open_rw_overlapped(&dev.path) else {
             continue;
         };
@@ -596,10 +601,6 @@ pub fn poll_logitech_cached(
         } else {
             ConnectionType::Wireless24G
         };
-        let phys_key = dev.physical_key().to_owned();
-        if !probed_phys_keys.iter().any(|k| k == &phys_key) {
-            probed_phys_keys.push(phys_key.clone());
-        }
         let key_hash = crate::hid_util::physical_id_hash(&phys_key);
 
         // Try a direct HID++ device first, then the six receiver slots.

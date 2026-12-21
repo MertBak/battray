@@ -308,8 +308,7 @@ pub fn prompt_device_rename(
         }
 
         if state.accepted {
-            let clean = sanitize_alias(&state.result_text);
-            if clean.is_empty() { None } else { Some(clean) }
+            Some(sanitize_alias(&state.result_text))
         } else {
             None
         }

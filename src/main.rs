@@ -826,8 +826,9 @@ fn update_status_export(
     };
     if enabled {
         let json = devices_to_json(devices, updated);
-        if last_json.as_deref() != Some(json.as_str()) {
-            let _ = config::write_atomic(&path, json.as_bytes());
+        if last_json.as_deref() != Some(json.as_str())
+            && config::write_atomic(&path, json.as_bytes()).is_ok()
+        {
             *last_json = Some(json);
             *removed = false;
         }
