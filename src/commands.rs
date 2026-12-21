@@ -48,6 +48,9 @@ impl AppState {
             }
             CMD_TOGGLE_BRAND_COLORS => {
                 self.config.brand_colors_bar = !self.config.brand_colors_bar;
+                if self.config.brand_colors_bar {
+                    self.config.monochrome_bar = false;
+                }
                 self.save_and_refresh();
             }
             CMD_TOGGLE_PROBE_UNKNOWN => {
@@ -312,6 +315,9 @@ impl AppState {
             }
             CMD_TOGGLE_MONOCHROME => {
                 self.config.monochrome_bar = !self.config.monochrome_bar;
+                if self.config.monochrome_bar {
+                    self.config.brand_colors_bar = false;
+                }
                 self.save_and_refresh();
             }
             CMD_TOGGLE_SOUND => {

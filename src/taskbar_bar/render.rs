@@ -939,13 +939,13 @@ pub(super) fn paint_layered_bar(
                 );
             }
 
-            let brand = (state.brand_colors && !state.monochrome && !is_low && !dev.is_inactive())
-                .then(|| brand_color_rgb(&dev.name, light))
+            let brand = (state.brand_colors && !is_low && !dev.is_inactive())
+                .then(|| brand_color_rgb_for_device(&dev.name, &dev.id, light))
                 .flatten();
-            let (br, bg_c, bb) = if state.monochrome && !is_low {
-                if light { (36, 36, 44) } else { (236, 238, 244) }
-            } else if let Some(rgb) = brand {
+            let (br, bg_c, bb) = if let Some(rgb) = brand {
                 rgb
+            } else if state.monochrome && !is_low {
+                if light { (36, 36, 44) } else { (236, 238, 244) }
             } else {
                 battery_bar_rgb(dev.percent, dev.status)
             };
@@ -1056,16 +1056,23 @@ pub(super) fn paint_layered_bar(
                 let txt_h = (r.bottom - r.top - s(2)).max(s(14));
                 let txt_mask =
                     render_text_mask(txt_w, txt_h, font_px, &label, true, &state.ui_font, true);
+                let (pr, pg, pb, pa) = if !dev.is_charging()
+                    && let Some((cr, cg, cb)) = brand
+                {
+                    (cr, cg, cb, 255)
+                } else {
+                    (tr, tg, tb, ta)
+                };
                 canvas.blit_mask_rect(
                     &txt_mask,
                     txt_w,
                     txt_h,
                     r.left + s(2),
                     r.top + s(1),
-                    tr,
-                    tg,
-                    tb,
-                    ta,
+                    pr,
+                    pg,
+                    pb,
+                    pa,
                 );
                 continue;
             }
@@ -1081,6 +1088,8 @@ pub(super) fn paint_layered_bar(
                 } else {
                     (165, 170, 184, 200)
                 }
+            } else if let Some((cr, cg, cb)) = brand {
+                (cr, cg, cb, 255)
             } else if dev.is_charging() && !state.monochrome {
                 (56, 189, 248, 255)
             } else if light {
@@ -1223,13 +1232,13 @@ pub(super) fn paint_layered_bar(
                 );
             }
 
-            let brand = (state.brand_colors && !state.monochrome && !is_low && !dev.is_inactive())
-                .then(|| brand_color_rgb(&dev.name, light))
+            let brand = (state.brand_colors && !is_low && !dev.is_inactive())
+                .then(|| brand_color_rgb_for_device(&dev.name, &dev.id, light))
                 .flatten();
-            let (br, bg_c, bb) = if state.monochrome && !is_low {
-                if light { (36, 36, 44) } else { (236, 238, 244) }
-            } else if let Some(rgb) = brand {
+            let (br, bg_c, bb) = if let Some(rgb) = brand {
                 rgb
+            } else if state.monochrome && !is_low {
+                if light { (36, 36, 44) } else { (236, 238, 244) }
             } else {
                 battery_bar_rgb(dev.percent, dev.status)
             };
@@ -1345,16 +1354,23 @@ pub(super) fn paint_layered_bar(
                 let txt_h = (r.bottom - r.top - s(2)).max(s(14));
                 let txt_mask =
                     render_text_mask(txt_w, txt_h, font_px, &label, true, &state.ui_font, true);
+                let (pr, pg, pb, pa) = if !dev.is_charging()
+                    && let Some((cr, cg, cb)) = brand
+                {
+                    (cr, cg, cb, 255)
+                } else {
+                    (tr, tg, tb, ta)
+                };
                 canvas.blit_mask_rect(
                     &txt_mask,
                     txt_w,
                     txt_h,
                     r.left + s(3),
                     r.top + s(1),
-                    tr,
-                    tg,
-                    tb,
-                    ta,
+                    pr,
+                    pg,
+                    pb,
+                    pa,
                 );
                 continue;
             }
@@ -1372,6 +1388,8 @@ pub(super) fn paint_layered_bar(
                 } else {
                     (165, 170, 184, 200)
                 }
+            } else if let Some((cr, cg, cb)) = brand {
+                (cr, cg, cb, 255)
             } else if dev.is_charging() && !state.monochrome {
                 (56, 189, 248, 255)
             } else if light {
@@ -1432,6 +1450,16 @@ pub(super) fn paint_layered_bar(
     }
 }
 
+/// Optional brand accent color, checking display name first then falling back to device ID
+/// so renamed devices still match provider prefixes (`razer:`, `steelseries:`, etc.).
+pub(crate) fn brand_color_rgb_for_device(
+    name: &str,
+    id: &str,
+    light: bool,
+) -> Option<(u8, u8, u8)> {
+    brand_color_rgb(name, light).or_else(|| brand_color_rgb(id, light))
+}
+
 /// Optional brand accent color for peripheral makers (tuned separately for dark & light taskbars).
 pub(crate) fn brand_color_rgb(name: &str, light: bool) -> Option<(u8, u8, u8)> {
     let l = name.to_ascii_lowercase();
@@ -1472,6 +1500,33 @@ pub(crate) fn brand_color_rgb(name: &str, light: bool) -> Option<(u8, u8, u8)> {
         ((226, 232, 240), (51, 65, 85))
     } else if l.contains("jbl") || l.contains("jabra") {
         ((251, 146, 60), (234, 88, 12))
+    } else if l.contains("soundcore") || l.contains("anker") {
+        ((0, 174, 255), (2, 132, 199))
+    } else if l.contains("sennheiser")
+        || l.contains("epos")
+        || l.contains("samsung")
+        || l.contains("galaxy buds")
+    {
+        ((96, 165, 250), (29, 78, 216))
+    } else if l.contains("beats") {
+        ((248, 82, 82), (220, 38, 38))
+    } else if l.contains("bose") {
+        ((203, 213, 225), (71, 85, 105))
+    } else if l.contains("wooting") {
+        ((250, 204, 21), (202, 138, 4))
+    } else if l.contains("alienware")
+        || l.contains("roccat")
+        || l.contains("vgn")
+        || l.contains("atk")
+        || l.contains("attack shark")
+        || l.contains("attackshark")
+        || l.contains("mchose")
+        || l.contains("nuphy")
+        || l.contains("endgame")
+    {
+        ((45, 212, 191), (13, 148, 136))
+    } else if l.contains("turtle beach") || l.contains("turtlebeach") {
+        ((74, 222, 128), (22, 163, 74))
     } else if l.contains("finalmouse")
         || l.contains("keychron")
         || l.contains("aula")
@@ -1499,6 +1554,14 @@ mod tests {
         assert_eq!(
             brand_color_rgb("Arctis Nova 7 Gen 2", false),
             Some((255, 118, 40))
+        );
+        assert_eq!(
+            brand_color_rgb("soundcore Boom 2", false),
+            Some((0, 174, 255))
+        );
+        assert_eq!(
+            brand_color_rgb_for_device("My Mouse", "razer:1532:00C0", false),
+            Some((68, 214, 44))
         );
         assert_eq!(brand_color_rgb("Unknown Generic Mouse", false), None);
 

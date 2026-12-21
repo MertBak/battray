@@ -7,6 +7,7 @@ pub use anchor::{is_fullscreen_game_active, taskbar_monitor_count};
 
 mod render;
 
+pub(crate) use render::brand_color_rgb_for_device;
 #[cfg(test)]
 use render::downsample_2x;
 use render::{Canvas, measure_text_width, paint_layered_bar, render_text_mask};
@@ -355,7 +356,7 @@ impl TaskbarWidget {
         let previous = std::mem::take(&mut self.state.fill_transitions);
         if !self.state.visible
             || !self.state.enabled
-            || self.state.style != TaskbarStyle::Full
+            || !matches!(self.state.style, TaskbarStyle::Full | TaskbarStyle::Ring)
             || !self.state.animations.enabled()
         {
             return;

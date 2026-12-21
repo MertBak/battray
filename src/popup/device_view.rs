@@ -244,7 +244,12 @@ pub(super) unsafe fn paint_devices_view(
                     right: card_rc.left + s(46),
                     bottom: card_rc.top + s(47),
                 };
-                let (kr, kg, kb) = kind_accent_rgb(dev.kind);
+                let (kr, kg, kb) = if state.config.brand_colors_bar {
+                    crate::taskbar_bar::brand_color_rgb_for_device(&dev.name, &dev.id, theme.light)
+                        .unwrap_or_else(|| kind_accent_rgb(dev.kind))
+                } else {
+                    kind_accent_rgb(dev.kind)
+                };
                 let badge_bg = if theme.light {
                     rgb(
                         ((kr as u16 + 255 * 4) / 5) as u8,
