@@ -3,10 +3,11 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub(super) const SLIDE_DURATION: Duration = Duration::from_millis(180);
+pub(super) const SLIDE_CLOSE_DURATION: Duration = Duration::from_millis(150);
 pub(super) const CARD_DURATION: Duration = Duration::from_millis(240);
 pub(super) const HOVER_DURATION: Duration = Duration::from_millis(150);
 pub(super) const THEME_DURATION: Duration = Duration::from_millis(240);
-pub(super) const SLIDE_DISTANCE: f32 = 40.0;
+pub(super) const SLIDE_DISTANCE: f32 = 24.0;
 
 pub(super) fn progress(start: Instant, now: Instant, duration: Duration) -> f32 {
     (now.saturating_duration_since(start).as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
@@ -25,8 +26,27 @@ pub(super) struct Slide {
 }
 
 impl Slide {
+    pub fn duration(self) -> Duration {
+        if self.closing {
+            SLIDE_CLOSE_DURATION
+        } else {
+            SLIDE_DURATION
+        }
+    }
+
     pub fn offset(self, now: Instant) -> f32 {
-        self.from + (self.to - self.from) * ease(progress(self.start, now, SLIDE_DURATION))
+        let t = progress(self.start, now, self.duration());
+        let curved = if self.closing { t * t } else { ease(t) };
+        self.from + (self.to - self.from) * curved
+    }
+
+    pub fn opacity(self, now: Instant) -> f32 {
+        let t = progress(self.start, now, self.duration());
+        if self.closing {
+            (1.0 - t).powi(2)
+        } else {
+            ease(t)
+        }
     }
 }
 
@@ -190,6 +210,29 @@ mod tests {
         let middle = slide.offset(start + SLIDE_DURATION / 2);
         assert!(middle > 0.0 && middle < SLIDE_DISTANCE);
         assert_eq!(slide.offset(start + SLIDE_DURATION), 0.0);
+        assert_eq!(slide.opacity(start), 0.0);
+        assert!(slide.opacity(start + SLIDE_DURATION / 2) > 0.5);
+        assert_eq!(slide.opacity(start + SLIDE_DURATION), 1.0);
+
+        let close_slide = Slide {
+            from: 0.0,
+            to: SLIDE_DISTANCE,
+            start,
+            closing: true,
+        };
+        assert_eq!(close_slide.duration(), SLIDE_CLOSE_DURATION);
+        assert_eq!(close_slide.offset(start), 0.0);
+        assert_eq!(
+            close_slide.offset(start + SLIDE_CLOSE_DURATION / 2),
+            SLIDE_DISTANCE * 0.25
+        );
+        assert_eq!(
+            close_slide.offset(start + SLIDE_CLOSE_DURATION),
+            SLIDE_DISTANCE
+        );
+        assert_eq!(close_slide.opacity(start), 1.0);
+        assert_eq!(close_slide.opacity(start + SLIDE_CLOSE_DURATION / 2), 0.25);
+        assert_eq!(close_slide.opacity(start + SLIDE_CLOSE_DURATION), 0.0);
         let cards = CardTransition {
             from: [("a".to_owned(), 1.0), ("b".to_owned(), 0.0)].into(),
             start,

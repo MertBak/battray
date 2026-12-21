@@ -13,12 +13,14 @@ use std::mem::{size_of, zeroed};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMWCP_ROUND, DwmFlush, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     Arc, BeginPaint, BitBlt, CLEARTYPE_QUALITY, CreateCompatibleBitmap, CreateCompatibleDC,
@@ -35,10 +37,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE,
     GWLP_USERDATA, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowLongW, IDC_ARROW,
     IDC_HAND, IsWindow, LWA_ALPHA, LoadCursorW, MoveWindow, PostMessageW, RegisterClassW, SW_HIDE,
-    SW_SHOW, SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW,
-    SetWindowLongW, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
+    WA_INACTIVE, WM_ACTIVATE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::config::{
@@ -88,6 +91,112 @@ pub const WM_APP_POPUP_PIN_DEVICE: u32 = 0x8000 + 22;
 pub const WM_APP_POPUP_COMMAND: u32 = 0x8000 + 23;
 pub const WM_APP_POPUP_DEVICE_ACTION: u32 = 0x8000 + 24;
 const WM_APP_POPUP_LAYOUT: u32 = 0x8000 + 25;
+const WM_APP_POPUP_MOTION: u32 = 0x8000 + 26;
+
+struct PacerState {
+    active: bool,
+    stop: bool,
+}
+
+/// DWM VSync-paced frame scheduler for transient popup animations.
+/// Parks idle on a `Condvar` when no transition is running and falls back to
+/// ~120 Hz sleep if `DwmFlush` is unavailable or returns immediately.
+struct FramePacer {
+    shared: Arc<(Mutex<PacerState>, Condvar)>,
+    pending: Arc<AtomicBool>,
+}
+
+impl FramePacer {
+    fn new(hwnd: HWND) -> Self {
+        let shared = Arc::new((
+            Mutex::new(PacerState {
+                active: false,
+                stop: false,
+            }),
+            Condvar::new(),
+        ));
+        let pending = Arc::new(AtomicBool::new(false));
+        let shared_bg = Arc::clone(&shared);
+        let pending_bg = Arc::clone(&pending);
+        let hwnd_raw = hwnd as usize;
+        let _ = std::thread::Builder::new()
+            .name("battray-popup-pacer".to_owned())
+            .spawn(move || {
+                let (lock, cv) = &*shared_bg;
+                loop {
+                    {
+                        let mut guard = match lock.lock() {
+                            Ok(g) => g,
+                            Err(e) => e.into_inner(),
+                        };
+                        while !guard.active && !guard.stop {
+                            guard = match cv.wait(guard) {
+                                Ok(g) => g,
+                                Err(e) => e.into_inner(),
+                            };
+                        }
+                        if guard.stop {
+                            break;
+                        }
+                    }
+                    let t0 = Instant::now();
+                    let hr = unsafe { DwmFlush() };
+                    if hr != 0 || t0.elapsed() < Duration::from_millis(2) {
+                        std::thread::sleep(Duration::from_millis(8));
+                    }
+                    let still_active = {
+                        let guard = match lock.lock() {
+                            Ok(g) => g,
+                            Err(e) => e.into_inner(),
+                        };
+                        if guard.stop {
+                            break;
+                        }
+                        guard.active
+                    };
+                    let target = hwnd_raw as HWND;
+                    if still_active
+                        && unsafe { IsWindow(target) != 0 }
+                        && !pending_bg.swap(true, Ordering::AcqRel)
+                    {
+                        unsafe {
+                            PostMessageW(target, WM_APP_POPUP_MOTION, 0, 0);
+                        }
+                    }
+                }
+            });
+        Self { shared, pending }
+    }
+
+    fn set_active(&self, active: bool) {
+        let (lock, cv) = &*self.shared;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        if guard.active != active {
+            guard.active = active;
+            if active {
+                cv.notify_all();
+            }
+        }
+    }
+
+    fn clear_pending(&self) {
+        self.pending.store(false, Ordering::Release);
+    }
+
+    fn stop(&self) {
+        let (lock, cv) = &*self.shared;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        guard.stop = true;
+        guard.active = false;
+        cv.notify_all();
+    }
+}
 
 const POPUP_CLASS_NAME: &str = "BatTrayPopupWndClass";
 
@@ -369,6 +478,7 @@ struct PopupState {
     theme_transition: Option<ThemeTransition>,
     displayed_theme: Option<ThemeColors>,
     motion_timer_interval: u32,
+    pacer: Option<FramePacer>,
     detail_hits: Vec<(RECT, usize, u32)>,
     show_week: bool,
     anchor_top: Option<bool>,
@@ -490,18 +600,40 @@ impl PopupState {
     }
 }
 
+fn apply_popup_opacity(hwnd: HWND, state: &PopupState, now: Instant) {
+    let target = if state.config.glass_effect {
+        232.0f32
+    } else {
+        255.0f32
+    };
+    let alpha = state
+        .slide
+        .map_or(target, |slide| target * slide.opacity(now))
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    unsafe {
+        SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+    }
+}
+
 fn update_motion_timer(hwnd: HWND, state: &mut PopupState) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
     let transient = state.slide.is_some()
         || state.card_transition.is_some()
         || state.hover_transition.is_some()
         || state.theme_transition.is_some();
-    let interval = if !state.has_motion() {
-        0
-    } else if transient {
-        16
+    let interval = if transient {
+        if let Some(ref pacer) = state.pacer {
+            pacer.set_active(true);
+            0
+        } else {
+            16
+        }
     } else {
-        33
+        if let Some(ref pacer) = state.pacer {
+            pacer.set_active(false);
+        }
+        if state.has_motion() { 33 } else { 0 }
     };
     if interval != 0 && interval != state.motion_timer_interval {
         state.motion_timer_interval =
@@ -559,16 +691,20 @@ fn begin_close(hwnd: HWND, state: &mut PopupState) {
 }
 
 fn tick_popup_motion(hwnd: HWND, cell: &RefCell<PopupState>) {
-    let (geometry, close) = {
+    let (geometry, needs_repaint, close) = {
         let Ok(mut state) = cell.try_borrow_mut() else {
             return;
         };
         let now = Instant::now();
         let enabled = state.config.animations.enabled();
         let geometry = state.slide.is_some() || state.card_transition.is_some();
+        let needs_repaint = state.card_transition.is_some()
+            || state.hover_transition.is_some()
+            || state.theme_transition.is_some()
+            || state.motion_started.is_some();
         let mut close = false;
         if let Some(slide) = state.slide
-            && (!enabled || now.saturating_duration_since(slide.start) >= motion::SLIDE_DURATION)
+            && (!enabled || now.saturating_duration_since(slide.start) >= slide.duration())
         {
             close = slide.closing;
             state.slide = None;
@@ -608,14 +744,14 @@ fn tick_popup_motion(hwnd: HWND, cell: &RefCell<PopupState>) {
             state.motion_started = None;
         }
         update_motion_timer(hwnd, &mut state);
-        (geometry, close)
+        (geometry, needs_repaint, close)
     };
     if close {
         unsafe {
             ShowWindow(hwnd, SW_HIDE);
         }
     } else if geometry {
-        reposition_popup_hwnd(hwnd, cell, false);
+        reposition_popup_hwnd_ex(hwnd, cell, false, needs_repaint);
     } else {
         unsafe {
             InvalidateRect(hwnd, null(), 0);
@@ -694,7 +830,7 @@ impl PopupWindow {
             RegisterClassW(&wc);
 
             let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
                 class_w.as_ptr(),
                 to_wide("BatTray").as_ptr(),
                 WS_POPUP | WS_CLIPCHILDREN,
@@ -746,6 +882,7 @@ impl PopupWindow {
                 theme_transition: None,
                 displayed_theme: None,
                 motion_timer_interval: 0,
+                pacer: Some(FramePacer::new(hwnd)),
                 detail_hits: Vec::new(),
                 show_week: false,
                 anchor_top: None,
@@ -888,7 +1025,6 @@ impl PopupWindow {
             InvalidateRect(self.hwnd, null(), 0);
         }
         start_popup_motion(self.hwnd, &self.state);
-        reposition_popup_hwnd(self.hwnd, &self.state, false);
     }
 
     pub fn hide(&mut self) {
@@ -898,6 +1034,9 @@ impl PopupWindow {
 
 impl Drop for PopupWindow {
     fn drop(&mut self) {
+        if let Some(pacer) = self.state.borrow().pacer.as_ref() {
+            pacer.stop();
+        }
         if !self.hwnd.is_null() && unsafe { IsWindow(self.hwnd) != 0 } {
             unsafe {
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
@@ -1003,6 +1142,15 @@ fn compute_popup_rect_pos(
 }
 
 fn reposition_popup_hwnd(hwnd: HWND, state: &RefCell<PopupState>, use_cursor: bool) {
+    reposition_popup_hwnd_ex(hwnd, state, use_cursor, true);
+}
+
+fn reposition_popup_hwnd_ex(
+    hwnd: HWND,
+    state: &RefCell<PopupState>,
+    use_cursor: bool,
+    force_repaint: bool,
+) {
     unsafe {
         let dpi = GetDpiForWindow(hwnd).max(96);
         let margin = ((12.0 * dpi as f32) / 96.0).round() as i32;
@@ -1025,14 +1173,16 @@ fn reposition_popup_hwnd(hwnd: HWND, state: &RefCell<PopupState>, use_cursor: bo
         let Ok(mut state_ref) = state.try_borrow_mut() else {
             return;
         };
+        let now = Instant::now();
         let (w, h) = compute_popup_size(&state_ref, dpi, max_h_limit);
         if use_cursor {
             state_ref.anchor_top = Some(pt.y < wa.top + (wa.bottom - wa.top) / 2);
         }
         let preferred_edge = state_ref.anchor_top;
         let slide_offset = state_ref.slide.map_or(0, |slide| {
-            (slide.offset(Instant::now()) * dpi as f32 / 96.0).round() as i32
+            (slide.offset(now) * dpi as f32 / 96.0).round() as i32
         });
+        apply_popup_opacity(hwnd, &state_ref, now);
         drop(state_ref);
         let w = w.min((wa.right - wa.left - margin * 2).max(1));
 
@@ -1051,12 +1201,24 @@ fn reposition_popup_hwnd(hwnd: HWND, state: &RefCell<PopupState>, use_cursor: bo
             slide_offset
         };
 
-        if cur_opt.is_none_or(|r| {
-            r.left != x || r.top != y || r.right - r.left != w || r.bottom - r.top != h
-        }) {
+        let size_changed = cur_opt.is_none_or(|r| r.right - r.left != w || r.bottom - r.top != h);
+        let pos_changed = cur_opt.is_none_or(|r| r.left != x || r.top != y);
+        if size_changed {
             MoveWindow(hwnd, x, y, w, h, 0);
+        } else if pos_changed {
+            SetWindowPos(
+                hwnd,
+                null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
         }
-        InvalidateRect(hwnd, null(), 0);
+        if force_repaint || size_changed {
+            InvalidateRect(hwnd, null(), 0);
+        }
     }
 }
 
@@ -1125,13 +1287,10 @@ unsafe fn apply_win10_acrylic(hwnd: HWND, dark: bool, glass: bool) {
 fn apply_dwm_style(hwnd: HWND, dark: bool, glass: bool) {
     unsafe {
         let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        if glass {
+        if ex_style & (WS_EX_LAYERED as i32) == 0 {
             SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_LAYERED as i32);
-            SetLayeredWindowAttributes(hwnd, 0, 232, LWA_ALPHA);
-        } else {
-            SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style & !(WS_EX_LAYERED as i32));
-            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
         }
+        SetLayeredWindowAttributes(hwnd, 0, if glass { 232 } else { 255 }, LWA_ALPHA);
         let backdrop: i32 = if glass { 3 } else { 1 };
         let backdrop_hr = DwmSetWindowAttribute(
             hwnd,
@@ -1194,6 +1353,15 @@ unsafe extern "system" fn popup_wnd_proc(
         return 0;
     }
     if msg == WM_TIMER && wparam == POPUP_MOTION_TIMER {
+        tick_popup_motion(hwnd, state_cell);
+        return 0;
+    }
+    if msg == WM_APP_POPUP_MOTION {
+        if let Ok(state) = state_cell.try_borrow()
+            && let Some(ref pacer) = state.pacer
+        {
+            pacer.clear_pending();
+        }
         tick_popup_motion(hwnd, state_cell);
         return 0;
     }
@@ -2121,6 +2289,7 @@ mod tests {
             theme_transition: None,
             displayed_theme: None,
             motion_timer_interval: 0,
+            pacer: None,
             detail_hits: Vec::new(),
             show_week: false,
             anchor_top: None,
