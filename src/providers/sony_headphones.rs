@@ -207,7 +207,8 @@ fn read_current(address: u64, earbuds: bool) -> Option<Reading> {
     types.into_iter().find_map(|kind| {
         let mut reading = parse_battery(&session.ask([request, kind], response, true)?)?;
         if let Some(parts) = &mut reading.2 {
-            for case_type in [0x0A, 0x02].into_iter().take(if modern { 2 } else { 1 }) {
+            let case_types: &[u8] = if modern { &[0x0A, 0x02] } else { &[0x02] };
+            for &case_type in case_types {
                 if let Some(reply) = session.ask([request, case_type], response, true)
                     && let [_, _, level @ 1..=100, charge @ 0..=1, ..] = reply.as_slice()
                 {

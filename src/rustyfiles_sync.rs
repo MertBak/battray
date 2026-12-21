@@ -26,19 +26,18 @@ const CACHE_TTL: Duration = Duration::from_secs(3);
 
 struct CachedTheme {
     checked_at: Instant,
-    system_dark: bool,
     theme: Option<RustyFilesTheme>,
 }
 
-static THEME_CACHE: OnceLock<Mutex<Option<CachedTheme>>> = OnceLock::new();
+static THEME_CACHE: OnceLock<Mutex<[Option<CachedTheme>; 2]>> = OnceLock::new();
 
-/// Load the active RustyFiles theme from `%APPDATA%\rustyfiles`, cached for a short
-/// TTL so 60 FPS paint and animation frames perform zero filesystem I/O.
+/// Load the active RustyFiles theme from `%APPDATA%\rustyfiles`, cached per light/dark
+/// slot for a short TTL so 60 FPS paint and animation frames perform zero filesystem I/O.
 pub fn load_rustyfiles_theme(system_dark: bool) -> Option<RustyFilesTheme> {
-    let lock = THEME_CACHE.get_or_init(|| Mutex::new(None));
+    let slot = usize::from(system_dark);
+    let lock = THEME_CACHE.get_or_init(|| Mutex::new([None, None]));
     if let Ok(guard) = lock.lock()
-        && let Some(entry) = guard.as_ref()
-        && entry.system_dark == system_dark
+        && let Some(entry) = guard[slot].as_ref()
         && entry.checked_at.elapsed() < CACHE_TTL
     {
         return entry.theme.clone();
@@ -46,9 +45,8 @@ pub fn load_rustyfiles_theme(system_dark: bool) -> Option<RustyFilesTheme> {
 
     let fresh = load_rustyfiles_theme_uncached(system_dark);
     if let Ok(mut guard) = lock.lock() {
-        *guard = Some(CachedTheme {
+        guard[slot] = Some(CachedTheme {
             checked_at: Instant::now(),
-            system_dark,
             theme: fresh.clone(),
         });
     }

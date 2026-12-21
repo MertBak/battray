@@ -37,7 +37,7 @@ pub(crate) fn parse_compx_probe_reply(report: &[u8]) -> Option<(u8, ChargeStatus
     } else {
         report
     };
-    if pkt.len() < 16 || pkt[0] != 0x09 || pkt[1] != 0x04 {
+    if pkt.len() < 16 || pkt[0] != 0x08 || pkt[1] != 0x04 {
         return None;
     }
     let check_len = pkt.len().min(17);
@@ -61,11 +61,16 @@ pub(crate) fn parse_compx_probe_reply(report: &[u8]) -> Option<(u8, ChargeStatus
 
 /// 2. Aurora feature-65 (`FFFF:0002`, `feat=65`): `[0, 0, 0, 2, 2, 0, 0x83]`.
 pub(crate) fn parse_aurora_probe_reply(report: &[u8]) -> Option<(u8, ChargeStatus)> {
-    if report.len() < 8 || report[0] != 0xA1 || report[5] != 0x83 {
+    let pkt = if report.first() == Some(&0x00) && report.len() >= 9 {
+        &report[1..]
+    } else {
+        report
+    };
+    if pkt.len() < 8 || pkt[0] != 0xA1 || pkt[5] != 0x83 {
         return None;
     }
-    let chg = report[6];
-    let pct = report[7];
+    let chg = pkt[6];
+    let pct = pkt[7];
     if pct == 0 || pct > 100 {
         return None;
     }
@@ -77,7 +82,7 @@ pub(crate) fn parse_aurora_probe_reply(report: &[u8]) -> Option<(u8, ChargeStatu
     Some((pct, status))
 }
 
-/// 3. BLK headset family (`FF90:0001`, 64-byte reports): `[0x55, 0x64]` -> `[0x55, 0x65, pct, state]`.
+/// 3. BLK headset family (`FF90:0001`, 64-byte reports): `[0x55, 0x65, 1]` -> `[0x55, 0x65, pct, state]`.
 pub(crate) fn parse_blk_probe_reply(report: &[u8]) -> Option<(u8, ChargeStatus)> {
     let pkt = if report.first() == Some(&0x00) && report.len() >= 5 {
         &report[1..]
@@ -92,7 +97,7 @@ pub(crate) fn parse_blk_probe_reply(report: &[u8]) -> Option<(u8, ChargeStatus)>
         return None;
     }
     let status = match pkt[3] {
-        1 | 2 => ChargeStatus::Charging,
+        1 => ChargeStatus::Charging,
         4 if pct >= 100 => ChargeStatus::Full,
         _ => ChargeStatus::Discharging,
     };
@@ -147,8 +152,11 @@ fn try_probe_device(dev: &HidDeviceEntry) -> Option<(u8, ChargeStatus, DeviceKin
             if !handle.set_feature(&req) {
                 return None;
             }
+            if !crate::hid_util::sleep_for_poll(25) {
+                return None;
+            }
             let mut resp = [0u8; 65];
-            resp[0] = 0xA1;
+            resp[0] = 0x00;
             if !handle.get_feature(&mut resp) {
                 return None;
             }
@@ -159,7 +167,8 @@ fn try_probe_device(dev: &HidDeviceEntry) -> Option<(u8, ChargeStatus, DeviceKin
             handle.flush_queue();
             let mut req = [0u8; 64];
             req[0] = 0x55;
-            req[1] = 0x64;
+            req[1] = 0x65;
+            req[2] = 0x01;
             if !handle.write_overlapped(&req, 150) {
                 return None;
             }
@@ -238,6 +247,12 @@ pub fn poll(hid_devices: &[HidDeviceEntry], existing: &[DeviceBattery]) -> Vec<D
         if is_claimed_by_existing(dev, &claimed_cids, &claimed_hashes, &existing_ids_lower) {
             continue;
         }
+        if !matches!(
+            (dev.usage_page, dev.usage),
+            (0xFF02, 0x0002) | (0xFFFF, 0x0002) | (0xFF90, 0x0001) | (0xFF13, 0x0001)
+        ) {
+            continue;
+        }
         let cache_key = format!("{:04x}:{:04x}:{}", dev.vid, dev.pid, dev.path_str);
         if is_backed_off(&cache_key, now) {
             continue;
@@ -277,7 +292,7 @@ mod tests {
     #[test]
     fn parses_all_four_probe_families() {
         let mut compx = [0u8; 17];
-        compx[0] = 0x09;
+        compx[0] = 0x08;
         compx[1] = 0x04;
         compx[6] = 75;
         compx[7] = 1;
@@ -291,10 +306,10 @@ mod tests {
         assert_eq!(parse_compx_probe_reply(&compx), None);
 
         let mut aurora = [0u8; 65];
-        aurora[0] = 0xA1;
-        aurora[5] = 0x83;
-        aurora[6] = 2;
-        aurora[7] = 100;
+        aurora[1] = 0xA1;
+        aurora[6] = 0x83;
+        aurora[7] = 2;
+        aurora[8] = 100;
         assert_eq!(
             parse_aurora_probe_reply(&aurora),
             Some((100, ChargeStatus::Full))
@@ -302,6 +317,10 @@ mod tests {
 
         assert_eq!(
             parse_blk_probe_reply(&[0x55, 0x65, 62, 0]),
+            Some((62, ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            parse_blk_probe_reply(&[0x55, 0x65, 62, 2]),
             Some((62, ChargeStatus::Discharging))
         );
         assert_eq!(parse_blk_probe_reply(&[0x55, 0x65, 0, 0]), None);

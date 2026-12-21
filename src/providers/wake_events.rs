@@ -1,6 +1,6 @@
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -58,6 +58,7 @@ impl Drop for Reader {
 #[derive(Default)]
 pub struct Watchers {
     readers: HashMap<Vec<u16>, Reader>,
+    open_failed: Arc<Mutex<HashSet<Vec<u16>>>>,
 }
 
 type Notify = dyn Fn(&HidDeviceEntry) + Send + Sync;
@@ -67,18 +68,30 @@ impl Watchers {
         self.readers.retain(|path, reader| {
             !reader.finished.is_finished() && inventory.iter().any(|dev| &dev.path == path)
         });
+        if let Ok(mut failed) = self.open_failed.lock() {
+            failed.retain(|path| inventory.iter().any(|dev| &dev.path == path));
+        }
         for device in inventory {
-            if self.readers.contains_key(&device.path) {
+            if self.readers.contains_key(&device.path)
+                || self
+                    .open_failed
+                    .lock()
+                    .is_ok_and(|failed| failed.contains(&device.path))
+            {
                 continue;
             }
             let path = device.path.clone();
             let stop = Arc::new(AtomicBool::new(false));
             let running = Arc::clone(&stop);
             let notify = Arc::clone(&notify);
+            let failed_set = Arc::clone(&self.open_failed);
             let Ok(finished) = thread::Builder::new()
                 .name("battray-hid-events".into())
                 .spawn(move || {
                     let Some(handle) = HidHandle::open_read(&device.path, true) else {
+                        if let Ok(mut failed) = failed_set.lock() {
+                            failed.insert(device.path);
+                        }
                         return;
                     };
                     let mut report = vec![0; usize::from(device.input_len)];

@@ -427,9 +427,10 @@ fn query_ble_gatt_batteries(blocked: &std::collections::HashSet<&str>) -> HashMa
                             &mut val_size,
                             BLUETOOTH_GATT_FLAG_NONE,
                         );
-                        if val_size >= size_of::<BTH_LE_GATT_CHARACTERISTIC_VALUE>() as u16 {
-                            let mut vbuf =
-                                vec![0u32; (val_size as usize).div_ceil(size_of::<u32>())];
+                        if val_size >= 5 {
+                            let alloc_bytes = (val_size as usize)
+                                .max(size_of::<BTH_LE_GATT_CHARACTERISTIC_VALUE>());
+                            let mut vbuf = vec![0u32; alloc_bytes.div_ceil(size_of::<u32>())];
                             let vptr = vbuf.as_mut_ptr() as *mut BTH_LE_GATT_CHARACTERISTIC_VALUE;
                             let mut out_size = 0u16;
                             let hr2 = BluetoothGATTGetCharacteristicValue(
@@ -771,8 +772,14 @@ struct BtGamepadCandidate {
 /// Return `(name, addr)` for all currently connected Bluetooth Classic gamepads.
 pub fn connected_bt_gamepad_addresses() -> Vec<(String, u64)> {
     let mut groups: HashMap<String, BtGamepadCandidate> = HashMap::new();
+    let enumerator = crate::to_wide("BTHENUM");
     let dev_info = unsafe {
-        SetupDiGetClassDevsW(null(), null(), null_mut(), DIGCF_PRESENT | DIGCF_ALLCLASSES)
+        SetupDiGetClassDevsW(
+            null(),
+            enumerator.as_ptr(),
+            null_mut(),
+            DIGCF_PRESENT | DIGCF_ALLCLASSES,
+        )
     };
     if dev_info == 0 || dev_info == INVALID_HANDLE_VALUE as isize {
         return Vec::new();

@@ -73,17 +73,19 @@ fn parse_u8_hex_or_dec(raw: &str) -> Option<u8> {
     }
 }
 
-fn parse_hex_bytes(raw: &str) -> Vec<u8> {
-    raw.split(|c: char| c.is_ascii_whitespace() || c == ',' || c == ':')
+fn parse_hex_bytes(raw: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    for tok in raw
+        .split(|c: char| c.is_ascii_whitespace() || c == ',' || c == ':')
         .filter(|tok| !tok.is_empty())
-        .filter_map(|tok| {
-            let hex = tok
-                .strip_prefix("0x")
-                .or_else(|| tok.strip_prefix("0X"))
-                .unwrap_or(tok);
-            u8::from_str_radix(hex, 16).ok()
-        })
-        .collect()
+    {
+        let hex = tok
+            .strip_prefix("0x")
+            .or_else(|| tok.strip_prefix("0X"))
+            .unwrap_or(tok);
+        out.push(u8::from_str_radix(hex, 16).ok()?);
+    }
+    Some(out)
 }
 
 fn parse_kind(raw: &str) -> DeviceKind {
@@ -127,6 +129,7 @@ struct ProfileBuilder {
     connection: Option<ConnectionType>,
     mode: Option<CustomQueryMode>,
     request: Vec<u8>,
+    request_invalid: bool,
     report_len: Option<usize>,
     reply_report_id: Option<u8>,
     battery_offset: Option<usize>,
@@ -142,7 +145,7 @@ impl ProfileBuilder {
         let pid = self.pid?;
         let battery_offset = self.battery_offset?;
         let battery_max = self.battery_max.unwrap_or(100);
-        if self.name.trim().is_empty() || battery_max == 0 {
+        if self.name.trim().is_empty() || battery_max == 0 || self.request_invalid {
             return None;
         }
         Some(CustomDeviceProfile {
@@ -171,11 +174,11 @@ pub fn parse_custom_profiles(text: &str) -> Vec<CustomDeviceProfile> {
     let mut current: Option<ProfileBuilder> = None;
 
     for raw_line in text.lines() {
-        let line = raw_line.split([';', '#']).next().unwrap_or("").trim();
-        if line.is_empty() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
             continue;
         }
-        if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if let Some(section) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             if let Some(prev) = current.take().and_then(ProfileBuilder::build) {
                 profiles.push(prev);
             }
@@ -183,6 +186,10 @@ pub fn parse_custom_profiles(text: &str) -> Vec<CustomDeviceProfile> {
                 name: section.trim().to_string(),
                 ..Default::default()
             });
+            continue;
+        }
+        let line = trimmed.split([';', '#']).next().unwrap_or("").trim();
+        if line.is_empty() {
             continue;
         }
         let Some(builder) = current.as_mut() else {
@@ -201,7 +208,13 @@ pub fn parse_custom_profiles(text: &str) -> Vec<CustomDeviceProfile> {
             "kind" => builder.kind = Some(parse_kind(val)),
             "connection" => builder.connection = Some(parse_connection(val)),
             "mode" => builder.mode = Some(parse_mode(val)),
-            "request" => builder.request = parse_hex_bytes(val),
+            "request" => match parse_hex_bytes(val) {
+                Some(bytes) => {
+                    builder.request = bytes;
+                    builder.request_invalid = false;
+                }
+                None => builder.request_invalid = true,
+            },
             "report_len" => builder.report_len = val.parse::<usize>().ok(),
             "reply_report_id" => builder.reply_report_id = parse_u8_hex_or_dec(val),
             "battery_offset" => builder.battery_offset = val.parse::<usize>().ok(),
@@ -558,5 +571,26 @@ battery_max=10
         assert_eq!(queries, 1);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].percent, Some(75));
+    }
+
+    #[test]
+    fn rejects_invalid_hex_and_preserves_hash_in_section_header() {
+        let text = "\
+[Device #1]
+vid=0x1234
+pid=0x5678
+request=0x00 0x04 # inline comment
+battery_offset=2
+
+[Broken Request]
+vid=0x1234
+pid=0x9999
+request=0x00 GG 0x04
+battery_offset=2
+";
+        let profiles = parse_custom_profiles(text);
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "Device #1");
+        assert_eq!(profiles[0].request, vec![0x00, 0x04]);
     }
 }

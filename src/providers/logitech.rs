@@ -224,7 +224,12 @@ fn probe_hidpp_battery(
             }
         }
         Ok(None) => {}
-        Err(e) => note_err(e),
+        Err(e) => {
+            if e == Some(HIDPP_ERR_RESOURCE_ERROR) && (1..=6).contains(&dev_idx) {
+                return HidppBatteryProbe::Sleeping;
+            }
+            note_err(e);
+        }
     }
 
     // 2. Battery Status (0x1000)
@@ -567,6 +572,7 @@ pub fn poll_logitech_cached(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut emitted_slots: HashSet<(String, u8)> = HashSet::new();
+    let mut probed_phys_keys: Vec<String> = Vec::new();
 
     for (dev, report_id, report_len) in select_logitech_collections(hid_devices) {
         let key = (dev.pid, dev.physical_key());
@@ -591,6 +597,9 @@ pub fn poll_logitech_cached(
             ConnectionType::Wireless24G
         };
         let phys_key = dev.physical_key().to_owned();
+        if !probed_phys_keys.iter().any(|k| k == &phys_key) {
+            probed_phys_keys.push(phys_key.clone());
+        }
         let key_hash = crate::hid_util::physical_id_hash(&phys_key);
 
         // Try a direct HID++ device first, then the six receiver slots.
@@ -651,8 +660,9 @@ pub fn poll_logitech_cached(
                 }
                 HidppBatteryProbe::Sleeping => {
                     found_any = true;
-                    emitted_slots.insert((phys_key.clone(), dev_idx));
-                    if let Some(cached) = cache.known.get(&(phys_key.clone(), dev_idx)) {
+                    let id_idx = if bluetooth { 0xFF } else { dev_idx };
+                    emitted_slots.insert((phys_key.clone(), id_idx));
+                    if let Some(cached) = cache.known.get(&(phys_key.clone(), id_idx)) {
                         out.push(DeviceBattery {
                             id: cached.id.clone(),
                             kind: cached.kind,
@@ -669,9 +679,9 @@ pub fn poll_logitech_cached(
                         });
                     } else {
                         out.push(DeviceBattery {
-                            id: dev.stable_id(format!("logitech:{:04x}:{dev_idx}", dev.pid)),
+                            id: dev.stable_id(format!("logitech:{:04x}:{id_idx}", dev.pid)),
                             kind: guess_logi_kind(&base_name),
-                            name: resolve_slot_name(&base_name, None, dev_idx),
+                            name: resolve_slot_name(&base_name, None, id_idx),
                             connection,
                             percent: None,
                             status: ChargeStatus::Sleeping,
@@ -682,6 +692,9 @@ pub fn poll_logitech_cached(
                             history_points: Vec::new(),
                             last_seen: Instant::now(),
                         });
+                    }
+                    if dev_idx == 0xFF || bluetooth {
+                        break;
                     }
                 }
                 HidppBatteryProbe::Absent => {}
@@ -709,6 +722,8 @@ pub fn poll_logitech_cached(
                 last_seen: Instant::now(),
             });
         }
+    }
+    for phys_key in probed_phys_keys {
         out.extend(cache.sleeping_fallback(&phys_key, blocked, &emitted_slots));
     }
 

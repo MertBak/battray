@@ -137,7 +137,11 @@ pub(super) fn poll_apple_magic(entry: &HidDeviceEntry) -> Option<DeviceBattery> 
                 id: entry.stable_id(format!("apple:{:04x}", entry.pid)),
                 name,
                 kind,
-                connection: ConnectionType::Bluetooth,
+                connection: if entry.vid == super::VID_APPLE_USB {
+                    ConnectionType::Usb
+                } else {
+                    ConnectionType::Bluetooth
+                },
                 percent: Some(pct),
                 status: ChargeStatus::Discharging,
                 container_id: entry.container_id.clone(),

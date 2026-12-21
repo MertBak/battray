@@ -159,8 +159,9 @@ impl FramePacer {
                         && unsafe { IsWindow(target) != 0 }
                         && !pending_bg.swap(true, Ordering::AcqRel)
                     {
-                        unsafe {
-                            PostMessageW(target, WM_APP_POPUP_MOTION, 0, 0);
+                        let posted = unsafe { PostMessageW(target, WM_APP_POPUP_MOTION, 0, 0) };
+                        if posted == 0 {
+                            pending_bg.store(false, Ordering::Release);
                         }
                     }
                 }
@@ -180,10 +181,6 @@ impl FramePacer {
                 cv.notify_all();
             }
         }
-    }
-
-    fn clear_pending(&self) {
-        self.pending.store(false, Ordering::Release);
     }
 
     fn stop(&self) {
@@ -443,6 +440,35 @@ struct HitBox {
     hides_popup: bool,
 }
 
+#[derive(Clone)]
+struct CardHitRects {
+    device_id: String,
+    pin: RECT,
+    icon: Option<RECT>,
+    up: Option<RECT>,
+    down: Option<RECT>,
+    rename: Option<RECT>,
+    thresh: Option<RECT>,
+    expand: Option<RECT>,
+    hide: Option<RECT>,
+}
+
+impl Default for CardHitRects {
+    fn default() -> Self {
+        Self {
+            device_id: String::new(),
+            pin: unsafe { zeroed() },
+            icon: None,
+            up: None,
+            down: None,
+            rename: None,
+            thresh: None,
+            expand: None,
+            hide: None,
+        }
+    }
+}
+
 struct PopupState {
     owner_hwnd: HWND,
     view: PopupView,
@@ -466,8 +492,7 @@ struct PopupState {
     back_rect: RECT,
     bar_toggle_rect: RECT,
     tab_rects: [RECT; 3],
-    card_pin_rects: Vec<RECT>,
-    painted_device_ids: Vec<String>,
+    card_hits: Vec<CardHitRects>,
     chart_range_rect: Option<RECT>,
     chart_rect: Option<RECT>,
     tracking_mouse: bool,
@@ -477,18 +502,12 @@ struct PopupState {
     hover_transition: Option<HoverTransition>,
     theme_transition: Option<ThemeTransition>,
     displayed_theme: Option<ThemeColors>,
+    last_dwm_style: Option<(bool, bool)>,
     motion_timer_interval: u32,
     pacer: Option<FramePacer>,
     detail_hits: Vec<(RECT, usize, u32)>,
     show_week: bool,
     anchor_top: Option<bool>,
-    card_icon_rects: Vec<Option<RECT>>,
-    card_up_rects: Vec<Option<RECT>>,
-    card_down_rects: Vec<Option<RECT>>,
-    card_rename_rects: Vec<Option<RECT>>,
-    card_thresh_rects: Vec<Option<RECT>>,
-    card_expand_rects: Vec<Option<RECT>>,
-    card_hide_rects: Vec<Option<RECT>>,
     setting_hits: Vec<HitBox>,
     clicked_pin_ids: VecDeque<String>,
     device_actions: VecDeque<(u32, String)>,
@@ -498,9 +517,14 @@ struct PopupState {
     cards_clip_bottom: i32,
 }
 
+struct PopupInner {
+    state: RefCell<PopupState>,
+    pacer_pending: Arc<AtomicBool>,
+}
+
 pub struct PopupWindow {
     pub hwnd: HWND,
-    state: Rc<RefCell<PopupState>>,
+    inner: Rc<PopupInner>,
 }
 
 impl PopupState {
@@ -619,9 +643,10 @@ fn apply_popup_opacity(hwnd: HWND, state: &PopupState, now: Instant) {
 fn update_motion_timer(hwnd: HWND, state: &mut PopupState) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
     let transient = state.slide.is_some()
-        || state.card_transition.is_some()
-        || state.hover_transition.is_some()
-        || state.theme_transition.is_some();
+        || (state.visible
+            && (state.card_transition.is_some()
+                || state.hover_transition.is_some()
+                || state.theme_transition.is_some()));
     let interval = if transient {
         if let Some(ref pacer) = state.pacer {
             pacer.set_active(true);
@@ -847,7 +872,9 @@ impl PopupWindow {
                 return None;
             }
 
-            let state = Rc::new(RefCell::new(PopupState {
+            let pacer = FramePacer::new(hwnd);
+            let pacer_pending = Arc::clone(&pacer.pending);
+            let popup_state = PopupState {
                 owner_hwnd,
                 view: PopupView::Devices,
                 settings_tab: SettingsTab::Appearance,
@@ -870,8 +897,7 @@ impl PopupWindow {
                 back_rect: zeroed(),
                 bar_toggle_rect: zeroed(),
                 tab_rects: [zeroed(); 3],
-                card_pin_rects: Vec::new(),
-                painted_device_ids: Vec::new(),
+                card_hits: Vec::new(),
                 chart_range_rect: None,
                 chart_rect: None,
                 tracking_mouse: false,
@@ -881,18 +907,12 @@ impl PopupWindow {
                 hover_transition: None,
                 theme_transition: None,
                 displayed_theme: None,
+                last_dwm_style: Some((!is_apps_light_theme(), false)),
                 motion_timer_interval: 0,
-                pacer: Some(FramePacer::new(hwnd)),
+                pacer: Some(pacer),
                 detail_hits: Vec::new(),
                 show_week: false,
                 anchor_top: None,
-                card_icon_rects: Vec::new(),
-                card_up_rects: Vec::new(),
-                card_down_rects: Vec::new(),
-                card_rename_rects: Vec::new(),
-                card_thresh_rects: Vec::new(),
-                card_expand_rects: Vec::new(),
-                card_hide_rects: Vec::new(),
                 setting_hits: Vec::new(),
                 clicked_pin_ids: VecDeque::new(),
                 device_actions: VecDeque::new(),
@@ -900,13 +920,16 @@ impl PopupWindow {
                 max_scroll_y: 0,
                 cards_clip_top: 0,
                 cards_clip_bottom: 0,
-            }));
-
-            let ptr = Rc::as_ptr(&state) as isize;
+            };
+            let inner = Rc::new(PopupInner {
+                state: RefCell::new(popup_state),
+                pacer_pending,
+            });
+            let ptr = Rc::as_ptr(&inner) as isize;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
             apply_dwm_style(hwnd, !is_apps_light_theme(), false);
 
-            Some(Self { hwnd, state })
+            Some(Self { hwnd, inner })
         }
     }
 
@@ -925,7 +948,7 @@ impl PopupWindow {
         monitor_count: usize,
     ) {
         let style = {
-            let mut state = self.state.borrow_mut();
+            let mut state = self.inner.state.borrow_mut();
             let animate_charge = state.visible
                 && state.view == PopupView::Devices
                 && devices.iter().any(DeviceBattery::is_charging)
@@ -947,31 +970,41 @@ impl PopupWindow {
             state.checking_updates = checking_updates;
             state.installing_update = installing_update;
             state.monitor_count = monitor_count.max(1);
-            state.visible.then(|| {
-                (
+            if state.visible {
+                let next_style = (
                     !ThemeColors::for_pref(cfg.theme, cfg.accent).light,
                     cfg.glass_effect,
-                )
-            })
+                );
+                let style_changed = state.last_dwm_style != Some(next_style);
+                if style_changed {
+                    state.last_dwm_style = Some(next_style);
+                }
+                Some((next_style.0, next_style.1, style_changed))
+            } else {
+                None
+            }
         };
-        if let Some((dark, glass)) = style {
-            apply_dwm_style(self.hwnd, dark, glass);
-            reposition_popup_hwnd(self.hwnd, &self.state, false);
+        if let Some((dark, glass, style_changed)) = style {
+            if style_changed {
+                apply_dwm_style(self.hwnd, dark, glass);
+                apply_popup_opacity(self.hwnd, &self.inner.state.borrow(), Instant::now());
+            }
+            reposition_popup_hwnd(self.hwnd, &self.inner.state, false);
         }
-        start_popup_motion(self.hwnd, &self.state);
+        start_popup_motion(self.hwnd, &self.inner.state);
     }
 
     pub fn take_clicked_pin_device_id(&mut self) -> Option<String> {
-        self.state.borrow_mut().clicked_pin_ids.pop_front()
+        self.inner.state.borrow_mut().clicked_pin_ids.pop_front()
     }
 
     pub fn take_device_action(&mut self) -> Option<(u32, String)> {
-        self.state.borrow_mut().device_actions.pop_front()
+        self.inner.state.borrow_mut().device_actions.pop_front()
     }
 
     pub fn toggle(&mut self) {
         let (visible, recently_hidden) = {
-            let state = self.state.borrow();
+            let state = self.inner.state.borrow();
             (
                 state.visible,
                 state.last_hidden_at.elapsed() < Duration::from_millis(240),
@@ -980,19 +1013,19 @@ impl PopupWindow {
         if visible {
             self.hide();
         } else if !recently_hidden {
-            self.state.borrow_mut().view = PopupView::Devices;
+            self.inner.state.borrow_mut().view = PopupView::Devices;
             self.show();
         }
     }
 
     pub fn show_settings(&mut self) {
-        self.state.borrow_mut().view = PopupView::Settings;
+        self.inner.state.borrow_mut().view = PopupView::Settings;
         self.show();
     }
 
     fn show(&mut self) {
-        let (dark, glass) = {
-            let mut state = self.state.borrow_mut();
+        let (dark, glass, style_changed) = {
+            let mut state = self.inner.state.borrow_mut();
             let was_visible = state.visible;
             state.hover = HoverTarget::None;
             state.hover_transition = None;
@@ -1012,29 +1045,35 @@ impl PopupWindow {
                 && state.devices.iter().any(DeviceBattery::is_charging)
                 && animations)
                 .then(Instant::now);
-            (
+            let next_style = (
                 !ThemeColors::for_pref(state.config.theme, state.config.accent).light,
                 state.config.glass_effect,
-            )
+            );
+            let changed = state.last_dwm_style != Some(next_style);
+            state.last_dwm_style = Some(next_style);
+            (next_style.0, next_style.1, changed)
         };
-        apply_dwm_style(self.hwnd, dark, glass);
-        reposition_popup_hwnd(self.hwnd, &self.state, true);
+        if style_changed {
+            apply_dwm_style(self.hwnd, dark, glass);
+        }
+        apply_popup_opacity(self.hwnd, &self.inner.state.borrow(), Instant::now());
+        reposition_popup_hwnd(self.hwnd, &self.inner.state, true);
         unsafe {
             ShowWindow(self.hwnd, SW_SHOW);
             SetForegroundWindow(self.hwnd);
             InvalidateRect(self.hwnd, null(), 0);
         }
-        start_popup_motion(self.hwnd, &self.state);
+        start_popup_motion(self.hwnd, &self.inner.state);
     }
 
     pub fn hide(&mut self) {
-        begin_close(self.hwnd, &mut self.state.borrow_mut());
+        begin_close(self.hwnd, &mut self.inner.state.borrow_mut());
     }
 }
 
 impl Drop for PopupWindow {
     fn drop(&mut self) {
-        if let Some(pacer) = self.state.borrow().pacer.as_ref() {
+        if let Some(pacer) = self.inner.state.borrow().pacer.as_ref() {
             pacer.stop();
         }
         if !self.hwnd.is_null() && unsafe { IsWindow(self.hwnd) != 0 } {
@@ -1339,11 +1378,12 @@ unsafe extern "system" fn popup_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<PopupState> };
-    if state_ptr.is_null() {
+    let inner_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const PopupInner };
+    if inner_ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
-    let state_cell = unsafe { &*state_ptr };
+    let inner = unsafe { &*inner_ptr };
+    let state_cell = &inner.state;
     if msg == WM_APP_POPUP_LAYOUT {
         reposition_popup_hwnd(hwnd, state_cell, false);
         return 0;
@@ -1357,11 +1397,8 @@ unsafe extern "system" fn popup_wnd_proc(
         return 0;
     }
     if msg == WM_APP_POPUP_MOTION {
-        if let Ok(state) = state_cell.try_borrow()
-            && let Some(ref pacer) = state.pacer
-        {
-            pacer.clear_pending();
-        }
+        // Always clear pending even if state is temporarily borrowed so animations never wedge.
+        inner.pacer_pending.store(false, Ordering::Release);
         tick_popup_motion(hwnd, state_cell);
         return 0;
     }
@@ -1389,13 +1426,7 @@ unsafe extern "system" fn popup_wnd_proc(
         WM_KEYDOWN => {
             if wparam == VK_ESCAPE {
                 if state.view == PopupView::Settings {
-                    state.view = PopupView::Devices;
-                    state.scroll_y = 0;
-                    state.hover = HoverTarget::None;
-                    state.hover_transition = None;
-                    state.update_charge_motion();
-                    update_motion_timer(hwnd, state);
-                    unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
+                    switch_view(hwnd, state, PopupView::Devices);
                 } else {
                     begin_close(hwnd, state);
                 }
@@ -1452,24 +1483,8 @@ unsafe extern "system" fn popup_wnd_proc(
                 HoverTarget::RefreshBtn => unsafe {
                     PostMessageW(state.owner_hwnd, WM_APP_POPUP_REFRESH, 0, 0);
                 },
-                HoverTarget::SettingsBtn => {
-                    state.view = PopupView::Settings;
-                    state.scroll_y = 0;
-                    state.hover = HoverTarget::None;
-                    state.hover_transition = None;
-                    state.update_charge_motion();
-                    update_motion_timer(hwnd, state);
-                    unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
-                }
-                HoverTarget::BackBtn => {
-                    state.view = PopupView::Devices;
-                    state.scroll_y = 0;
-                    state.hover = HoverTarget::None;
-                    state.hover_transition = None;
-                    state.update_charge_motion();
-                    update_motion_timer(hwnd, state);
-                    unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
-                }
+                HoverTarget::SettingsBtn => switch_view(hwnd, state, PopupView::Settings),
+                HoverTarget::BackBtn => switch_view(hwnd, state, PopupView::Devices),
                 HoverTarget::MultiToggle => unsafe {
                     PostMessageW(state.owner_hwnd, WM_APP_POPUP_TOGGLE_BAR, 0, 0);
                 },
@@ -1477,17 +1492,13 @@ unsafe extern "system" fn popup_wnd_proc(
                 HoverTarget::CardDown(idx) => post_device_action(state, idx, CMD_DEV_DOWN_BASE),
                 HoverTarget::CardRename(idx) => {
                     post_device_action(state, idx, CMD_DEV_RENAME_BASE);
-                    state.visible = false;
-                    state.last_hidden_at = Instant::now();
-                    unsafe {
-                        ShowWindow(hwnd, SW_HIDE);
-                    }
+                    hide_immediately(hwnd, state);
                 }
                 HoverTarget::CardIcon(idx) => post_device_action(state, idx, CMD_DEV_ICON_BASE),
                 HoverTarget::CardHide(idx) => post_device_action(state, idx, CMD_DEV_HIDE_BASE),
                 HoverTarget::CardThresh(idx) => post_device_action(state, idx, CMD_DEV_THRESH_BASE),
                 HoverTarget::CardExpand(idx) => {
-                    if let Some(device_id) = state.painted_device_ids.get(idx).cloned() {
+                    if let Some(device_id) = state.card_hits.get(idx).map(|c| c.device_id.clone()) {
                         state.set_expanded(&device_id);
                         state.hover = HoverTarget::None;
                         state.hover_transition = None;
@@ -1507,11 +1518,12 @@ unsafe extern "system" fn popup_wnd_proc(
                         state.scroll_y = 0;
                         state.hover = HoverTarget::None;
                         state.hover_transition = None;
+                        update_motion_timer(hwnd, state);
                         unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
                     }
                 }
                 HoverTarget::Card(idx) => {
-                    if let Some(id) = state.painted_device_ids.get(idx).cloned()
+                    if let Some(id) = state.card_hits.get(idx).map(|c| c.device_id.clone())
                         && unsafe { PostMessageW(state.owner_hwnd, WM_APP_POPUP_PIN_DEVICE, 0, 0) }
                             != 0
                     {
@@ -1522,11 +1534,7 @@ unsafe extern "system" fn popup_wnd_proc(
                     if let Some(hit) = state.setting_hits.get(idx) {
                         let cmd = hit.cmd_id;
                         if hit.hides_popup {
-                            state.visible = false;
-                            state.last_hidden_at = Instant::now();
-                            unsafe {
-                                ShowWindow(hwnd, SW_HIDE);
-                            }
+                            hide_immediately(hwnd, state);
                         }
                         unsafe {
                             PostMessageW(state.owner_hwnd, WM_APP_POPUP_COMMAND, cmd as usize, 0);
@@ -1564,11 +1572,37 @@ unsafe extern "system" fn popup_wnd_proc(
     }
 }
 
+fn switch_view(hwnd: HWND, state: &mut PopupState, view: PopupView) {
+    state.view = view;
+    state.scroll_y = 0;
+    state.hover = HoverTarget::None;
+    state.hover_transition = None;
+    state.update_charge_motion();
+    update_motion_timer(hwnd, state);
+    unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
+}
+
+fn hide_immediately(hwnd: HWND, state: &mut PopupState) {
+    state.visible = false;
+    state.last_hidden_at = Instant::now();
+    state.slide = None;
+    state.card_transition = None;
+    state.hover_transition = None;
+    state.theme_transition = None;
+    state.motion_started = None;
+    update_motion_timer(hwnd, state);
+    unsafe {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
 fn post_device_action(state: &mut PopupState, index: usize, command: u32) {
-    if let Some(device_id) = state.painted_device_ids.get(index)
+    if let Some(card) = state.card_hits.get(index)
         && unsafe { PostMessageW(state.owner_hwnd, WM_APP_POPUP_DEVICE_ACTION, 0, 0) } != 0
     {
-        state.device_actions.push_back((command, device_id.clone()));
+        state
+            .device_actions
+            .push_back((command, card.device_id.clone()));
     }
 }
 
@@ -1598,43 +1632,43 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
             if state.chart_rect.is_some_and(|r| pt_in_rect(&r, x, y)) {
                 return HoverTarget::ChartSample(x);
             }
-            for i in 0..state.card_pin_rects.len() {
-                if let Some(Some(r)) = state.card_up_rects.get(i)
-                    && pt_in_rect(r, x, y)
+            for (i, card) in state.card_hits.iter().enumerate() {
+                if let Some(r) = card.up
+                    && pt_in_rect(&r, x, y)
                 {
                     return HoverTarget::CardUp(i);
                 }
-                if let Some(Some(r)) = state.card_down_rects.get(i)
-                    && pt_in_rect(r, x, y)
+                if let Some(r) = card.down
+                    && pt_in_rect(&r, x, y)
                 {
                     return HoverTarget::CardDown(i);
                 }
-                if let Some(Some(r)) = state.card_rename_rects.get(i)
-                    && pt_in_rect(r, x, y)
+                if let Some(r) = card.rename
+                    && pt_in_rect(&r, x, y)
                 {
                     return HoverTarget::CardRename(i);
                 }
-                if let Some(Some(r)) = state.card_thresh_rects.get(i)
-                    && pt_in_rect(r, x, y)
+                if let Some(r) = card.thresh
+                    && pt_in_rect(&r, x, y)
                 {
                     return HoverTarget::CardThresh(i);
                 }
-                if let Some(Some(r)) = state.card_expand_rects.get(i)
-                    && pt_in_rect(r, x, y)
+                if let Some(r) = card.expand
+                    && pt_in_rect(&r, x, y)
                 {
                     return HoverTarget::CardExpand(i);
                 }
-                if let Some(Some(r)) = state.card_hide_rects.get(i)
-                    && pt_in_rect(r, x, y)
+                if let Some(r) = card.hide
+                    && pt_in_rect(&r, x, y)
                 {
                     return HoverTarget::CardHide(i);
                 }
-                if let Some(Some(r)) = state.card_icon_rects.get(i)
-                    && pt_in_rect(r, x, y)
+                if let Some(r) = card.icon
+                    && pt_in_rect(&r, x, y)
                 {
                     return HoverTarget::CardIcon(i);
                 }
-                if pt_in_rect(&state.card_pin_rects[i], x, y) {
+                if pt_in_rect(&card.pin, x, y) {
                     return HoverTarget::Card(i);
                 }
             }
@@ -1698,31 +1732,31 @@ fn fit_text_size(
     weight: i32,
     text: &str,
     available_px: i32,
+    floor_px: i32,
 ) -> i32 {
     let wide = to_wide(text);
     let len = (wide.len() - 1) as i32;
-    let min_px = META_SHRINK_FLOOR_PX.min(size_px).max(1);
+    let min_px = floor_px.clamp(1, size_px.max(1));
     let available = available_px.max(1);
     if len <= 0 || size_px <= min_px {
         return size_px;
     }
     unsafe {
         let mut px = size_px;
-        let font = create_ui_font(face, px, weight);
-        let old = SelectObject(hdc, font);
         while px > min_px {
+            let font = create_ui_font(face, px, weight);
+            let old = SelectObject(hdc, font);
             let mut measured: SIZE = zeroed();
-            if GetTextExtentPoint32W(hdc, wide.as_ptr(), len, &mut measured) == 0
-                || measured.cx <= available
-            {
+            let ok = GetTextExtentPoint32W(hdc, wide.as_ptr(), len, &mut measured) != 0;
+            SelectObject(hdc, old);
+            DeleteObject(font);
+            if !ok || measured.cx <= available {
                 break;
             }
             let scaled =
                 (i64::from(px) * i64::from(available) / i64::from(measured.cx.max(1))) as i32;
             px = scaled.clamp(min_px, px - 1);
         }
-        SelectObject(hdc, old);
-        DeleteObject(font);
         px
     }
 }
@@ -1735,13 +1769,14 @@ unsafe fn draw_text_fitted(
     face: &str,
     size_px: i32,
     weight: i32,
+    floor_px: i32,
     text: &str,
     rect: &mut RECT,
     color: COLORREF,
     flags: u32,
 ) {
     let available = rect.right - rect.left;
-    let px = fit_text_size(hdc, face, size_px, weight, text, available);
+    let px = fit_text_size(hdc, face, size_px, weight, text, available, floor_px);
     unsafe {
         let font = create_ui_font(face, px, weight);
         let old = SelectObject(hdc, font);
@@ -2277,8 +2312,7 @@ mod tests {
             back_rect: unsafe { zeroed() },
             bar_toggle_rect: unsafe { zeroed() },
             tab_rects: [unsafe { zeroed() }; 3],
-            card_pin_rects: Vec::new(),
-            painted_device_ids: Vec::new(),
+            card_hits: Vec::new(),
             chart_range_rect: None,
             chart_rect: None,
             tracking_mouse: false,
@@ -2288,18 +2322,12 @@ mod tests {
             hover_transition: None,
             theme_transition: None,
             displayed_theme: None,
+            last_dwm_style: None,
             motion_timer_interval: 0,
             pacer: None,
             detail_hits: Vec::new(),
             show_week: false,
             anchor_top: None,
-            card_icon_rects: Vec::new(),
-            card_up_rects: Vec::new(),
-            card_down_rects: Vec::new(),
-            card_rename_rects: Vec::new(),
-            card_thresh_rects: Vec::new(),
-            card_expand_rects: Vec::new(),
-            card_hide_rects: Vec::new(),
             setting_hits: Vec::new(),
             clicked_pin_ids: VecDeque::new(),
             device_actions: VecDeque::new(),
@@ -2356,7 +2384,7 @@ mod tests {
             assert!(!dc.is_null());
             let theme = ThemeColors::for_pref(ThemePref::Dark, AccentPref::Cyan);
             paint_devices_view(dc, 368, 420, &|v| v, &theme, &mut state);
-            let header = state.card_pin_rects[0];
+            let header = state.card_hits[0].pin;
             let x = (header.left + header.right) / 2;
             assert!(hit_test(&state, x, header.top + 20) == HoverTarget::Card(0));
             assert!(hit_test(&state, x, header.top + 120) == HoverTarget::None);
@@ -2448,11 +2476,14 @@ mod tests {
             right: 108,
             bottom: 104,
         });
-        state.card_pin_rects.push(RECT {
-            left: 0,
-            top: 48,
-            right: 310,
-            bottom: 180,
+        state.card_hits.push(CardHitRects {
+            pin: RECT {
+                left: 0,
+                top: 48,
+                right: 310,
+                bottom: 180,
+            },
+            ..Default::default()
         });
         assert!(hit_test(&state, 120, 120) == HoverTarget::ChartSample(120));
         assert!(hit_test(&state, 20, 90) == HoverTarget::ChartRange);
@@ -2692,7 +2723,7 @@ mod tests {
             let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
             paint_devices_view(dc, 368, 270, &|n| n, &theme, &mut st);
             DeleteDC(dc);
-            let r = st.card_rename_rects[0].unwrap();
+            let r = st.card_hits[0].rename.unwrap();
             // A new poll updates model state before Windows processes the queued repaint.
             st.devices[0] = make("new unpainted device");
             assert!(hit_test(&st, r.left + 1, r.top + 1) == HoverTarget::CardRename(0));
@@ -2708,7 +2739,10 @@ mod tests {
     #[test]
     fn expanded_card_actions_use_the_painted_device_id() {
         let mut state = state_fixture();
-        state.painted_device_ids.push("hid:fixture".into());
+        state.card_hits.push(CardHitRects {
+            device_id: "hid:fixture".into(),
+            ..Default::default()
+        });
         state.cards_clip_top = 70;
         state.cards_clip_bottom = 300;
         state.detail_hits.push((
@@ -2828,7 +2862,15 @@ mod tests {
                 let fitted = unsafe {
                     let dc = CreateCompatibleDC(null_mut());
                     assert!(!dc.is_null(), "no device context");
-                    let px = fit_text_size(dc, face, 11, FW_NORMAL as i32, &meta, slot_w);
+                    let px = fit_text_size(
+                        dc,
+                        face,
+                        11,
+                        FW_NORMAL as i32,
+                        &meta,
+                        slot_w,
+                        META_SHRINK_FLOOR_PX,
+                    );
                     DeleteDC(dc);
                     px
                 };
@@ -2873,5 +2915,32 @@ mod tests {
             }
             DeleteDC(dc);
         }
+    }
+
+    #[test]
+    fn fit_text_size_stops_at_intermediate_size() {
+        let text = "Battery 88% - 2h 15m left";
+        let full_w = gdi_text_width(crate::font::DEFAULT_FACE, 22, FW_NORMAL as i32, text);
+        // Slightly narrower than 22px should shrink only a few px, never crushing to floor 8px.
+        let slot_w = (full_w - 18).max(1);
+        let fitted = unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            let px = fit_text_size(
+                dc,
+                crate::font::DEFAULT_FACE,
+                22,
+                FW_NORMAL as i32,
+                text,
+                slot_w,
+                8,
+            );
+            DeleteDC(dc);
+            px
+        };
+        assert!(
+            fitted < 22 && fitted > 12,
+            "expected intermediate size, got {fitted}"
+        );
     }
 }

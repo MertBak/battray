@@ -151,6 +151,8 @@ fn assign_physical_ids(devices: &mut [DeviceBattery]) -> Vec<(String, String)> {
                 if legacy.starts_with("logitech:") && dev.connection != ConnectionType::Bluetooth {
                     let slot = legacy.rsplit(':').next().unwrap_or(legacy);
                     format!("hid:{instance}:{slot}")
+                } else if legacy.starts_with("asus:kb:") {
+                    format!("hid:{instance}:kb")
                 } else {
                     format!("hid:{instance}")
                 };
@@ -180,6 +182,7 @@ pub(crate) fn paused_hid(blocked: &HashSet<&str>, key: &str) -> bool {
     blocked.contains(id.as_str())
         || blocked.contains(format!("{id}:255").as_str())
         || blocked.contains(format!("{id}:hs").as_str())
+        || blocked.contains(format!("{id}:kb").as_str())
 }
 
 fn paused_placeholder(id: &str, name: &str) -> DeviceBattery {
@@ -264,14 +267,6 @@ impl DevicePoller {
 
     pub fn take_wake_inventory(&mut self) -> Vec<crate::hid_util::HidDeviceEntry> {
         std::mem::take(&mut self.wake_inventory)
-    }
-
-    pub fn poll_all_with_options(
-        &mut self,
-        include_system_power: bool,
-        paused: &HashMap<String, String>,
-    ) -> Vec<DeviceBattery> {
-        self.poll_all_with_flags(include_system_power, false, paused)
     }
 
     pub fn poll_all_with_flags(
@@ -726,5 +721,29 @@ mod tests {
             "the weaker earbud and its low-battery condition are lost"
         );
         assert_eq!(merged.percent, Some(12));
+    }
+
+    #[test]
+    fn asus_omni_mouse_and_keyboard_keep_distinct_physical_ids() {
+        let mut mouse = paused_placeholder("asus:1ace@deadbeefdeadbeef", "ROG Mouse");
+        mouse.connection = ConnectionType::Wireless24G;
+        mouse.status = ChargeStatus::Discharging;
+        mouse.percent = Some(77);
+        mouse.container_id = Some("omni-cid".into());
+
+        let mut kb = paused_placeholder("asus:kb:1ace@deadbeefdeadbeef", "ROG Keyboard");
+        kb.kind = DeviceKind::Keyboard;
+        kb.connection = ConnectionType::Wireless24G;
+        kb.status = ChargeStatus::Discharging;
+        kb.percent = Some(55);
+        kb.container_id = Some("omni-cid".into());
+
+        let mut devices = vec![mouse, kb];
+        assign_physical_ids(&mut devices);
+        let deduped = deduplicate_physical_devices(devices);
+        assert_eq!(deduped.len(), 2);
+        let ids: HashSet<&str> = deduped.iter().map(|d| d.id.as_str()).collect();
+        assert!(ids.contains("hid:deadbeefdeadbeef"));
+        assert!(ids.contains("hid:deadbeefdeadbeef:kb"));
     }
 }

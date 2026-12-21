@@ -1,48 +1,14 @@
+use std::ffi::OsString;
 use std::mem::{size_of, zeroed};
+use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::ptr::null;
 
 use windows_sys::Win32::Foundation::HWND;
-
-const OFN_EXPLORER: u32 = 0x0008_0000;
-const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
-const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
-const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
-const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
-
-#[repr(C)]
-#[allow(non_snake_case, clippy::upper_case_acronyms)]
-struct OPENFILENAMEW {
-    lStructSize: u32,
-    hwndOwner: HWND,
-    hInstance: *mut core::ffi::c_void,
-    lpstrFilter: *const u16,
-    lpstrCustomFilter: *mut u16,
-    nMaxCustFilter: u32,
-    nFilterIndex: u32,
-    lpstrFile: *mut u16,
-    nMaxFile: u32,
-    lpstrFileTitle: *mut u16,
-    nMaxFileTitle: u32,
-    lpstrInitialDir: *const u16,
-    lpstrTitle: *const u16,
-    Flags: u32,
-    nFileOffset: u16,
-    nFileExtension: u16,
-    lpstrDefExt: *const u16,
-    lCustData: isize,
-    lpfnHook: *mut core::ffi::c_void,
-    lpTemplateName: *const u16,
-    pvReserved: *mut core::ffi::c_void,
-    dwReserved: u32,
-    FlagsEx: u32,
-}
-
-#[link(name = "comdlg32")]
-unsafe extern "system" {
-    fn GetOpenFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
-    fn GetSaveFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
-}
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+    OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
 
 use crate::to_wide;
 
@@ -63,7 +29,7 @@ fn wide_buf_to_path(buf: &[u16]) -> Option<PathBuf> {
     if end == 0 {
         return None;
     }
-    Some(PathBuf::from(String::from_utf16_lossy(&buf[..end])))
+    Some(PathBuf::from(OsString::from_wide(&buf[..end])))
 }
 
 pub fn pick_open_file(owner: HWND, title: &str, filters: &[(&str, &str)]) -> Option<PathBuf> {

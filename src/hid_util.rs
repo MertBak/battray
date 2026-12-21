@@ -47,6 +47,26 @@ pub fn poll_stopped() -> bool {
     })
 }
 
+/// Sleep for up to `ms` milliseconds, returning `false` early if polling has been stopped.
+pub fn sleep_for_poll(ms: u64) -> bool {
+    if poll_stopped() {
+        return false;
+    }
+    let started = Instant::now();
+    let total = std::time::Duration::from_millis(ms);
+    loop {
+        if poll_stopped() {
+            return false;
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= total {
+            return true;
+        }
+        let step = (total - elapsed).min(std::time::Duration::from_millis(20));
+        std::thread::sleep(step);
+    }
+}
+
 fn wait_for_poll_io(event: HANDLE, timeout_ms: u32) -> u32 {
     POLL_STOP.with(|slot| {
         let slot = slot.borrow();
@@ -536,7 +556,7 @@ impl PendingIo {
                 let wait = wait_for_poll_io(self.event, timeout_ms);
                 if wait != WAIT_OBJECT_0 {
                     CancelIoEx(device, self.overlapped.get());
-                    if WaitForSingleObject(self.event, 0) != WAIT_OBJECT_0 {
+                    if WaitForSingleObject(self.event, 25) != WAIT_OBJECT_0 {
                         self.reap_when_signaled();
                     }
                     return Err(if wait == WAIT_TIMEOUT {

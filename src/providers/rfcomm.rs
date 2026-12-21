@@ -41,25 +41,43 @@ impl Drop for Socket {
 
 impl Socket {
     fn wait(&self, writable: bool, deadline: Instant) -> bool {
-        let us = deadline
-            .saturating_duration_since(Instant::now())
-            .as_micros();
-        if us == 0 {
-            return false;
+        loop {
+            if crate::hid_util::poll_stopped() {
+                return false;
+            }
+            let us = deadline
+                .saturating_duration_since(Instant::now())
+                .as_micros();
+            if us == 0 {
+                return false;
+            }
+            let slice_us = us.min(100_000);
+            let timeout = TIMEVAL {
+                tv_sec: (slice_us / 1_000_000) as i32,
+                tv_usec: (slice_us % 1_000_000) as i32,
+            };
+            let mut set: FD_SET = unsafe { zeroed() };
+            set.fd_count = 1;
+            set.fd_array[0] = self.0;
+            let mut except_set: FD_SET = unsafe { zeroed() };
+            except_set.fd_count = 1;
+            except_set.fd_array[0] = self.0;
+            let (read, write, except) = if writable {
+                (null_mut(), &raw mut set, &raw mut except_set)
+            } else {
+                (&raw mut set, null_mut(), null_mut())
+            };
+            let rc = unsafe { select(0, read, write, except, &timeout) };
+            if rc > 0 {
+                if writable && except_set.fd_count > 0 {
+                    return false;
+                }
+                return true;
+            }
+            if rc < 0 {
+                return false;
+            }
         }
-        let timeout = TIMEVAL {
-            tv_sec: (us / 1_000_000) as i32,
-            tv_usec: (us % 1_000_000) as i32,
-        };
-        let mut set: FD_SET = unsafe { zeroed() };
-        set.fd_count = 1;
-        set.fd_array[0] = self.0;
-        let (read, write) = if writable {
-            (null_mut(), &raw mut set)
-        } else {
-            (&raw mut set, null_mut())
-        };
-        unsafe { select(0, read, write, null_mut(), &timeout) == 1 }
     }
 
     fn connect(addr: u64, service: GUID, limit: Instant) -> Option<Self> {

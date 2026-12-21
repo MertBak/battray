@@ -418,7 +418,9 @@ fn read_maxwell(handle: &HidHandle, audeze_wired: bool) -> Option<Reading> {
         return None;
     }
     for _ in 0..8 {
-        thread::sleep(Duration::from_millis(60));
+        if !crate::hid_util::sleep_for_poll(60) {
+            break;
+        }
         let mut reply = [0; 62];
         reply[0] = 7;
         if handle.get_input_report(&mut reply)
@@ -1082,10 +1084,15 @@ fn read_rainy75(handle: &HidHandle) -> Option<Reading> {
     // The receiver only answers during short recurring radio windows (#22).
     let deadline = Instant::now() + Duration::from_millis(5400);
     while Instant::now() < deadline {
+        if crate::hid_util::poll_stopped() {
+            break;
+        }
         if let Some(reading) = interrupt_query(handle, &request, &mut [0; 64], 150, parse_rainy75) {
             return Some(reading);
         }
-        thread::sleep(Duration::from_millis(20));
+        if !crate::hid_util::sleep_for_poll(20) {
+            break;
+        }
     }
     None
 }

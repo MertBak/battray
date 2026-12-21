@@ -588,6 +588,9 @@ pub(super) fn poll_razer(
             // even while the device is awake — one retry usually gets a real level
             // (upstream #703 saw a receiver answer 04 to an awake keyboard until a restart).
             for attempt in 0..3u32 {
+                if crate::hid_util::poll_stopped() {
+                    break;
+                }
                 let Some((status, val)) = razer_query(&handle, tx, 0x80) else {
                     break;
                 };
@@ -596,8 +599,8 @@ pub(super) fn poll_razer(
                 if status == 0x02 || status == 0x05 {
                     break;
                 }
-                if attempt + 1 < 3 {
-                    thread::sleep(Duration::from_millis(120));
+                if attempt + 1 < 3 && !crate::hid_util::sleep_for_poll(120) {
+                    break;
                 }
             }
             if batt_result.is_some_and(|(status, _)| status == 0x02) {

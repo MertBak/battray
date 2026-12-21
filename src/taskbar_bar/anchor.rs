@@ -17,6 +17,7 @@ impl DockEdge {
 #[derive(Clone, Copy)]
 pub(super) struct TaskbarAnchor {
     pub(super) hwnd: HWND,
+    pub(super) monitor: HMONITOR,
     pub(super) tb_rc: RECT,
     pub(super) tray_rc: RECT,
     pub(super) left_rc: RECT,
@@ -25,6 +26,53 @@ pub(super) struct TaskbarAnchor {
     pub(super) is_explorer: bool,
     pub(super) has_backdrop: bool,
     pub(super) dock_edge: DockEdge,
+}
+
+pub(super) struct AnchorSnapshot {
+    monitors: Vec<TaskbarAnchor>,
+    rustyfiles: Vec<TaskbarAnchor>,
+    hidden_monitors: HashSet<isize>,
+    explorer: Vec<TaskbarAnchor>,
+}
+
+impl AnchorSnapshot {
+    pub(super) fn capture() -> Self {
+        let monitors = enumerate_monitor_fallback_anchors();
+        let (rustyfiles, hidden_monitors) = enumerate_rustyfiles_taskbars();
+        let explorer = enumerate_taskbars();
+        Self {
+            monitors,
+            rustyfiles,
+            hidden_monitors,
+            explorer,
+        }
+    }
+
+    pub(super) fn for_monitor(&self, monitor_idx: u8, exact: bool) -> Option<TaskbarAnchor> {
+        let fallback = *self
+            .monitors
+            .get(monitor_idx as usize)
+            .or_else(|| if exact { None } else { self.monitors.first() })?;
+        let monitor = fallback.monitor;
+        let on_monitor = |anchor: &TaskbarAnchor| unsafe {
+            MonitorFromWindow(anchor.hwnd, MONITOR_DEFAULTTONEAREST) == monitor
+        };
+        if let Some(anchor) = self.rustyfiles.iter().copied().find(on_monitor) {
+            return Some(anchor);
+        }
+        if self.hidden_monitors.contains(&(monitor as isize)) {
+            return None;
+        }
+        self.explorer
+            .iter()
+            .copied()
+            .find(on_monitor)
+            .or(Some(fallback))
+    }
+
+    pub(super) fn monitor_count(&self) -> usize {
+        self.monitors.len().max(1)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -245,8 +293,10 @@ pub(super) fn build_rustyfiles_anchor(
             .or(backdrop)
             .map(|w| w.hwnd)
             .unwrap_or(null_mut());
+        let monitor = unsafe { MonitorFromRect(&tb_rc, MONITOR_DEFAULTTONEAREST) };
         return Some(TaskbarAnchor {
             hwnd: ref_hwnd,
+            monitor,
             tb_rc,
             tray_rc: bottom_island
                 .map(|w| w.glass)
@@ -339,8 +389,10 @@ pub(super) fn build_rustyfiles_anchor(
         .map(|w| w.hwnd)
         .unwrap_or(null_mut());
 
+    let monitor = unsafe { MonitorFromRect(&tb_rc, MONITOR_DEFAULTTONEAREST) };
     Some(TaskbarAnchor {
         hwnd: ref_hwnd,
+        monitor,
         tb_rc,
         tray_rc: right_island.map(|w| w.glass).unwrap_or(unsafe { zeroed() }),
         left_rc: left_island.map(|w| w.glass).unwrap_or(unsafe { zeroed() }),
@@ -693,8 +745,10 @@ fn find_taskbar_anchor() -> Option<(HWND, RECT, RECT, u32)> {
 fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
     let mut out = Vec::new();
     if let Some((hwnd, tb_rc, tray_rc, dpi)) = find_taskbar_anchor() {
+        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
         out.push(TaskbarAnchor {
             hwnd,
+            monitor,
             tb_rc,
             tray_rc,
             left_rc: unsafe { zeroed() },
@@ -724,8 +778,10 @@ fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
                 && (rc.bottom - rc.top) > 0
             {
                 let dpi = GetDpiForWindow(h).max(96);
+                let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
                 secondaries.push(TaskbarAnchor {
                     hwnd: h,
+                    monitor,
                     tb_rc: rc,
                     tray_rc: zeroed::<RECT>(),
                     left_rc: zeroed::<RECT>(),
@@ -790,8 +846,10 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
                     bottom: wa.bottom,
                 }
             };
+            let monitor = unsafe { MonitorFromRect(&tb_rc, MONITOR_DEFAULTTONEAREST) };
             TaskbarAnchor {
                 hwnd: null_mut(),
+                monitor,
                 tb_rc,
                 tray_rc: unsafe { zeroed() },
                 left_rc: unsafe { zeroed() },
@@ -829,34 +887,12 @@ pub(super) fn dock_edge_for_rect(monitor: &RECT, taskbar: &RECT) -> DockEdge {
     }
 }
 
-pub(super) fn find_taskbar_for_monitor(monitor_idx: u8) -> Option<TaskbarAnchor> {
-    let monitors = enumerate_monitor_fallback_anchors();
-    let fallback = *monitors
-        .get(monitor_idx as usize)
-        .or_else(|| monitors.first())?;
-    let monitor = unsafe { MonitorFromRect(&fallback.tb_rc, MONITOR_DEFAULTTONEAREST) };
-    let on_monitor = |anchor: &TaskbarAnchor| unsafe {
-        MonitorFromWindow(anchor.hwnd, MONITOR_DEFAULTTONEAREST) == monitor
-    };
-    let (rustyfiles, hidden_monitors) = enumerate_rustyfiles_taskbars();
-    if let Some(anchor) = rustyfiles.into_iter().find(on_monitor) {
-        return Some(anchor);
-    }
-    if hidden_monitors.contains(&(monitor as isize)) {
-        return None;
-    }
-    enumerate_taskbars()
-        .into_iter()
-        .find(on_monitor)
-        .or(Some(fallback))
-}
-
 pub fn taskbar_monitor_count() -> usize {
     enumerate_monitor_fallback_anchors().len().max(1)
 }
 
 pub fn is_fullscreen_game_active() -> bool {
-    is_fullscreen_active(null_mut())
+    is_fullscreen_active(null_mut(), null_mut())
 }
 
 pub(super) fn is_taskbar_hidden(tb_hwnd: HWND, tb_rc: &RECT) -> bool {
@@ -926,7 +962,7 @@ fn is_windows_shell_process(hwnd: HWND) -> bool {
     window_exe_name(hwnd).is_some_and(|exe| is_shell_exe_name(&exe))
 }
 
-pub(super) fn is_fullscreen_active(tb_hwnd: HWND) -> bool {
+pub(super) fn is_fullscreen_active(tb_hwnd: HWND, tb_mon: HMONITOR) -> bool {
     unsafe {
         // Only honor true exclusive D3D fullscreen / presentation mode — intentionally ignore
         // QUNS_BUSY, which Windows 11 triggers falsely when Quick Settings (Volume/Network)
@@ -947,6 +983,16 @@ pub(super) fn is_fullscreen_active(tb_hwnd: HWND) -> bool {
 
         let ex_style = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
         if (ex_style & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) != 0 {
+            return false;
+        }
+
+        // Normal maximized desktop windows with a caption bar are not fullscreen games/videos
+        // even when the taskbar is auto-hidden or a floating dock leaves work area unreserved.
+        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+        if windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed(fg) != 0
+            && (style & windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION)
+                == windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION
+        {
             return false;
         }
 
@@ -989,17 +1035,31 @@ pub(super) fn is_fullscreen_active(tb_hwnd: HWND) -> bool {
         }
 
         let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        if !tb_hwnd.is_null() {
-            let tb_mon = MonitorFromWindow(tb_hwnd, MONITOR_DEFAULTTONEAREST);
-            if fg_mon != tb_mon {
-                return false;
-            }
+        let target_mon = if !tb_mon.is_null() {
+            tb_mon
+        } else if !tb_hwnd.is_null() {
+            MonitorFromWindow(tb_hwnd, MONITOR_DEFAULTTONEAREST)
+        } else {
+            null_mut()
+        };
+        if !target_mon.is_null() && fg_mon != target_mon {
+            return false;
         }
 
         let mut mi: MONITORINFO = zeroed();
         mi.cbSize = size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(fg_mon, &mut mi) == 0 {
+            return false;
+        }
         let mut fg_rc: RECT = zeroed();
-        if GetMonitorInfoW(fg_mon, &mut mi) != 0 && GetWindowRect(fg, &mut fg_rc) != 0 {
+        let got_bounds = DwmGetWindowAttribute(
+            fg,
+            windows_sys::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&mut fg_rc as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        ) == 0
+            || GetWindowRect(fg, &mut fg_rc) != 0;
+        if got_bounds {
             let m = mi.rcMonitor;
             return fg_rc.left <= m.left
                 && fg_rc.top <= m.top

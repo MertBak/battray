@@ -850,7 +850,7 @@ pub fn poll_asus(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         .iter()
         .any(|d| d.connection == ConnectionType::Usb && !d.is_sleeping());
     if has_active_usb {
-        out.retain(|d| !(d.id == "asus:1ace" && d.is_sleeping()));
+        out.retain(|d| !(d.id.starts_with("asus:1ace@") && d.is_sleeping()));
     }
 
     out.extend(poll_asus_keyboards(hid_devices));

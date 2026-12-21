@@ -81,26 +81,26 @@ use tray::{
     CMD_ACCENT_ROSE, CMD_BT_IDLE_0, CMD_BT_IDLE_15, CMD_BT_IDLE_30, CMD_BT_IDLE_60,
     CMD_CHECK_UPDATES, CMD_CLEAR_LOW_CMD, CMD_CLEAR_SOUND, CMD_DEV_DOWN_BASE, CMD_DEV_DOWN_MAX,
     CMD_DEV_HIDE_BASE, CMD_DEV_HIDE_MAX, CMD_DEV_ICON_BASE, CMD_DEV_ICON_MAX, CMD_DEV_RENAME_BASE,
-    CMD_DEV_RENAME_MAX, CMD_DEV_RESET_NAME_BASE, CMD_DEV_RESET_NAME_MAX, CMD_DEV_THRESH_BASE,
-    CMD_DEV_THRESH_MAX, CMD_DEV_UP_BASE, CMD_DEV_UP_MAX, CMD_EXIT, CMD_EXPORT_CONFIG,
-    CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_FONT_PRESET_MAX, CMD_FULL_TARGET_80,
-    CMD_FULL_TARGET_90, CMD_FULL_TARGET_100, CMD_IMPORT_CONFIG, CMD_INTERVAL_30, CMD_INTERVAL_60,
-    CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES,
-    CMD_LANG_FR, CMD_LANG_JA, CMD_LANG_KO, CMD_LANG_RU, CMD_LANG_TR, CMD_LANG_ZH,
-    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_ALL,
-    CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OFFSET_0, CMD_OFFSET_M10, CMD_OFFSET_M50,
-    CMD_OFFSET_P10, CMD_OFFSET_P50, CMD_OPEN_SETTINGS, CMD_OPEN_UPDATE, CMD_PAUSE_DEVICE_POLL,
-    CMD_PICK_LOW_CMD, CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE,
-    CMD_REPORT_SELECTED_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL,
-    CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_STYLE_RING, CMD_TEST_NOTIFY,
-    CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE,
-    CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_BRAND_COLORS,
-    CMD_TOGGLE_COMPACT, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX,
-    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
-    CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
-    CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_ONLY_LOW_CHARGING_BAR,
-    CMD_TOGGLE_PROBE_UNKNOWN, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND,
-    CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES, CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
+    CMD_DEV_RENAME_MAX, CMD_DEV_THRESH_BASE, CMD_DEV_THRESH_MAX, CMD_DEV_UP_BASE, CMD_DEV_UP_MAX,
+    CMD_EXIT, CMD_EXPORT_CONFIG, CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_FONT_PRESET_MAX,
+    CMD_FULL_TARGET_80, CMD_FULL_TARGET_90, CMD_FULL_TARGET_100, CMD_IMPORT_CONFIG,
+    CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO,
+    CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_FR, CMD_LANG_JA, CMD_LANG_KO, CMD_LANG_RU,
+    CMD_LANG_TR, CMD_LANG_ZH, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20,
+    CMD_LOW_THRESH_30, CMD_MONITOR_ALL, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OFFSET_0,
+    CMD_OFFSET_M10, CMD_OFFSET_M50, CMD_OFFSET_P10, CMD_OFFSET_P50, CMD_OPEN_SETTINGS,
+    CMD_OPEN_UPDATE, CMD_PAUSE_DEVICE_POLL, CMD_PICK_LOW_CMD, CMD_PICK_SOUND, CMD_POS_LEFT,
+    CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE, CMD_REPORT_SELECTED_DEVICE, CMD_SCALE_LARGE,
+    CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT,
+    CMD_STYLE_RING, CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT,
+    CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
+    CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_CONNECT_NOTIFY,
+    CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY,
+    CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY,
+    CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY,
+    CMD_TOGGLE_ONLY_LOW_CHARGING_BAR, CMD_TOGGLE_PROBE_UNKNOWN, CMD_TOGGLE_QUIET_GAMES,
+    CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES,
+    CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
     InstallResult, UpdateCheckResult, UpdateInfo, apply_staged_update, check_for_update,
@@ -205,6 +205,8 @@ struct AppState {
     last_balloon_release_url: Option<String>,
     last_poll_completed: Instant,
     bt_idle: providers::bluetooth::BtGamepadIdleTracker,
+    last_exported_json: Option<String>,
+    status_export_removed: bool,
 }
 
 struct HostState {
@@ -557,6 +559,8 @@ impl AppState {
             &visible,
             &updated,
             self.config.export_status_json && updated != "--:--:--",
+            &mut self.last_exported_json,
+            &mut self.status_export_removed,
         );
         if let Some(ref mut bar) = self.bar {
             let bar_devs = bar_devices_for(&visible, &self.config);
@@ -810,14 +814,26 @@ pub(crate) fn devices_to_json(devices: &[DeviceBattery], updated: &str) -> Strin
     out
 }
 
-fn update_status_export(devices: &[DeviceBattery], updated: &str, enabled: bool) {
+fn update_status_export(
+    devices: &[DeviceBattery],
+    updated: &str,
+    enabled: bool,
+    last_json: &mut Option<String>,
+    removed: &mut bool,
+) {
     let Some(path) = config::config_path().map(|path| path.with_file_name("status.json")) else {
         return;
     };
     if enabled {
-        let _ = config::write_atomic(&path, devices_to_json(devices, updated).as_bytes());
-    } else {
+        let json = devices_to_json(devices, updated);
+        if last_json.as_deref() != Some(json.as_str()) {
+            let _ = config::write_atomic(&path, json.as_bytes());
+            *last_json = Some(json);
+            *removed = false;
+        }
+    } else if last_json.take().is_some() || !*removed {
         let _ = std::fs::remove_file(path);
+        *removed = true;
     }
 }
 
@@ -885,7 +901,11 @@ fn run_cli_probe(as_json: bool) {
     let cfg = load_cli_config();
     let mut poller = DevicePoller::new_ephemeral();
     let t0 = Instant::now();
-    let devs = poller.poll_all_with_options(false, &cfg.paused_devices);
+    let devs = poller.poll_all_with_flags(
+        cfg.show_system_battery,
+        cfg.probe_unknown_devices,
+        &cfg.paused_devices,
+    );
     if as_json {
         print!("{}", devices_to_json(&devs, &local_time_hms()));
         return;
@@ -1144,6 +1164,8 @@ fn main() {
             last_balloon_release_url: startup_release_url,
             last_poll_completed: Instant::now() - Duration::from_secs(60),
             bt_idle: providers::bluetooth::BtGamepadIdleTracker::new(),
+            last_exported_json: None,
+            status_export_removed: false,
         };
 
         if version_changed || app.config.autostart_initialized != was_initialized {
@@ -1334,7 +1356,9 @@ fn main() {
         }
 
         poll_stop.store(true, Ordering::Relaxed);
-        update_status_export(&[], "", false);
+        let mut exit_json = None;
+        let mut exit_removed = false;
+        update_status_export(&[], "", false, &mut exit_json, &mut exit_removed);
         sync_global_hotkey(hwnd, false);
         KillTimer(hwnd, TIMER_BAR_ANCHOR);
         KillTimer(hwnd, TIMER_BAR_SETTLE);
@@ -1647,7 +1671,11 @@ fn dispatch_host_message(
                 }
                 let alive = app.bar.as_ref().is_some_and(|b| b.is_alive());
                 if !alive && app.config.show_taskbar_bar {
-                    app.bar = TaskbarWidget::new(hwnd, true);
+                    if let Some(bar) = TaskbarWidget::new(hwnd, true) {
+                        app.bar = Some(bar);
+                        app.apply_latest_to_ui();
+                    }
+                } else if app.bar.as_ref().is_some_and(|b| b.has_dead_extra_bars()) {
                     app.apply_latest_to_ui();
                 } else if let Some(ref mut bar) = app.bar {
                     bar.tick_anchor();

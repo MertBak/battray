@@ -13,9 +13,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, ES_AUTOHSCROLL, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, IDC_ARROW, IsDialogMessageW, LoadCursorW,
-    PostQuitMessage, RegisterClassW, SW_SHOW, SetWindowLongPtrW, ShowWindow, TranslateMessage,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFONT, WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    PostQuitMessage, RegisterClassW, SPI_GETWORKAREA, SW_SHOW, SetWindowLongPtrW, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_SETFONT,
+    WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP,
+    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::config::sanitize_alias;
@@ -143,8 +144,21 @@ pub fn prompt_device_rename(
         let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
         let mut mi: MONITORINFO = zeroed();
         mi.cbSize = size_of::<MONITORINFO>() as u32;
-        GetMonitorInfoW(hmon, &mut mi);
-        let wa: RECT = mi.rcWork;
+        let wa: RECT = if GetMonitorInfoW(hmon, &mut mi) != 0 {
+            mi.rcWork
+        } else {
+            let mut work: RECT = zeroed();
+            if SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0) != 0 {
+                work
+            } else {
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: dlg_w + s(48),
+                    bottom: dlg_h + s(48),
+                }
+            }
+        };
         let (x, y) = compute_dialog_pos(wa, pt, dlg_w, dlg_h, s(12));
 
         let title_w = to_wide(title);
@@ -240,17 +254,13 @@ pub fn prompt_device_rename(
             );
         }
 
-        let mut state = Box::new(DialogState {
+        let state_ptr = Box::into_raw(Box::new(DialogState {
             edit_hwnd,
             done: false,
             accepted: false,
             result_text: String::new(),
-        });
-        SetWindowLongPtrW(
-            dlg_hwnd,
-            GWLP_USERDATA,
-            (&mut *state as *mut DialogState) as isize,
-        );
+        }));
+        SetWindowLongPtrW(dlg_hwnd, GWLP_USERDATA, state_ptr as isize);
 
         if !owner.is_null() {
             EnableWindow(owner, 0);
@@ -267,7 +277,7 @@ pub fn prompt_device_rename(
         let mut msg = zeroed();
         let mut quit_code: Option<i32> = None;
         loop {
-            if state.done {
+            if (*state_ptr).done {
                 break;
             }
             let gm = GetMessageW(&mut msg, null_mut(), 0, 0);
@@ -289,6 +299,7 @@ pub fn prompt_device_rename(
         }
         SetWindowLongPtrW(dlg_hwnd, GWLP_USERDATA, 0);
         DestroyWindow(dlg_hwnd);
+        let state = Box::from_raw(state_ptr);
         if !hfont.is_null() {
             DeleteObject(hfont);
         }

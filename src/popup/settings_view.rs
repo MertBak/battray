@@ -52,11 +52,16 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 right: row_rc.right - s(56),
                 bottom: row_rc.bottom,
             };
+            let enabled = cmd_id != 0;
             draw_text(
                 hdc,
                 label,
                 &mut l_rc,
-                theme.text_primary,
+                if enabled {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                },
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             let sw_rc = RECT {
@@ -65,14 +70,32 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 right: row_rc.right - s(8),
                 bottom: row_rc.bottom - s(4),
             };
-            let hov = if cmd_id != 0 {
+            let hov = if enabled {
                 hover.amount(HoverTarget::SettingItem(push_hit(
                     hits, row_rc, cmd_id, false,
                 )))
             } else {
                 0.0
             };
-            draw_fluent_toggle(hdc, &sw_rc, is_on, hov, theme, s);
+            if enabled {
+                draw_fluent_toggle(hdc, &sw_rc, is_on, hov, theme, s);
+            } else {
+                draw_round_box(hdc, &sw_rc, s(18), theme.pill_bg, Some(theme.card_border));
+                let knob_d = s(12);
+                let kx = if is_on {
+                    sw_rc.right - s(4) - knob_d
+                } else {
+                    sw_rc.left + s(4)
+                };
+                let ky = sw_rc.top + (sw_rc.bottom - sw_rc.top - knob_d) / 2;
+                let knob_rc = RECT {
+                    left: kx,
+                    top: ky,
+                    right: kx + knob_d,
+                    bottom: ky + knob_d,
+                };
+                draw_round_box(hdc, &knob_rc, knob_d, theme.text_muted, None);
+            }
         }
     }
 }
@@ -228,6 +251,27 @@ pub(super) unsafe fn paint_settings_view(
             SettingsTab::System => paint_system_tab(&ctx, state, y),
         };
 
+        let total_content_h = (content_bottom + state.scroll_y - body_top).max(1);
+        if state.max_scroll_y > 0 {
+            let track_top = body_top + s(6);
+            let track_bot = (body_bottom - s(6)).max(track_top + s(24));
+            let track_h = (track_bot - track_top).max(s(24));
+            let viewport_h = (body_bottom - body_top).max(1);
+            let thumb_h = ((viewport_h as f32 / total_content_h as f32) * track_h as f32)
+                .round()
+                .clamp(s(20) as f32, track_h as f32) as i32;
+            let travel = (track_h - thumb_h).max(1);
+            let thumb_y = track_top
+                + ((state.scroll_y as f32 / state.max_scroll_y as f32) * travel as f32).round()
+                    as i32;
+            let sb_rc = RECT {
+                left: w - s(6),
+                top: thumb_y,
+                right: w - s(3),
+                bottom: thumb_y + thumb_h,
+            };
+            draw_round_box(mem_dc, &sb_rc, s(3), theme.text_muted, None);
+        }
         RestoreDC(mem_dc, saved_dc);
         // Keep hit boxes in the visible portion of the scrollable settings.
         for hit in &mut state.setting_hits {
@@ -672,15 +716,15 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             );
             let d = s(18);
             let mut rx = row_rc.right - s(8);
-            let auto_rgb = resolve_accent_rgb(AccentPref::Auto, theme.light);
-            for (cmd, apref, (sr, sg, sb)) in [
-                (CMD_ACCENT_ROSE, AccentPref::Rose, (251u8, 113u8, 133u8)),
-                (CMD_ACCENT_ORANGE, AccentPref::Orange, (251, 146, 60)),
-                (CMD_ACCENT_GREEN, AccentPref::Green, (74, 222, 128)),
-                (CMD_ACCENT_PURPLE, AccentPref::Purple, (167, 139, 250)),
-                (CMD_ACCENT_CYAN, AccentPref::Cyan, (56, 189, 248)),
-                (CMD_ACCENT_AUTO, AccentPref::Auto, auto_rgb),
+            for (cmd, apref) in [
+                (CMD_ACCENT_ROSE, AccentPref::Rose),
+                (CMD_ACCENT_ORANGE, AccentPref::Orange),
+                (CMD_ACCENT_GREEN, AccentPref::Green),
+                (CMD_ACCENT_PURPLE, AccentPref::Purple),
+                (CMD_ACCENT_CYAN, AccentPref::Cyan),
+                (CMD_ACCENT_AUTO, AccentPref::Auto),
             ] {
+                let (sr, sg, sb) = resolve_accent_rgb(apref, theme.light);
                 let pr = RECT {
                     left: rx - d,
                     top: row_rc.top + (row_rc.bottom - row_rc.top - d) / 2,
@@ -824,7 +868,7 @@ unsafe fn paint_position_and_monitor<S: Fn(i32) -> i32>(
                 s_tr.pos_label,
                 &mut l_rc,
                 theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             SelectObject(mem_dc, font_pill);
             let pw = s(54);
@@ -955,11 +999,15 @@ unsafe fn paint_position_and_monitor<S: Fn(i32) -> i32>(
                 theme.card_bg,
                 Some(theme.card_border),
             );
+            let gap = s(4);
+            let right = row_rc.right - s(8);
+            let left = (row_rc.left + s(110)).min(right - s(96));
+            let bw = (right - left - 3 * gap) / 4;
             SelectObject(mem_dc, font_row);
             let mut l_rc = RECT {
                 left: row_rc.left + s(10),
                 top: row_rc.top,
-                right: row_rc.right - s(160),
+                right: (left - s(6)).max(row_rc.left + s(10)),
                 bottom: row_rc.top + s(30),
             };
             draw_text(
@@ -967,13 +1015,9 @@ unsafe fn paint_position_and_monitor<S: Fn(i32) -> i32>(
                 s_tr.monitor_label,
                 &mut l_rc,
                 theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             SelectObject(mem_dc, font_pill);
-            let gap = s(4);
-            let right = row_rc.right - s(8);
-            let left = (row_rc.left + s(110)).min(right - s(96));
-            let bw = (right - left - 3 * gap) / 4;
             // Pill 0: "All" monitors
             {
                 let pr = RECT {

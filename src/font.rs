@@ -49,7 +49,10 @@ pub fn choose_family(owner: HWND, current: &str) -> Option<String> {
         log_font.lfHeight = -13;
         log_font.lfWeight = 400;
         log_font.lfCharSet = 1; // DEFAULT_CHARSET
-        for (dest, unit) in log_font.lfFaceName.iter_mut().zip(current.encode_utf16()) {
+        for (dest, unit) in log_font.lfFaceName[..LF_FACESIZE as usize - 1]
+            .iter_mut()
+            .zip(current.encode_utf16())
+        {
             *dest = unit;
         }
         let mut dialog: CHOOSEFONTW = zeroed();

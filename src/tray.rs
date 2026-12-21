@@ -38,7 +38,12 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 fn sanitize_shell_arg(value: &str) -> String {
     value
         .chars()
-        .filter(|&c| !matches!(c, '&' | '|' | '<' | '>' | '^' | '%' | '"' | '\r' | '\n'))
+        .filter(|&c| {
+            !matches!(
+                c,
+                '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | '\r' | '\n'
+            )
+        })
         .collect()
 }
 
@@ -49,6 +54,17 @@ pub(crate) fn expand_low_battery_command(template: &str, dev: &DeviceBattery, pc
         .replace("{device}", &safe_name)
         .replace("{percent}", &pct.to_string())
         .replace("{id}", &safe_id)
+}
+
+fn format_cmd_c_bat_arg(script_path: &str, dev: &DeviceBattery, pct: u8) -> String {
+    let safe_name = sanitize_shell_arg(&dev.name);
+    let safe_id = sanitize_shell_arg(&dev.id);
+    format!("\"\"{script_path}\" \"{safe_name}\" {pct} \"{safe_id}\"\"")
+}
+
+fn format_cmd_c_template_arg(template: &str, dev: &DeviceBattery, pct: u8) -> String {
+    let expanded = expand_low_battery_command(template, dev, pct);
+    format!("\"{expanded}\"")
 }
 
 pub fn run_low_battery_command(template: &str, dev: &DeviceBattery, pct: u8) {
@@ -86,7 +102,7 @@ pub fn run_low_battery_command(template: &str, dev: &DeviceBattery, pct: u8) {
             }
             "bat" | "cmd" => {
                 let mut c = Command::new("cmd.exe");
-                c.args(["/C", trimmed, &dev.name, &pct_str, &dev.id]);
+                c.arg("/C").raw_arg(format_cmd_c_bat_arg(trimmed, dev, pct));
                 c
             }
             _ => {
@@ -96,9 +112,9 @@ pub fn run_low_battery_command(template: &str, dev: &DeviceBattery, pct: u8) {
             }
         }
     } else {
-        let expanded = expand_low_battery_command(trimmed, dev, pct);
         let mut c = Command::new("cmd.exe");
-        c.args(["/C", &expanded]);
+        c.arg("/C")
+            .raw_arg(format_cmd_c_template_arg(trimmed, dev, pct));
         c
     };
     let _ = cmd
@@ -139,7 +155,6 @@ pub const CMD_REFRESH: u32 = 1001;
 pub const CMD_TOGGLE_BAR: u32 = 1002;
 pub const CMD_TOGGLE_MULTI: u32 = 1003;
 pub const CMD_TOGGLE_NOTIFY: u32 = 1004;
-pub const CMD_TOGGLE_COMPACT: u32 = 1005;
 pub const CMD_OPEN_SETTINGS: u32 = 1006;
 pub const CMD_TOGGLE_FULL_NOTIFY: u32 = 1007;
 pub const CMD_TOGGLE_QUIET_GAMES: u32 = 1008;
@@ -220,7 +235,7 @@ pub const CMD_OFFSET_P50: u32 = 1108;
 pub const CMD_TEST_NOTIFY: u32 = 1109;
 pub const CMD_UNHIDE_ALL_DEVICES: u32 = 1110;
 pub const CMD_FONT_CHOOSE: u32 = 1111;
-pub const CMD_FONT_PRESET_BASE: u32 = 1112;
+pub const CMD_FONT_PRESET_BASE: u32 = 1150;
 pub const CMD_FONT_PRESET_MAX: u32 = CMD_FONT_PRESET_BASE + crate::font::PRESETS.len() as u32 - 1;
 pub const CMD_STYLE_RING: u32 = 1140;
 pub const CMD_TOGGLE_BRAND_COLORS: u32 = 1141;
@@ -240,8 +255,6 @@ pub const CMD_DEV_DOWN_BASE: u32 = 2200;
 pub const CMD_DEV_DOWN_MAX: u32 = 2215;
 pub const CMD_DEV_RENAME_BASE: u32 = 2300;
 pub const CMD_DEV_RENAME_MAX: u32 = 2315;
-pub const CMD_DEV_RESET_NAME_BASE: u32 = 2400;
-pub const CMD_DEV_RESET_NAME_MAX: u32 = 2415;
 pub const CMD_DEV_THRESH_BASE: u32 = 2500;
 pub const CMD_DEV_THRESH_MAX: u32 = 2515;
 pub const CMD_DEV_ICON_BASE: u32 = 2600;
@@ -682,7 +695,9 @@ impl TrayManager {
                     }
                 }
                 let dev_label = to_wide(s.menu_devices);
-                AppendMenuW(hmenu, MF_POPUP, dev_sub as usize, dev_label.as_ptr());
+                if AppendMenuW(hmenu, MF_POPUP, dev_sub as usize, dev_label.as_ptr()) == 0 {
+                    DestroyMenu(dev_sub);
+                }
             }
 
             if checking_updates || installing_update {
@@ -995,8 +1010,15 @@ mod tests {
             expanded,
             "notify.exe --dev \"Fixture\" --pct 15 --id fixture"
         );
-        dev.name = "Mouse & calc|whoami>out".into();
+        dev.name = "Mouse & calc|whoami>out!PATH!".into();
         let sanitized = expand_low_battery_command("run.cmd \"{device}\"", &dev, 15);
-        assert_eq!(sanitized, "run.cmd \"Mouse  calcwhoamiout\"");
+        assert_eq!(sanitized, "run.cmd \"Mouse  calcwhoamioutPATH\"");
+        let bat_arg = format_cmd_c_bat_arg(r"C:\My Scripts\alert.bat", &dev, 15);
+        assert_eq!(
+            bat_arg,
+            "\"\"C:\\My Scripts\\alert.bat\" \"Mouse  calcwhoamioutPATH\" 15 \"fixture\"\""
+        );
+        let tpl_arg = format_cmd_c_template_arg("notify.exe --dev \"{device}\"", &dev, 15);
+        assert_eq!(tpl_arg, "\"notify.exe --dev \"Mouse  calcwhoamioutPATH\"\"");
     }
 }

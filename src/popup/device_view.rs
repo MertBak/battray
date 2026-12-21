@@ -135,18 +135,10 @@ pub(super) unsafe fn paint_devices_view(
         let footer_top = h - s(42);
         state.cards_clip_top = header_h;
         state.cards_clip_bottom = footer_top;
-        state.card_pin_rects.clear();
-        state.painted_device_ids.clear();
+        state.card_hits.clear();
         state.detail_hits.clear();
         state.chart_range_rect = None;
         state.chart_rect = None;
-        state.card_icon_rects.clear();
-        state.card_up_rects.clear();
-        state.card_down_rects.clear();
-        state.card_rename_rects.clear();
-        state.card_thresh_rects.clear();
-        state.card_expand_rects.clear();
-        state.card_hide_rects.clear();
         let card_h = s(92);
         let gap = s(8);
         let dev_count = state.devices.len();
@@ -210,11 +202,14 @@ pub(super) unsafe fn paint_devices_view(
                 };
                 // Only the fixed portion of the card selects/pins the device.
                 // Animated details must not fall through to the pin action.
-                state.card_pin_rects.push(RECT {
-                    bottom: card_rc.top + card_h,
-                    ..card_rc
-                });
-                state.painted_device_ids.push(dev.id.clone());
+                let mut hit = CardHitRects {
+                    device_id: dev.id.clone(),
+                    pin: RECT {
+                        bottom: card_rc.top + card_h,
+                        ..card_rc
+                    },
+                    ..Default::default()
+                };
 
                 let is_pinned = pinned_id == Some(dev.id.as_str());
                 let hover_amount = hover.amount_for(|target| {
@@ -269,9 +264,7 @@ pub(super) unsafe fn paint_devices_view(
                     None
                 };
                 draw_round_box(mem_dc, &icon_box, s(8), badge_bg, icon_border);
-                state
-                    .card_icon_rects
-                    .push(dev.has_stable_identity().then_some(icon_box));
+                hit.icon = dev.has_stable_identity().then_some(icon_box);
                 draw_device_glyph(
                     mem_dc,
                     (icon_box.left + icon_box.right) / 2,
@@ -407,41 +400,43 @@ pub(super) unsafe fn paint_devices_view(
                 draw_round_box(mem_dc, &bar_rc, s(6), theme.track_bg, None);
                 if let Some(p) = dev.percent {
                     let full_w = bar_rc.right - bar_rc.left;
-                    let fill_w = (((p as f32) / 100.0) * (full_w as f32)).round() as i32;
-                    let fill_w = fill_w.clamp(s(6), full_w);
-                    let fill_rc = RECT {
-                        left: bar_rc.left,
-                        top: bar_rc.top,
-                        right: bar_rc.left + fill_w,
-                        bottom: bar_rc.bottom,
-                    };
-                    draw_round_box(mem_dc, &fill_rc, s(6), bar_color, None);
-                    if dev.is_charging()
-                        && let Some(progress) = charge_progress(state.motion_started)
-                    {
-                        let band = s(34).max(6);
-                        let start = fill_rc.left - band
-                            + ((fill_w + band) as f32 * progress).round() as i32;
-                        for (segment, brightness) in
-                            [0.22, 0.52, 0.85, 0.52, 0.22].into_iter().enumerate()
+                    if full_w > 0 {
+                        let fill_w = (((p as f32) / 100.0) * (full_w as f32)).round() as i32;
+                        let fill_w = fill_w.clamp(s(6).min(full_w), full_w);
+                        let fill_rc = RECT {
+                            left: bar_rc.left,
+                            top: bar_rc.top,
+                            right: bar_rc.left + fill_w,
+                            bottom: bar_rc.bottom,
+                        };
+                        draw_round_box(mem_dc, &fill_rc, s(6), bar_color, None);
+                        if dev.is_charging()
+                            && let Some(progress) = charge_progress(state.motion_started)
                         {
-                            let left = (start + band * segment as i32 / 5).max(fill_rc.left);
-                            let right =
-                                (start + band * (segment as i32 + 1) / 5).min(fill_rc.right);
-                            if right > left {
-                                let shine = RECT {
-                                    left,
-                                    right,
-                                    top: fill_rc.top,
-                                    bottom: fill_rc.bottom,
-                                };
-                                draw_round_box(
-                                    mem_dc,
-                                    &shine,
-                                    s(3),
-                                    blend_color(bar_color, rgb(255, 255, 255), brightness),
-                                    None,
-                                );
+                            let band = s(34).max(6);
+                            let start = fill_rc.left - band
+                                + ((fill_w + band) as f32 * progress).round() as i32;
+                            for (segment, brightness) in
+                                [0.22, 0.52, 0.85, 0.52, 0.22].into_iter().enumerate()
+                            {
+                                let left = (start + band * segment as i32 / 5).max(fill_rc.left);
+                                let right =
+                                    (start + band * (segment as i32 + 1) / 5).min(fill_rc.right);
+                                if right > left {
+                                    let shine = RECT {
+                                        left,
+                                        right,
+                                        top: fill_rc.top,
+                                        bottom: fill_rc.bottom,
+                                    };
+                                    draw_round_box(
+                                        mem_dc,
+                                        &shine,
+                                        s(3),
+                                        blend_color(bar_color, rgb(255, 255, 255), brightness),
+                                        None,
+                                    );
+                                }
                             }
                         }
                     }
@@ -498,141 +493,133 @@ pub(super) unsafe fn paint_devices_view(
                 };
                 // Quick actions (Rename, Down, Up)
                 let btn_sz = s(20);
-                let ren_rc = RECT {
-                    left: card_rc.right - s(12) - btn_sz,
-                    top: card_rc.top + s(68),
-                    right: card_rc.right - s(12),
-                    bottom: card_rc.top + s(68) + btn_sz,
-                };
-                draw_hover_box(
-                    mem_dc,
-                    &ren_rc,
-                    s(4),
-                    fill,
-                    theme.btn_hover,
-                    hover.amount(HoverTarget::CardRename(idx)),
-                );
-                let mut r_txt = ren_rc;
-                draw_text(
-                    mem_dc,
-                    "✎",
-                    &mut r_txt,
-                    theme.text_muted,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-                state
-                    .card_rename_rects
-                    .push(dev.has_stable_identity().then_some(ren_rc));
+                let btn_top = card_rc.top + s(68);
+                let btn_bottom = btn_top + btn_sz;
+                let mut cursor_right = card_rc.right - s(12);
+                let stable = dev.has_stable_identity();
 
-                if dev.has_stable_identity() && idx + 1 < dev_count {
-                    let dn_rc = RECT {
-                        left: ren_rc.left - s(2) - btn_sz,
-                        top: ren_rc.top,
-                        right: ren_rc.left - s(2),
-                        bottom: ren_rc.bottom,
+                if stable {
+                    let ren_rc = RECT {
+                        left: cursor_right - btn_sz,
+                        top: btn_top,
+                        right: cursor_right,
+                        bottom: btn_bottom,
                     };
                     draw_hover_box(
                         mem_dc,
-                        &dn_rc,
+                        &ren_rc,
                         s(4),
                         fill,
                         theme.btn_hover,
-                        hover.amount(HoverTarget::CardDown(idx)),
+                        hover.amount(HoverTarget::CardRename(idx)),
                     );
-                    let mut d_txt = dn_rc;
+                    let mut r_txt = ren_rc;
                     draw_text(
                         mem_dc,
-                        "↓",
-                        &mut d_txt,
+                        "✎",
+                        &mut r_txt,
                         theme.text_muted,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                     );
-                    state.card_down_rects.push(Some(dn_rc));
-                } else {
-                    state.card_down_rects.push(None);
-                }
+                    hit.rename = Some(ren_rc);
+                    cursor_right = ren_rc.left - s(2);
 
-                if idx > 0 {
-                    let prev_left = state
-                        .card_down_rects
-                        .last()
-                        .and_then(|o| o.map(|r| r.left))
-                        .unwrap_or(ren_rc.left);
-                    let up_rc = RECT {
-                        left: prev_left - s(2) - btn_sz,
-                        top: ren_rc.top,
-                        right: prev_left - s(2),
-                        bottom: ren_rc.bottom,
+                    if idx + 1 < dev_count {
+                        let dn_rc = RECT {
+                            left: cursor_right - btn_sz,
+                            top: btn_top,
+                            right: cursor_right,
+                            bottom: btn_bottom,
+                        };
+                        draw_hover_box(
+                            mem_dc,
+                            &dn_rc,
+                            s(4),
+                            fill,
+                            theme.btn_hover,
+                            hover.amount(HoverTarget::CardDown(idx)),
+                        );
+                        let mut d_txt = dn_rc;
+                        draw_text(
+                            mem_dc,
+                            "↓",
+                            &mut d_txt,
+                            theme.text_muted,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+                        hit.down = Some(dn_rc);
+                        cursor_right = dn_rc.left - s(2);
+                    }
+
+                    if idx > 0 {
+                        let up_rc = RECT {
+                            left: cursor_right - btn_sz,
+                            top: btn_top,
+                            right: cursor_right,
+                            bottom: btn_bottom,
+                        };
+                        draw_hover_box(
+                            mem_dc,
+                            &up_rc,
+                            s(4),
+                            fill,
+                            theme.btn_hover,
+                            hover.amount(HoverTarget::CardUp(idx)),
+                        );
+                        let mut u_txt = up_rc;
+                        draw_text(
+                            mem_dc,
+                            "↑",
+                            &mut u_txt,
+                            theme.text_muted,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+                        hit.up = Some(up_rc);
+                        cursor_right = up_rc.left - s(2);
+                    }
+
+                    // Per-device alert threshold pill (left of Up/Down/Rename)
+                    let th_w = s(32);
+                    let th_rc = RECT {
+                        left: cursor_right - s(2) - th_w,
+                        top: btn_top + s(1),
+                        right: cursor_right - s(2),
+                        bottom: btn_bottom - s(1),
                     };
-                    draw_hover_box(
-                        mem_dc,
-                        &up_rc,
-                        s(4),
-                        fill,
-                        theme.btn_hover,
-                        hover.amount(HoverTarget::CardUp(idx)),
-                    );
-                    let mut u_txt = up_rc;
+                    let is_custom_th = state.config.device_thresholds.contains_key(&dev.id);
+                    let th_val = state.config.low_threshold_for(&dev.id);
+                    let th_bg = if is_custom_th {
+                        theme.pill_active_bg
+                    } else {
+                        blend_color(
+                            theme.pill_bg,
+                            theme.btn_hover,
+                            hover.amount(HoverTarget::CardThresh(idx)),
+                        )
+                    };
+                    let th_fg = if is_custom_th {
+                        theme.pill_active_fg
+                    } else {
+                        theme.text_muted
+                    };
+                    draw_round_box(mem_dc, &th_rc, s(5), th_bg, None);
+                    let mut th_txt = th_rc;
                     draw_text(
                         mem_dc,
-                        "↑",
-                        &mut u_txt,
-                        theme.text_muted,
+                        &format_percent(th_val),
+                        &mut th_txt,
+                        th_fg,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                     );
-                    state.card_up_rects.push(Some(up_rc));
-                } else {
-                    state.card_up_rects.push(None);
+                    hit.thresh = Some(th_rc);
+                    cursor_right = th_rc.left - s(4);
                 }
-
-                // Per-device alert threshold pill (left of Up/Down/Rename)
-                let leftmost = state
-                    .card_up_rects
-                    .last()
-                    .and_then(|o| o.map(|r| r.left))
-                    .or_else(|| state.card_down_rects.last().and_then(|o| o.map(|r| r.left)))
-                    .unwrap_or(ren_rc.left);
-                let th_w = s(32);
-                let th_rc = RECT {
-                    left: leftmost - s(4) - th_w,
-                    top: ren_rc.top + s(1),
-                    right: leftmost - s(4),
-                    bottom: ren_rc.bottom - s(1),
-                };
-                let is_custom_th = state.config.device_thresholds.contains_key(&dev.id);
-                let th_val = state.config.low_threshold_for(&dev.id);
-                let th_bg = if is_custom_th {
-                    theme.pill_active_bg
-                } else {
-                    blend_color(
-                        theme.pill_bg,
-                        theme.btn_hover,
-                        hover.amount(HoverTarget::CardThresh(idx)),
-                    )
-                };
-                let th_fg = if is_custom_th {
-                    theme.pill_active_fg
-                } else {
-                    theme.text_muted
-                };
-                draw_round_box(mem_dc, &th_rc, s(5), th_bg, None);
-                let mut th_txt = th_rc;
-                draw_text(
-                    mem_dc,
-                    &format_percent(th_val),
-                    &mut th_txt,
-                    th_fg,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-                state
-                    .card_thresh_rects
-                    .push(dev.has_stable_identity().then_some(th_rc));
 
                 let exp_rc = RECT {
-                    left: th_rc.left - s(4) - btn_sz,
-                    top: ren_rc.top,
-                    right: th_rc.left - s(4),
-                    bottom: ren_rc.bottom,
+                    left: cursor_right - btn_sz,
+                    top: btn_top,
+                    right: cursor_right,
+                    bottom: btn_bottom,
                 };
                 draw_hover_box(
                     mem_dc,
@@ -654,37 +641,40 @@ pub(super) unsafe fn paint_devices_view(
                     },
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                 );
-                state.card_expand_rects.push(Some(exp_rc));
+                hit.expand = Some(exp_rc);
+                let mut leftmost_left = exp_rc.left;
 
-                let hide_rc = RECT {
-                    left: exp_rc.left - s(2) - btn_sz,
-                    top: ren_rc.top,
-                    right: exp_rc.left - s(2),
-                    bottom: ren_rc.bottom,
-                };
-                draw_hover_box(
-                    mem_dc,
-                    &hide_rc,
-                    s(4),
-                    fill,
-                    theme.btn_hover,
-                    hover.amount(HoverTarget::CardHide(idx)),
-                );
-                let mut h_txt = hide_rc;
-                draw_text(
-                    mem_dc,
-                    "✕",
-                    &mut h_txt,
-                    if state.hover == HoverTarget::CardHide(idx) {
-                        rgb(248, 113, 113)
-                    } else {
-                        theme.text_muted
-                    },
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
-                state
-                    .card_hide_rects
-                    .push(dev.has_stable_identity().then_some(hide_rc));
+                if stable {
+                    let hide_rc = RECT {
+                        left: exp_rc.left - s(2) - btn_sz,
+                        top: btn_top,
+                        right: exp_rc.left - s(2),
+                        bottom: btn_bottom,
+                    };
+                    draw_hover_box(
+                        mem_dc,
+                        &hide_rc,
+                        s(4),
+                        fill,
+                        theme.btn_hover,
+                        hover.amount(HoverTarget::CardHide(idx)),
+                    );
+                    let mut h_txt = hide_rc;
+                    draw_text(
+                        mem_dc,
+                        "✕",
+                        &mut h_txt,
+                        if state.hover == HoverTarget::CardHide(idx) {
+                            rgb(248, 113, 113)
+                        } else {
+                            theme.text_muted
+                        },
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                    hit.hide = Some(hide_rc);
+                    leftmost_left = hide_rc.left;
+                }
+                state.card_hits.push(hit);
 
                 // Meta row spans up to the leftmost quick action so long localized
                 // strings get the whole remaining width instead of a fixed guess.
@@ -692,14 +682,15 @@ pub(super) unsafe fn paint_devices_view(
                     let mut meta_rc = RECT {
                         left: card_rc.left + s(12),
                         top: card_rc.top + s(68),
-                        right: hide_rc.left - s(6),
+                        right: leftmost_left - s(6),
                         bottom: card_rc.top + s(88),
                     };
                     draw_text_fitted(
                         mem_dc,
-                        &state.config.ui_font,
+                        &ui_font,
                         s(11),
                         FW_NORMAL as i32,
+                        s(META_SHRINK_FLOOR_PX),
                         &meta,
                         &mut meta_rc,
                         theme.text_muted,
@@ -719,7 +710,7 @@ pub(super) unsafe fn paint_devices_view(
                             card_h,
                             ready,
                             show_week: state.show_week,
-                            ui_font: &state.config.ui_font,
+                            ui_font: &ui_font,
                             hover_target: state.hover,
                             bar_color,
                             div_brush,
@@ -904,6 +895,7 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
                 ui_font,
                 s(11),
                 FW_NORMAL as i32,
+                s(META_SHRINK_FLOOR_PX),
                 &chart_sample_label(at, percent, now),
                 &mut sample_rc,
                 theme.text_primary,

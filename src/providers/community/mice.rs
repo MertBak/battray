@@ -1,4 +1,3 @@
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::hid_util::{HidDeviceEntry, HidHandle};
@@ -229,7 +228,9 @@ pub(super) fn poll_endgame_gear(entry: &HidDeviceEntry) -> Option<DeviceBattery>
     if !handle.set_feature(&req) {
         return None;
     }
-    thread::sleep(Duration::from_millis(200));
+    if !crate::hid_util::sleep_for_poll(200) {
+        return None;
+    }
 
     let mut resp = vec![0u8; len];
     for attempt in 0..2 {
@@ -258,7 +259,9 @@ pub(super) fn poll_endgame_gear(entry: &HidDeviceEntry) -> Option<DeviceBattery>
             // Retry once if status byte was 0x03 (busy)
             let s_idx = usize::from(resp.first() == Some(&0x00)) + 1;
             if attempt == 0 && resp.get(s_idx) == Some(&0x03) {
-                thread::sleep(Duration::from_millis(180));
+                if !crate::hid_util::sleep_for_poll(180) {
+                    break;
+                }
                 continue;
             }
         }

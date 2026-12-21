@@ -78,6 +78,34 @@ const TIP_CLASS_NAME: &str = "BatTrayHoverTipClass";
 
 use crate::to_wide;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BarGeometry {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct BarAppearance {
+    light: bool,
+    style: TaskbarStyle,
+    scale: TaskbarScale,
+    effective_scale_pct: i32,
+    has_backdrop: bool,
+    dock_edge: DockEdge,
+    pill_bg: bool,
+    glass_effect: bool,
+    monochrome: bool,
+    brand_colors: bool,
+    low_thresh: u8,
+    position: TaskbarPosition,
+    offset_px: i32,
+    monitor: u8,
+    ui_font: String,
+    dpi: u32,
+}
+
 struct BarState {
     owner_hwnd: HWND,
     docked_parent: HWND,
@@ -107,31 +135,15 @@ struct BarState {
     hovered_chip: Option<usize>,
     tracking_mouse: bool,
     chip_rects: Vec<RECT>,
-    last_w: i32,
-    last_h: i32,
-    last_x: i32,
-    last_y: i32,
-    last_light: bool,
-    last_style: TaskbarStyle,
-    last_monochrome: bool,
-    last_brand_colors: bool,
-    last_low_thresh: u8,
-    last_position: TaskbarPosition,
-    last_offset_px: i32,
-    last_monitor: u8,
-    last_scale: TaskbarScale,
-    last_effective_scale_pct: i32,
-    last_has_backdrop: bool,
-    last_dock_edge: DockEdge,
-    last_pill_bg: bool,
-    last_glass_effect: bool,
+    last_geom: Option<BarGeometry>,
+    last_appearance: Option<BarAppearance>,
     tip_hwnd: HWND,
     tip_visible: bool,
 }
 
 pub struct TaskbarWidget {
     pub hwnd: HWND,
-    state: Box<BarState>,
+    state: *const std::cell::RefCell<BarState>,
     extra_bars: Vec<TaskbarWidget>,
 }
 
@@ -212,7 +224,7 @@ impl TaskbarWidget {
                 null_mut(),
             );
 
-            let mut state = Box::new(BarState {
+            let state = Box::into_raw(Box::new(std::cell::RefCell::new(BarState {
                 owner_hwnd,
                 docked_parent,
                 devices: Vec::new(),
@@ -241,29 +253,13 @@ impl TaskbarWidget {
                 hovered_chip: None,
                 tracking_mouse: false,
                 chip_rects: Vec::new(),
-                last_w: 0,
-                last_h: 0,
-                last_x: i32::MIN,
-                last_y: i32::MIN,
-                last_light: is_system_light_theme(),
-                last_style: TaskbarStyle::Full,
-                last_monochrome: false,
-                last_brand_colors: false,
-                last_low_thresh: 20,
-                last_position: TaskbarPosition::Right,
-                last_offset_px: 0,
-                last_monitor: monitor_idx,
-                last_scale: TaskbarScale::Normal,
-                last_effective_scale_pct: 100,
-                last_has_backdrop: true,
-                last_dock_edge: DockEdge::Bottom,
-                last_pill_bg: true,
-                last_glass_effect: false,
+                last_geom: None,
+                last_appearance: None,
                 tip_hwnd,
                 tip_visible: false,
-            });
+            })));
 
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut BarState) as isize);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
 
             Some(Self {
                 hwnd,
@@ -277,18 +273,24 @@ impl TaskbarWidget {
         !self.hwnd.is_null() && unsafe { IsWindow(self.hwnd) != 0 }
     }
 
+    pub fn has_dead_extra_bars(&self) -> bool {
+        self.extra_bars.iter().any(|b| !b.is_alive())
+    }
+
     pub fn update(&mut self, config: &AppConfig, devices: &[DeviceBattery]) {
+        let snapshot = AnchorSnapshot::capture();
         if config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL {
-            self.update_single(config, devices, 0);
-            let target_extra = taskbar_monitor_count().min(8).saturating_sub(1);
+            self.update_single(config, devices, 0, &snapshot, false);
+            let target_extra = snapshot.monitor_count().min(8).saturating_sub(1);
             self.extra_bars.retain(|b| b.is_alive());
             while self.extra_bars.len() > target_extra {
                 self.extra_bars.pop();
             }
             while self.extra_bars.len() < target_extra {
                 let mon_idx = (self.extra_bars.len() + 1) as u8;
+                let owner_hwnd = unsafe { (*self.state).borrow().owner_hwnd };
                 if let Some(bar) =
-                    Self::new_for_monitor(self.state.owner_hwnd, config.show_taskbar_bar, mon_idx)
+                    Self::new_for_monitor(owner_hwnd, config.show_taskbar_bar, mon_idx)
                 {
                     self.extra_bars.push(bar);
                 } else {
@@ -296,152 +298,144 @@ impl TaskbarWidget {
                 }
             }
             for (i, extra) in self.extra_bars.iter_mut().enumerate() {
-                extra.update_single(config, devices, (i + 1) as u8);
+                extra.update_single(config, devices, (i + 1) as u8, &snapshot, true);
             }
         } else {
             self.extra_bars.clear();
-            self.update_single(config, devices, config.taskbar_monitor);
+            self.update_single(config, devices, config.taskbar_monitor, &snapshot, false);
         }
     }
 
-    fn update_single(&mut self, config: &AppConfig, devices: &[DeviceBattery], monitor_idx: u8) {
-        self.state.animations = config.animations;
-        self.state.enabled = config.show_taskbar_bar;
-        self.state.style = config.taskbar_style;
-        self.state.bar_scale = config.taskbar_scale;
-        self.state.ui_font.clone_from(&config.ui_font);
-        self.state.pill_bg = config.taskbar_pill_bg;
-        self.state.glass_effect = config.glass_effect;
-        self.state.monochrome = config.monochrome_bar;
-        self.state.brand_colors = config.brand_colors_bar;
-        self.state.low_battery_threshold = config.low_battery_threshold;
-        self.state
-            .device_thresholds
-            .clone_from(&config.device_thresholds);
-        self.state.position = config.taskbar_position;
-        self.state.offset_px = config.taskbar_offset_px.clamp(
-            -crate::config::TASKBAR_OFFSET_MAX_PX,
-            crate::config::TASKBAR_OFFSET_MAX_PX,
-        );
-        self.state.monitor_idx = monitor_idx;
-
-        self.update_fill_transitions(devices);
-        self.state.device_captions = device_captions(&devices[..devices.len().min(5)]);
-        self.state.devices = devices.to_vec();
-        self.redraw_and_anchor(true);
-        if self.state.visible && !self.state.fill_transitions.is_empty() {
+    fn update_single(
+        &mut self,
+        config: &AppConfig,
+        devices: &[DeviceBattery],
+        monitor_idx: u8,
+        snapshot: &AnchorSnapshot,
+        exact_monitor: bool,
+    ) {
+        let effective_font =
+            crate::rustyfiles_sync::effective_ui_font(&config.ui_font, !is_system_light_theme());
+        {
+            let mut st = unsafe { (*self.state).borrow_mut() };
+            st.animations = config.animations;
+            st.enabled = config.show_taskbar_bar;
+            st.style = config.taskbar_style;
+            st.bar_scale = config.taskbar_scale;
+            st.ui_font = effective_font;
+            st.pill_bg = config.taskbar_pill_bg;
+            st.glass_effect = config.glass_effect;
+            st.monochrome = config.monochrome_bar;
+            st.brand_colors = config.brand_colors_bar;
+            st.low_battery_threshold = config.low_battery_threshold;
+            st.device_thresholds.clone_from(&config.device_thresholds);
+            st.position = config.taskbar_position;
+            st.offset_px = config.taskbar_offset_px.clamp(
+                -crate::config::TASKBAR_OFFSET_MAX_PX,
+                crate::config::TASKBAR_OFFSET_MAX_PX,
+            );
+            st.monitor_idx = monitor_idx;
+            update_fill_transitions(&mut st, devices);
+            st.device_captions = device_captions(&devices[..devices.len().min(5)]);
+            st.devices = devices.to_vec();
+        }
+        self.redraw_and_anchor(true, snapshot, exact_monitor);
+        let (start_fill, tip_idx, tip_hide) = {
+            let st = unsafe { (*self.state).borrow() };
+            let start_fill = st.visible && !st.fill_transitions.is_empty();
+            let tip_idx = if st.tip_visible {
+                st.hovered_chip.filter(|&idx| idx < st.devices.len())
+            } else {
+                None
+            };
+            let tip_hide = st.tip_visible && tip_idx.is_none();
+            (start_fill, tip_idx, tip_hide)
+        };
+        if start_fill {
             if unsafe { SetTimer(self.hwnd, TIMER_FILL, 32, None) } == 0 {
-                self.state.fill_transitions.clear();
-                self.redraw_and_anchor(true);
+                unsafe { (*self.state).borrow_mut() }
+                    .fill_transitions
+                    .clear();
+                self.redraw_and_anchor(true, snapshot, exact_monitor);
             }
         } else {
             unsafe {
                 KillTimer(self.hwnd, TIMER_FILL);
             }
         }
-        if self.state.tip_visible {
-            if let Some(idx) = self.state.hovered_chip
-                && idx < self.state.devices.len()
-            {
-                show_hover_tooltip(self.hwnd, &mut self.state, idx);
-            } else {
-                hide_hover_tooltip(self.hwnd, &mut self.state);
-            }
-        }
-    }
-
-    fn update_fill_transitions(&mut self, devices: &[DeviceBattery]) {
-        let previous = std::mem::take(&mut self.state.fill_transitions);
-        if !self.state.visible
-            || !self.state.enabled
-            || !matches!(self.state.style, TaskbarStyle::Full | TaskbarStyle::Ring)
-            || !self.state.animations.enabled()
-        {
-            return;
-        }
-        let now = Instant::now();
-        for device in devices.iter().take(5).filter(|d| !d.is_inactive()) {
-            let Some(target) = device.percent else {
-                continue;
-            };
-            let Some(old) = self
-                .state
-                .devices
-                .iter()
-                .find(|d| d.id == device.id && !d.is_inactive())
-                .and_then(|d| d.percent)
-            else {
-                continue;
-            };
-            if let Some(transition) = previous
-                .get(&device.id)
-                .copied()
-                .filter(|t| !t.finished(now))
-            {
-                if transition.to == target {
-                    self.state
-                        .fill_transitions
-                        .insert(device.id.clone(), transition);
-                } else {
-                    self.state.fill_transitions.insert(
-                        device.id.clone(),
-                        FillTransition::new(transition.value(now), target, now),
-                    );
-                }
-            } else if old != target {
-                self.state.fill_transitions.insert(
-                    device.id.clone(),
-                    FillTransition::new(f32::from(old), target, now),
-                );
-            }
+        if let Some(idx) = tip_idx {
+            let mut st = unsafe { (*self.state).borrow_mut() };
+            show_hover_tooltip(self.hwnd, &mut st, idx);
+        } else if tip_hide {
+            let mut st = unsafe { (*self.state).borrow_mut() };
+            hide_hover_tooltip(self.hwnd, &mut st);
         }
     }
 
     pub fn tick_anchor(&mut self) {
-        if !self.state.enabled {
+        if !unsafe { (*self.state).borrow() }.enabled {
             return;
         }
-        if self.is_alive() {
-            let light = is_system_light_theme();
-            let theme_changed = light != self.state.last_light;
-            let has_critical = self
-                .state
-                .devices
-                .iter()
-                .take(self.state.layout_count)
-                .any(|d| {
-                    !d.is_charging() && !d.is_inactive() && matches!(d.percent, Some(p) if p <= 10)
-                });
-            let was_pulsing = self.state.pulse_phase;
-            if has_critical && self.state.animations.enabled() {
-                self.state.pulse_phase = !self.state.pulse_phase;
-            } else {
-                self.state.pulse_phase = false;
-            }
-            self.redraw_and_anchor(theme_changed || was_pulsing != self.state.pulse_phase);
-        }
+        let snapshot = AnchorSnapshot::capture();
+        self.tick_anchor_with(&snapshot, false);
         for extra in &mut self.extra_bars {
-            extra.tick_anchor();
+            extra.tick_anchor_with(&snapshot, true);
         }
+    }
+
+    fn tick_anchor_with(&mut self, snapshot: &AnchorSnapshot, exact_monitor: bool) {
+        if !self.is_alive() {
+            return;
+        }
+        let force_redraw = {
+            let mut st = unsafe { (*self.state).borrow_mut() };
+            if !st.enabled {
+                return;
+            }
+            let light = is_system_light_theme();
+            let theme_changed = st.last_appearance.as_ref().is_none_or(|a| a.light != light);
+            let has_critical = st.devices.iter().take(st.layout_count).any(|d| {
+                !d.is_charging() && !d.is_inactive() && matches!(d.percent, Some(p) if p <= 10)
+            });
+            let was_pulsing = st.pulse_phase;
+            if has_critical && st.animations.enabled() {
+                st.pulse_phase = !st.pulse_phase;
+            } else {
+                st.pulse_phase = false;
+            }
+            theme_changed || was_pulsing != st.pulse_phase
+        };
+        self.redraw_and_anchor(force_redraw, snapshot, exact_monitor);
     }
 
     /// Ultra-fast Z-order guard triggered immediately by WinEvent hook.
     pub fn reassert_zorder(&mut self) {
-        self.reassert_zorder_single();
+        let need_snapshot = unsafe { (*self.state).borrow() }.docked_parent.is_null()
+            || self
+                .extra_bars
+                .iter()
+                .any(|b| unsafe { (*b.state).borrow() }.docked_parent.is_null());
+        let snapshot = need_snapshot.then(AnchorSnapshot::capture);
+        self.reassert_zorder_single(snapshot.as_ref(), false);
         for extra in &mut self.extra_bars {
-            extra.reassert_zorder_single();
+            extra.reassert_zorder_single(snapshot.as_ref(), true);
         }
     }
 
-    fn reassert_zorder_single(&mut self) {
-        if !self.state.enabled || !self.is_alive() {
+    fn reassert_zorder_single(&mut self, snapshot: Option<&AnchorSnapshot>, exact_monitor: bool) {
+        if !self.is_alive() {
             return;
         }
-        if !self.state.docked_parent.is_null() {
+        let (enabled, docked_parent, monitor_idx, visible) = {
+            let st = unsafe { (*self.state).borrow() };
+            (st.enabled, st.docked_parent, st.monitor_idx, st.visible)
+        };
+        if !enabled {
+            return;
+        }
+        if !docked_parent.is_null() {
             unsafe {
-                if IsWindow(self.state.docked_parent) != 0
-                    && GetWindow(self.state.docked_parent, GW_CHILD) != self.hwnd
-                {
+                if IsWindow(docked_parent) != 0 && GetWindow(docked_parent, GW_CHILD) != self.hwnd {
                     SetWindowPos(
                         self.hwnd,
                         HWND_TOP,
@@ -455,21 +449,25 @@ impl TaskbarWidget {
             }
             return;
         }
-        let Some(anchor) = find_taskbar_for_monitor(self.state.monitor_idx) else {
+        let Some(anchor) = snapshot.and_then(|s| s.for_monitor(monitor_idx, exact_monitor)) else {
             self.hide_single();
             return;
         };
         if anchor.is_explorer {
-            if is_fullscreen_active(anchor.hwnd) || is_taskbar_hidden(anchor.hwnd, &anchor.tb_rc) {
+            if is_fullscreen_active(anchor.hwnd, anchor.monitor)
+                || is_taskbar_hidden(anchor.hwnd, &anchor.tb_rc)
+            {
                 self.hide_single();
                 return;
             }
-        } else if is_fullscreen_active(anchor.hwnd) {
+        } else if is_fullscreen_active(anchor.hwnd, anchor.monitor) {
             self.hide_single();
             return;
         }
-        if !self.state.visible {
-            self.redraw_and_anchor(false);
+        if !visible {
+            if let Some(snap) = snapshot {
+                self.redraw_and_anchor(false, snap, exact_monitor);
+            }
             return;
         }
         if anchor.hwnd.is_null() || !is_window_above(self.hwnd, anchor.hwnd) {
@@ -488,13 +486,18 @@ impl TaskbarWidget {
     }
 
     fn hide_single(&mut self) {
-        self.state.fill_transitions.clear();
         unsafe {
             KillTimer(self.hwnd, TIMER_FILL);
         }
-        hide_hover_tooltip(self.hwnd, &mut self.state);
-        if self.state.visible && self.is_alive() {
-            self.state.visible = false;
+        let was_visible = {
+            let mut st = unsafe { (*self.state).borrow_mut() };
+            st.fill_transitions.clear();
+            hide_hover_tooltip(self.hwnd, &mut st);
+            let vis = st.visible;
+            st.visible = false;
+            vis
+        };
+        if was_visible && self.is_alive() {
             unsafe {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
@@ -513,13 +516,26 @@ impl TaskbarWidget {
             || self.extra_bars.iter().any(Self::is_visible)
     }
 
-    fn redraw_and_anchor(&mut self, force_redraw: bool) {
-        if !self.state.enabled || !self.is_alive() {
+    fn redraw_and_anchor(
+        &mut self,
+        force_redraw: bool,
+        snapshot: &AnchorSnapshot,
+        exact_monitor: bool,
+    ) {
+        if !self.is_alive() {
+            self.hide_single();
+            return;
+        }
+        let (enabled, monitor_idx, prev_docked_parent) = {
+            let st = unsafe { (*self.state).borrow() };
+            (st.enabled, st.monitor_idx, st.docked_parent)
+        };
+        if !enabled {
             self.hide_single();
             return;
         }
 
-        let Some(anchor) = find_taskbar_for_monitor(self.state.monitor_idx) else {
+        let Some(anchor) = snapshot.for_monitor(monitor_idx, exact_monitor) else {
             self.hide_single();
             return;
         };
@@ -536,22 +552,30 @@ impl TaskbarWidget {
         } else {
             null_mut()
         };
-        if self.state.docked_parent != parent {
-            if !self.state.docked_parent.is_null() {
+        let reparented = prev_docked_parent != parent;
+        let docked_parent = if reparented {
+            if !prev_docked_parent.is_null() {
                 undock_from_taskbar(self.hwnd);
-                self.state.docked_parent = null_mut();
             }
-            if !parent.is_null() {
-                self.state.docked_parent = try_dock_into_taskbar(self.hwnd, parent);
-            }
-        }
+            let next_parent = if !parent.is_null() {
+                try_dock_into_taskbar(self.hwnd, parent)
+            } else {
+                null_mut()
+            };
+            let mut st = unsafe { (*self.state).borrow_mut() };
+            st.docked_parent = next_parent;
+            st.last_geom = None;
+            next_parent
+        } else {
+            prev_docked_parent
+        };
 
-        let is_docked = !self.state.docked_parent.is_null();
+        let is_docked = !docked_parent.is_null();
 
         // When natively docked inside Explorer's Shell_TrayWnd, DWM automatically handles fullscreen & auto-hide.
         // In floating mode (e.g. rustyfiles dock / shell replacement), guard fullscreen ourselves.
         if !is_docked
-            && (is_fullscreen_active(tb_hwnd)
+            && (is_fullscreen_active(tb_hwnd, anchor.monitor)
                 || (anchor.is_explorer && is_taskbar_hidden(tb_hwnd, &tb_rc)))
         {
             self.hide_single();
@@ -559,173 +583,204 @@ impl TaskbarWidget {
         }
 
         let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
-        let sf = self.state.bar_scale.factor();
-        let use_unified_capsule =
-            !is_docked && self.state.pill_bg && (!anchor.has_backdrop || self.state.glass_effect);
-        let count = self.state.devices.len().min(5);
-        let style = self.state.style;
-        let offset_scaled = scale(self.state.offset_px);
-        let (start, end) = anchor.axis_span(self.state.monitor_idx, scale);
+        let layout = {
+            let mut st = unsafe { (*self.state).borrow_mut() };
+            let sf = st.bar_scale.factor();
+            let use_unified_capsule =
+                !is_docked && st.pill_bg && (!anchor.has_backdrop || st.glass_effect);
+            let count = st.devices.len().min(5);
+            let style = st.style;
+            let offset_scaled = scale(st.offset_px);
+            let (start, end) = anchor.axis_span(st.monitor_idx, scale);
 
-        let (bar_w, bar_h, screen_x, screen_y, effective_scale, layout_count) =
-            if anchor.dock_edge.is_vertical() {
-                let tb_w = (tb_rc.right - tb_rc.left).max(1);
-                let dock_scale = (tb_w as f32 / scale(56).max(1) as f32).clamp(0.65, 1.30);
-                let eff = sf * dock_scale;
-                let bar_w = if !anchor.has_backdrop {
-                    (((tb_w as f32) * sf).round() as i32).clamp(scale(42), scale(88))
-                } else {
-                    ((((tb_w - scale(4)).max(scale(42)) as f32) * sf).round() as i32)
-                        .clamp(scale(42), tb_w.max(scale(42)))
-                }
-                .min(tb_w);
-                let (_, chip_h) =
-                    vertical_chip_metrics(style, &self.state.device_captions, scale, eff);
-                let pad_y = scale(if use_unified_capsule { 9 } else { 4 });
-                let chip_gap = scale(4);
-                let (start, end) = if !anchor.is_explorer
-                    && start > end
-                    && left_rc.top == tray_rc.top
-                    && left_rc.bottom == tray_rc.bottom
-                {
-                    // A single rustyfiles island can be both the top and bottom anchor.
-                    // On a full-height dock it acts as the alignment band.
-                    single_island_span(
-                        tb_rc.top + scale(8),
-                        tb_rc.bottom - scale(8),
-                        end,
+            let (bar_w, bar_h, screen_x, screen_y, effective_scale, layout_count) =
+                if anchor.dock_edge.is_vertical() {
+                    let tb_w = (tb_rc.right - tb_rc.left).max(1);
+                    let dock_scale = (tb_w as f32 / scale(56).max(1) as f32).clamp(0.65, 1.30);
+                    let eff = sf * dock_scale;
+                    let bar_w = if !anchor.has_backdrop {
+                        (((tb_w as f32) * sf).round() as i32).clamp(scale(42), scale(88))
+                    } else {
+                        ((((tb_w - scale(4)).max(scale(42)) as f32) * sf).round() as i32)
+                            .clamp(scale(42), tb_w.max(scale(42)))
+                    }
+                    .min(tb_w);
+                    let (_, chip_h) = vertical_chip_metrics(style, &st.device_captions, scale, eff);
+                    let pad_y = scale(if use_unified_capsule { 9 } else { 4 });
+                    let chip_gap = scale(4);
+                    let (start, end) = if !anchor.is_explorer
+                        && start > end
+                        && left_rc.top == tray_rc.top
+                        && left_rc.bottom == tray_rc.bottom
+                    {
+                        single_island_span(
+                            tb_rc.top + scale(8),
+                            tb_rc.bottom - scale(8),
+                            end,
+                            start,
+                            if count == 0 {
+                                scale(20)
+                            } else {
+                                chip_h + 2 * pad_y
+                            },
+                            st.position,
+                        )
+                    } else {
+                        (start, end)
+                    };
+                    let (start, end) = span_around_islands(
                         start,
+                        end,
+                        anchor.interior_islands,
+                        scale(8),
                         if count == 0 {
                             scale(20)
                         } else {
                             chip_h + 2 * pad_y
                         },
-                        self.state.position,
-                    )
-                } else {
-                    (start, end)
-                };
-                let (start, end) = span_around_islands(
-                    start,
-                    end,
-                    anchor.interior_islands,
-                    scale(8),
-                    if count == 0 {
-                        scale(20)
+                        st.position,
+                    );
+                    let available = end - start;
+                    let (extent, shown) =
+                        fit_chip_extent(available, pad_y, chip_gap, (0..count).map(|_| chip_h));
+                    let bar_h = if count == 0 {
+                        scale(48).min(available)
                     } else {
-                        chip_h + 2 * pad_y
-                    },
-                    self.state.position,
-                );
-                let available = end - start;
-                let (extent, shown) =
-                    fit_chip_extent(available, pad_y, chip_gap, (0..count).map(|_| chip_h));
-                let bar_h = if count == 0 {
-                    scale(48).min(available)
+                        extent
+                    };
+                    let base = match st.position {
+                        TaskbarPosition::Right => end - bar_h,
+                        TaskbarPosition::Left => start,
+                    };
+                    let sy = apply_axis_offset(base, offset_scaled, start, end - bar_h);
+                    let sx = tb_rc.left + (tb_w - bar_w) / 2;
+                    (bar_w, bar_h, sx, sy, eff, shown)
                 } else {
-                    extent
+                    let tb_h = (tb_rc.bottom - tb_rc.top).max(1);
+                    let dock_scale = if anchor.is_explorer {
+                        1.0
+                    } else {
+                        (tb_h as f32 / scale(48).max(1) as f32).clamp(0.62, 1.35)
+                    };
+                    let eff = sf * dock_scale;
+                    let bar_h = if anchor.is_explorer {
+                        let ref_h = tb_h.min(scale(48));
+                        let raw_bar_h = (((ref_h - scale(10)) as f32) * sf).round() as i32;
+                        raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)))
+                    } else if !anchor.has_backdrop {
+                        (((tb_h as f32) * sf).round() as i32).clamp(scale(20), tb_h.max(scale(20)))
+                    } else {
+                        ((((tb_h - scale(4)).max(scale(20)) as f32) * sf).round() as i32)
+                            .clamp(scale(20), tb_h.max(scale(20)))
+                    }
+                    .min(tb_h);
+                    let chip_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
+                    let pad_x = if use_unified_capsule && !anchor.has_backdrop {
+                        scale(11)
+                    } else if use_unified_capsule {
+                        scale(6)
+                    } else {
+                        scale(2)
+                    };
+                    let chip_widths =
+                        st.devices
+                            .iter()
+                            .zip(&st.device_captions)
+                            .map(|(device, caption)| {
+                                chip_width_for(device, caption.is_some(), dpi, style, eff)
+                            });
+                    let first_chip = chip_widths
+                        .clone()
+                        .next()
+                        .map_or(scale(20), |width| width + 2 * pad_x);
+                    let (start, end) = span_around_islands(
+                        start,
+                        end,
+                        anchor.interior_islands,
+                        scale(8),
+                        first_chip,
+                        st.position,
+                    );
+                    let available = end - start;
+                    let (extent, shown) = fit_chip_extent(available, pad_x, chip_gap, chip_widths);
+                    let bar_w = if count == 0 {
+                        (((scale(74) as f32) * dock_scale).round() as i32).min(available)
+                    } else {
+                        extent
+                    };
+                    let base = match st.position {
+                        TaskbarPosition::Right => end - bar_w,
+                        TaskbarPosition::Left => start,
+                    };
+                    let sx = apply_axis_offset(base, offset_scaled, start, end - bar_w);
+                    let sy = tb_rc.top + (tb_h - bar_h) / 2;
+                    (bar_w, bar_h, sx, sy, eff, shown)
                 };
-                let base = match self.state.position {
-                    TaskbarPosition::Right => end - bar_h,
-                    TaskbarPosition::Left => start,
-                };
-                let sy = apply_axis_offset(base, offset_scaled, start, end - bar_h);
-                let sx = tb_rc.left + (tb_w - bar_w) / 2;
-                (bar_w, bar_h, sx, sy, eff, shown)
+            if bar_w < scale(20) || bar_h < scale(20) {
+                st.layout_count = 0;
+                None
             } else {
-                let tb_h = (tb_rc.bottom - tb_rc.top).max(1);
-                let dock_scale = if anchor.is_explorer {
-                    1.0
-                } else {
-                    (tb_h as f32 / scale(48).max(1) as f32).clamp(0.62, 1.35)
-                };
-                let eff = sf * dock_scale;
-                let bar_h = if anchor.is_explorer {
-                    let ref_h = tb_h.min(scale(48));
-                    let raw_bar_h = (((ref_h - scale(10)) as f32) * sf).round() as i32;
-                    raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)))
-                } else if !anchor.has_backdrop {
-                    (((tb_h as f32) * sf).round() as i32).clamp(scale(20), tb_h.max(scale(20)))
-                } else {
-                    ((((tb_h - scale(4)).max(scale(20)) as f32) * sf).round() as i32)
-                        .clamp(scale(20), tb_h.max(scale(20)))
+                let count_changed = st.layout_count != layout_count;
+                st.layout_count = layout_count;
+                if st.hovered_chip.is_some_and(|index| index >= layout_count) {
+                    st.hovered_chip = None;
+                    hide_hover_tooltip(self.hwnd, &mut st);
                 }
-                .min(tb_h);
-                let chip_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
-                let pad_x = if use_unified_capsule && !anchor.has_backdrop {
-                    scale(11)
-                } else if use_unified_capsule {
-                    scale(6)
+                st.effective_scale = effective_scale;
+                st.has_backdrop = anchor.has_backdrop;
+                st.dock_edge = anchor.dock_edge;
+
+                let (x, y) = if is_docked {
+                    (screen_x - tb_rc.left, screen_y - tb_rc.top)
                 } else {
-                    scale(2)
+                    (screen_x, screen_y)
                 };
-                let chip_widths = self
-                    .state
-                    .devices
-                    .iter()
-                    .zip(&self.state.device_captions)
-                    .map(|(device, caption)| {
-                        chip_width_for(device, caption.is_some(), dpi, style, eff)
-                    });
-                let first_chip = chip_widths
-                    .clone()
-                    .next()
-                    .map_or(scale(20), |width| width + 2 * pad_x);
-                let (start, end) = span_around_islands(
-                    start,
-                    end,
-                    anchor.interior_islands,
-                    scale(8),
-                    first_chip,
-                    self.state.position,
-                );
-                let available = end - start;
-                let (extent, shown) = fit_chip_extent(available, pad_x, chip_gap, chip_widths);
-                let bar_w = if count == 0 {
-                    (((scale(74) as f32) * dock_scale).round() as i32).min(available)
-                } else {
-                    extent
+                let geom = BarGeometry {
+                    x,
+                    y,
+                    w: bar_w,
+                    h: bar_h,
                 };
-                let base = match self.state.position {
-                    TaskbarPosition::Right => end - bar_w,
-                    TaskbarPosition::Left => start,
+                let light = is_system_light_theme();
+                let appearance = BarAppearance {
+                    light,
+                    style: st.style,
+                    scale: st.bar_scale,
+                    effective_scale_pct: (effective_scale * 100.0).round() as i32,
+                    has_backdrop: anchor.has_backdrop,
+                    dock_edge: anchor.dock_edge,
+                    pill_bg: st.pill_bg,
+                    glass_effect: st.glass_effect,
+                    monochrome: st.monochrome,
+                    brand_colors: st.brand_colors,
+                    low_thresh: st.low_battery_threshold,
+                    position: st.position,
+                    offset_px: st.offset_px,
+                    monitor: st.monitor_idx,
+                    ui_font: st.ui_font.clone(),
+                    dpi,
                 };
-                let sx = apply_axis_offset(base, offset_scaled, start, end - bar_w);
-                let sy = tb_rc.top + (tb_h - bar_h) / 2;
-                (bar_w, bar_h, sx, sy, eff, shown)
-            };
-        if bar_w < scale(20) || bar_h < scale(20) {
-            self.state.layout_count = 0;
+                let geom_changed = reparented || st.last_geom != Some(geom);
+                let appearance_changed = st.last_appearance.as_ref() != Some(&appearance);
+                let prev_visible = st.visible;
+                Some((
+                    geom,
+                    appearance,
+                    count_changed,
+                    geom_changed,
+                    appearance_changed,
+                    prev_visible,
+                ))
+            }
+        };
+        let Some((geom, appearance, count_changed, geom_changed, appearance_changed, prev_visible)) =
+            layout
+        else {
             self.hide_single();
             return;
-        }
-        let count_changed = self.state.layout_count != layout_count;
-        self.state.layout_count = layout_count;
-        if self
-            .state
-            .hovered_chip
-            .is_some_and(|index| index >= layout_count)
-        {
-            self.state.hovered_chip = None;
-            hide_hover_tooltip(self.hwnd, &mut self.state);
-        }
-        self.state.effective_scale = effective_scale;
-        self.state.has_backdrop = anchor.has_backdrop;
-        self.state.dock_edge = anchor.dock_edge;
-
-        let (x, y) = if is_docked {
-            (screen_x - tb_rc.left, screen_y - tb_rc.top)
-        } else {
-            (screen_x, screen_y)
         };
 
-        let light = is_system_light_theme();
-        let geom_changed = x != self.state.last_x
-            || y != self.state.last_y
-            || bar_w != self.state.last_w
-            || bar_h != self.state.last_h;
-        let was_visible = self.state.visible && unsafe { IsWindowVisible(self.hwnd) != 0 };
-
+        let was_visible = prev_visible && unsafe { IsWindowVisible(self.hwnd) != 0 };
         unsafe {
             let need_show = !was_visible;
             let need_z = if is_docked {
@@ -733,7 +788,7 @@ impl TaskbarWidget {
             } else {
                 tb_hwnd.is_null() || !is_window_above(self.hwnd, tb_hwnd)
             };
-            if need_show || geom_changed || need_z {
+            if need_show || geom_changed || need_z || reparented {
                 let mut flags = SWP_NOACTIVATE;
                 if need_show {
                     flags |= SWP_SHOWWINDOW;
@@ -741,61 +796,76 @@ impl TaskbarWidget {
                 if !geom_changed {
                     flags |= SWP_NOMOVE | SWP_NOSIZE;
                 }
+                if reparented {
+                    flags |= windows_sys::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED;
+                }
                 let insert_after = if is_docked { HWND_TOP } else { HWND_TOPMOST };
-                SetWindowPos(self.hwnd, insert_after, x, y, bar_w, bar_h, flags);
+                SetWindowPos(
+                    self.hwnd,
+                    insert_after,
+                    geom.x,
+                    geom.y,
+                    geom.w,
+                    geom.h,
+                    flags,
+                );
             }
-            self.state.visible = true;
         }
 
-        let eff_pct = (effective_scale * 100.0).round() as i32;
-        let appearance_changed = self.state.style != self.state.last_style
-            || self.state.bar_scale != self.state.last_scale
-            || eff_pct != self.state.last_effective_scale_pct
-            || anchor.has_backdrop != self.state.last_has_backdrop
-            || anchor.dock_edge != self.state.last_dock_edge
-            || self.state.pill_bg != self.state.last_pill_bg
-            || self.state.glass_effect != self.state.last_glass_effect
-            || self.state.monochrome != self.state.last_monochrome
-            || self.state.brand_colors != self.state.last_brand_colors
-            || self.state.low_battery_threshold != self.state.last_low_thresh
-            || self.state.position != self.state.last_position
-            || self.state.offset_px != self.state.last_offset_px
-            || self.state.monitor_idx != self.state.last_monitor;
-        if force_redraw
-            || count_changed
-            || geom_changed
-            || !was_visible
-            || light != self.state.last_light
-            || appearance_changed
-        {
-            self.state.last_x = x;
-            self.state.last_y = y;
-            self.state.last_w = bar_w;
-            self.state.last_h = bar_h;
-            self.state.last_light = light;
-            self.state.last_style = self.state.style;
-            self.state.last_scale = self.state.bar_scale;
-            self.state.last_effective_scale_pct = eff_pct;
-            self.state.last_has_backdrop = anchor.has_backdrop;
-            self.state.last_dock_edge = anchor.dock_edge;
-            self.state.last_pill_bg = self.state.pill_bg;
-            self.state.last_glass_effect = self.state.glass_effect;
-            self.state.last_monochrome = self.state.monochrome;
-            self.state.last_brand_colors = self.state.brand_colors;
-            self.state.last_low_thresh = self.state.low_battery_threshold;
-            self.state.last_position = self.state.position;
-            self.state.last_offset_px = self.state.offset_px;
-            self.state.last_monitor = self.state.monitor_idx;
+        let need_paint =
+            force_redraw || count_changed || geom_changed || !was_visible || appearance_changed;
+        let mut st = unsafe { (*self.state).borrow_mut() };
+        st.visible = true;
+        if need_paint {
+            let light = appearance.light;
+            st.last_geom = Some(geom);
+            st.last_appearance = Some(appearance);
             paint_layered_bar(
-                self.hwnd,
-                &mut self.state,
-                x,
-                y,
-                bar_w,
-                bar_h,
-                dpi,
-                light,
-                is_docked,
+                self.hwnd, &mut st, geom.x, geom.y, geom.w, geom.h, dpi, light, is_docked,
+            );
+        }
+    }
+}
+
+fn update_fill_transitions(state: &mut BarState, devices: &[DeviceBattery]) {
+    let previous = std::mem::take(&mut state.fill_transitions);
+    if !state.visible
+        || !state.enabled
+        || !matches!(state.style, TaskbarStyle::Full | TaskbarStyle::Ring)
+        || !state.animations.enabled()
+    {
+        return;
+    }
+    let now = Instant::now();
+    for device in devices.iter().take(5).filter(|d| !d.is_inactive()) {
+        let Some(target) = device.percent else {
+            continue;
+        };
+        let Some(old) = state
+            .devices
+            .iter()
+            .find(|d| d.id == device.id && !d.is_inactive())
+            .and_then(|d| d.percent)
+        else {
+            continue;
+        };
+        if let Some(transition) = previous
+            .get(&device.id)
+            .copied()
+            .filter(|t| !t.finished(now))
+        {
+            if transition.to == target {
+                state.fill_transitions.insert(device.id.clone(), transition);
+            } else {
+                state.fill_transitions.insert(
+                    device.id.clone(),
+                    FillTransition::new(transition.value(now), target, now),
+                );
+            }
+        } else if old != target {
+            state.fill_transitions.insert(
+                device.id.clone(),
+                FillTransition::new(f32::from(old), target, now),
             );
         }
     }
@@ -803,19 +873,28 @@ impl TaskbarWidget {
 
 impl Drop for TaskbarWidget {
     fn drop(&mut self) {
-        if !self.state.tip_hwnd.is_null() && unsafe { IsWindow(self.state.tip_hwnd) != 0 } {
+        let (tip_hwnd, docked_parent) = {
+            let st = unsafe { (*self.state).borrow() };
+            (st.tip_hwnd, st.docked_parent)
+        };
+        if !tip_hwnd.is_null() && unsafe { IsWindow(tip_hwnd) != 0 } {
             unsafe {
-                DestroyWindow(self.state.tip_hwnd);
+                DestroyWindow(tip_hwnd);
             }
         }
         if self.is_alive() {
             unsafe {
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
-                if !self.state.docked_parent.is_null() {
+                if !docked_parent.is_null() {
                     SetParent(self.hwnd, null_mut());
                 }
                 DestroyWindow(self.hwnd);
             }
+        }
+        unsafe {
+            drop(Box::from_raw(
+                self.state as *mut std::cell::RefCell<BarState>,
+            ));
         }
     }
 }
@@ -1231,7 +1310,10 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
     let w = title_need.max(sub_need).clamp(s(170), s(320));
     let h = s(60);
 
-    let light = state.last_light;
+    let light = state
+        .last_appearance
+        .as_ref()
+        .map_or_else(is_system_light_theme, |a| a.light);
     let Some(mut canvas) = Canvas::new(w, h) else {
         hide_hover_tooltip(bar_hwnd, state);
         return;
@@ -1362,7 +1444,10 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
         let hmon = MonitorFromWindow(bar_hwnd, MONITOR_DEFAULTTONEAREST);
         let mut mi: MONITORINFO = zeroed();
         mi.cbSize = size_of::<MONITORINFO>() as u32;
-        GetMonitorInfoW(hmon, &mut mi);
+        if GetMonitorInfoW(hmon, &mut mi) == 0 {
+            hide_hover_tooltip(bar_hwnd, state);
+            return;
+        }
         let (x, y) =
             compute_tooltip_pos(state.dock_edge, bar_rc, chip_rc, mi.rcMonitor, w, h, s(6));
 
@@ -1410,11 +1495,16 @@ unsafe extern "system" fn bar_wnd_proc(
     ) {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut BarState };
+    let ptr =
+        unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const std::cell::RefCell<BarState> };
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
-    let state = unsafe { &mut *ptr };
+    let cell = unsafe { &*ptr };
+    let Ok(mut state_guard) = cell.try_borrow_mut() else {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    };
+    let state = &mut *state_guard;
 
     match msg {
         WM_MOUSEMOVE => {
@@ -1452,15 +1542,23 @@ unsafe extern "system" fn bar_wnd_proc(
                 } else {
                     hide_hover_tooltip(hwnd, state);
                 }
-                let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
-                let x0 = state.last_x;
-                let y0 = state.last_y;
-                let w = state.last_w;
-                let h = state.last_h;
-                let light = state.last_light;
-                if w > 0 && h > 0 {
+                if let Some(geom) = state.last_geom
+                    && geom.w > 0
+                    && geom.h > 0
+                {
+                    let (dpi, light) = state.last_appearance.as_ref().map_or_else(
+                        || {
+                            (
+                                unsafe { GetDpiForWindow(hwnd).max(96) },
+                                is_system_light_theme(),
+                            )
+                        },
+                        |a| (a.dpi, a.light),
+                    );
                     let is_docked = !state.docked_parent.is_null();
-                    paint_layered_bar(hwnd, state, x0, y0, w, h, dpi, light, is_docked);
+                    paint_layered_bar(
+                        hwnd, state, geom.x, geom.y, geom.w, geom.h, dpi, light, is_docked,
+                    );
                 }
             }
             0
@@ -1494,17 +1592,23 @@ unsafe extern "system" fn bar_wnd_proc(
                         KillTimer(hwnd, TIMER_FILL);
                     }
                 }
-                let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
-                let (x, y, w, h, light, docked) = (
-                    state.last_x,
-                    state.last_y,
-                    state.last_w,
-                    state.last_h,
-                    state.last_light,
-                    !state.docked_parent.is_null(),
-                );
-                if w > 0 && h > 0 {
-                    paint_layered_bar(hwnd, state, x, y, w, h, dpi, light, docked);
+                if let Some(geom) = state.last_geom
+                    && geom.w > 0
+                    && geom.h > 0
+                {
+                    let (dpi, light) = state.last_appearance.as_ref().map_or_else(
+                        || {
+                            (
+                                unsafe { GetDpiForWindow(hwnd).max(96) },
+                                is_system_light_theme(),
+                            )
+                        },
+                        |a| (a.dpi, a.light),
+                    );
+                    let docked = !state.docked_parent.is_null();
+                    paint_layered_bar(
+                        hwnd, state, geom.x, geom.y, geom.w, geom.h, dpi, light, docked,
+                    );
                 }
             }
             0
@@ -1514,15 +1618,23 @@ unsafe extern "system" fn bar_wnd_proc(
             hide_hover_tooltip(hwnd, state);
             if state.hovered_chip.is_some() {
                 state.hovered_chip = None;
-                let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
-                let x0 = state.last_x;
-                let y0 = state.last_y;
-                let w = state.last_w;
-                let h = state.last_h;
-                let light = state.last_light;
-                if w > 0 && h > 0 {
+                if let Some(geom) = state.last_geom
+                    && geom.w > 0
+                    && geom.h > 0
+                {
+                    let (dpi, light) = state.last_appearance.as_ref().map_or_else(
+                        || {
+                            (
+                                unsafe { GetDpiForWindow(hwnd).max(96) },
+                                is_system_light_theme(),
+                            )
+                        },
+                        |a| (a.dpi, a.light),
+                    );
                     let is_docked = !state.docked_parent.is_null();
-                    paint_layered_bar(hwnd, state, x0, y0, w, h, dpi, light, is_docked);
+                    paint_layered_bar(
+                        hwnd, state, geom.x, geom.y, geom.w, geom.h, dpi, light, is_docked,
+                    );
                 }
             }
             0
@@ -1582,6 +1694,7 @@ mod tests {
             };
             let mut anchor = TaskbarAnchor {
                 hwnd: null_mut(),
+                monitor: null_mut(),
                 tb_rc: band(-960, 960),
                 tray_rc: unsafe { zeroed() },
                 left_rc: unsafe { zeroed() },

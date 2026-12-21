@@ -62,7 +62,7 @@ pub struct BatteryHistory {
 
 fn sanitize_key(k: &str) -> String {
     k.chars()
-        .filter(|&c| c != '=' && c != '|' && c != '\r' && c != '\n')
+        .filter(|&c| c != '=' && c != '|' && c != '\r' && c != '\n' && c != '\0')
         .collect()
 }
 
@@ -628,6 +628,13 @@ impl BatteryHistory {
             current.charge_events.dedup();
             current.rate_blocked_through =
                 current.rate_blocked_through.max(old.rate_blocked_through);
+            current.drain_pct_per_hour = current.drain_pct_per_hour.or(old.drain_pct_per_hour);
+            current.charge_pct_per_hour = current.charge_pct_per_hour.or(old.charge_pct_per_hour);
+            current.initial_drain_pct_per_hour = current
+                .initial_drain_pct_per_hour
+                .or(old.initial_drain_pct_per_hour);
+            current.baseline_obs_count = current.baseline_obs_count.max(old.baseline_obs_count);
+            current.last_charged_unix = current.last_charged_unix.max(old.last_charged_unix);
             self.entries.insert(new_key, current);
         } else {
             self.entries.insert(new_key, old);
@@ -1601,5 +1608,48 @@ mod tests {
         );
         let full_h = stats.full_charge_hours.expect("full charge hours");
         assert!((1.0..=999.0).contains(&full_h));
+    }
+
+    #[test]
+    fn merge_device_history_preserves_older_calibration_when_new_id_is_uncalibrated() {
+        let mut history = BatteryHistory::ephemeral();
+        let old_key = "old:mouse";
+        let new_key = "hid:newmouse";
+        history.entries.insert(
+            old_key.to_string(),
+            DeviceHistoryEntry {
+                samples: vec![(1000, 80), (4600, 70)],
+                charge_events: vec![900],
+                drain_pct_per_hour: Some(2.5),
+                charge_pct_per_hour: Some(40.0),
+                initial_drain_pct_per_hour: Some(2.2),
+                baseline_obs_count: 5,
+                last_charged_unix: 900,
+                rate_blocked_through: Some(500),
+                ..Default::default()
+            },
+        );
+        history.entries.insert(
+            new_key.to_string(),
+            DeviceHistoryEntry {
+                samples: vec![(5000, 69)],
+                charge_events: Vec::new(),
+                drain_pct_per_hour: None,
+                charge_pct_per_hour: None,
+                initial_drain_pct_per_hour: None,
+                baseline_obs_count: 0,
+                last_charged_unix: 0,
+                rate_blocked_through: None,
+                ..Default::default()
+            },
+        );
+        history.merge_device_history(old_key, new_key);
+        let merged = history.entries.get(new_key).expect("merged entry");
+        assert_eq!(merged.drain_pct_per_hour, Some(2.5));
+        assert_eq!(merged.charge_pct_per_hour, Some(40.0));
+        assert_eq!(merged.initial_drain_pct_per_hour, Some(2.2));
+        assert_eq!(merged.baseline_obs_count, 5);
+        assert_eq!(merged.last_charged_unix, 900);
+        assert_eq!(merged.rate_blocked_through, Some(500));
     }
 }

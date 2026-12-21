@@ -109,10 +109,6 @@ impl AppState {
                     self.save_and_refresh();
                 }
             }
-            CMD_TOGGLE_COMPACT => {
-                self.config.compact_bar = !self.config.compact_bar;
-                self.save_and_refresh();
-            }
             CMD_TOGGLE_HIDE_SLEEPING => {
                 self.config.hide_sleeping_bar = !self.config.hide_sleeping_bar;
                 self.save_and_refresh();
@@ -366,18 +362,14 @@ impl AppState {
                         s.btn_ok,
                         s.btn_cancel,
                     ) {
-                        self.config.device_aliases.insert(dev.id, new_name);
+                        let clean = config::sanitize_alias(&new_name);
+                        if clean.is_empty() {
+                            self.config.device_aliases.remove(&dev.id);
+                        } else {
+                            self.config.device_aliases.insert(dev.id, clean);
+                        }
                         self.save_and_refresh();
                     }
-                }
-            }
-            CMD_DEV_RESET_NAME_BASE..=CMD_DEV_RESET_NAME_MAX => {
-                let idx = (cmd - CMD_DEV_RESET_NAME_BASE) as usize;
-                let (all_devs, _) = self.latest_all_devices();
-                if let Some(dev) = all_devs.get(idx)
-                    && self.config.device_aliases.remove(&dev.id).is_some()
-                {
-                    self.save_and_refresh();
                 }
             }
             CMD_DEV_THRESH_BASE..=CMD_DEV_THRESH_MAX => {
@@ -518,6 +510,7 @@ impl AppState {
                     }
                 }
                 self.trigger_refresh();
+                self.apply_latest_to_ui();
             }
             CMD_TOGGLE_AUTO_UPDATE => {
                 self.config.auto_check_updates = !self.config.auto_check_updates;
@@ -605,6 +598,17 @@ impl AppState {
             return;
         };
         self.last_balloon_release_url = None;
+        const MAX_BACKUP_BYTES: u64 = 256 * 1024;
+        let Ok(meta) = std::fs::metadata(&path) else {
+            self.tray
+                .show_info_balloon(s.backup_label, s.backup_io_failed);
+            return;
+        };
+        if !meta.is_file() || meta.len() > MAX_BACKUP_BYTES {
+            self.tray
+                .show_info_balloon(s.backup_label, s.backup_invalid);
+            return;
+        }
         let Ok(text) = std::fs::read_to_string(path) else {
             self.tray
                 .show_info_balloon(s.backup_label, s.backup_io_failed);

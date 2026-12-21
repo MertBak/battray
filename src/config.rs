@@ -84,10 +84,12 @@ impl AnimationPref {
     }
 
     pub fn from_str(s: &str) -> Self {
-        match s {
-            "on" => Self::On,
-            "off" => Self::Off,
-            _ => Self::System,
+        if s.eq_ignore_ascii_case("on") {
+            Self::On
+        } else if s.eq_ignore_ascii_case("off") {
+            Self::Off
+        } else {
+            Self::System
         }
     }
 
@@ -474,6 +476,9 @@ impl AppConfig {
             .last_seen_version
             .clone_from(&self.last_seen_version);
         imported.last_update_check_unix = self.last_update_check_unix;
+        // Never silently import executable commands or local sound paths from shared backups.
+        imported.low_battery_command.clear();
+        imported.custom_sound_path.clear();
         Some(imported)
     }
 
@@ -895,11 +900,12 @@ impl AppConfig {
                 .device_aliases
                 .iter()
                 .filter_map(|(id, alias)| {
+                    let clean_id = sanitize_alias(id);
                     let clean = sanitize_alias(alias);
-                    if id.trim().is_empty() || clean.is_empty() {
+                    if clean_id.is_empty() || clean.is_empty() {
                         None
                     } else {
-                        Some(format!("{}={}", id.trim(), clean))
+                        Some(format!("{clean_id}={clean}"))
                     }
                 })
                 .collect();
@@ -942,7 +948,10 @@ impl AppConfig {
             let mut entries: Vec<(&String, &u8)> = self.device_thresholds.iter().collect();
             entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
             for (id, thresh) in entries {
-                out.push_str(&format!("device_threshold.{}={}\n", id.trim(), thresh));
+                let clean_id = sanitize_alias(id);
+                if !clean_id.is_empty() {
+                    out.push_str(&format!("device_threshold.{clean_id}={thresh}\n"));
+                }
             }
         }
         out
@@ -1203,7 +1212,9 @@ fn read_hkcu_dword(subkey_path: &str, name: &str) -> Option<u32> {
             &mut typ,
             (&mut data as *mut u32) as *mut u8,
             &mut len,
-        ) == ERROR_SUCCESS;
+        ) == ERROR_SUCCESS
+            && typ == REG_DWORD
+            && len == std::mem::size_of::<u32>() as u32;
         RegCloseKey(hkey);
         if ok { Some(data) } else { None }
     }
@@ -1235,7 +1246,7 @@ pub fn promote_unconfigured_tray_icons() {
         }
 
         let mut idx = 0u32;
-        let mut name_buf = [0u16; 128];
+        let mut name_buf = [0u16; 256];
         loop {
             let mut name_len = name_buf.len() as u32;
             let rc = RegEnumKeyExW(
@@ -1248,6 +1259,10 @@ pub fn promote_unconfigured_tray_icons() {
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
             );
+            if rc == windows_sys::Win32::Foundation::ERROR_MORE_DATA {
+                idx += 1;
+                continue;
+            }
             if rc != ERROR_SUCCESS {
                 break;
             }
@@ -1744,11 +1759,15 @@ mod tests {
                 "poll_interval_secs=30\n",
                 "last_seen_version=2.10.0\n",
                 "last_update_check_unix=9999\n",
+                "low_battery_command=cmd.exe /c whoami\n",
+                "custom_sound_path=C:\\evil\\sound.wav\n",
             ))
             .unwrap();
         assert_eq!(imported.poll_interval_secs, 30);
         assert!(imported.autostart_initialized);
         assert_eq!(imported.last_seen_version, "2.12.4");
         assert_eq!(imported.last_update_check_unix, 1234);
+        assert!(imported.low_battery_command.is_empty());
+        assert!(imported.custom_sound_path.is_empty());
     }
 }

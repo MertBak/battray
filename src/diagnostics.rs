@@ -50,6 +50,7 @@ pub fn capture<T>(f: impl FnOnce() -> T) -> (T, HidReport) {
 pub fn inventory(entries: &[HidDeviceEntry]) {
     ACTIVE.with_borrow_mut(|active| {
         if let Some(report) = active {
+            report.observations.clear();
             report.interfaces = entries.to_vec();
             report.interfaces.sort_by(|a, b| {
                 (a.vid, a.pid, a.usage_page, a.usage, &a.path).cmp(&(
@@ -297,7 +298,7 @@ impl HidReport {
         let _ = writeln!(
             out,
             "  {} of {} collections had no telemetry open attempt.\r",
-            self.interfaces.len() - visited.len(),
+            self.interfaces.len().saturating_sub(visited.len()),
             self.interfaces.len()
         );
         out

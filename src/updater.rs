@@ -143,10 +143,18 @@ pub fn extract_tag_from_github_json(body: &str) -> Option<String> {
     }
 }
 
-fn fetch_latest_tag_via_redirect(session: &WinHttpHandle) -> Option<String> {
-    let host_w = to_wide("github.com");
-    let method_w = to_wide("HEAD");
-    let path_w = to_wide(LATEST_RELEASE_PATH);
+fn https_request(
+    session: &WinHttpHandle,
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: Option<&str>,
+    disable_redirects: bool,
+) -> Option<(WinHttpHandle, u32)> {
+    let host_w = to_wide(host);
+    let method_w = to_wide(method);
+    let path_w = to_wide(path);
+    let headers_w = headers.map(to_wide);
 
     let connect = WinHttpHandle::new(unsafe {
         WinHttpConnect(
@@ -168,17 +176,26 @@ fn fetch_latest_tag_via_redirect(session: &WinHttpHandle) -> Option<String> {
         )
     })?;
 
-    let disable_redirects: u32 = WINHTTP_DISABLE_REDIRECTS;
-    unsafe {
-        WinHttpSetOption(
-            request.as_raw(),
-            WINHTTP_OPTION_DISABLE_FEATURE,
-            &disable_redirects as *const u32 as *const c_void,
-            size_of::<u32>() as u32,
-        );
+    if disable_redirects {
+        let opt: u32 = WINHTTP_DISABLE_REDIRECTS;
+        if unsafe {
+            WinHttpSetOption(
+                request.as_raw(),
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                (&raw const opt).cast(),
+                size_of::<u32>() as u32,
+            )
+        } == 0
+        {
+            return None;
+        }
     }
 
-    if unsafe { WinHttpSendRequest(request.as_raw(), null(), 0, null(), 0, 0, 0) } == 0 {
+    let (hdr_ptr, hdr_len) = match &headers_w {
+        Some(w) => (w.as_ptr(), u32::MAX),
+        None => (null(), 0),
+    };
+    if unsafe { WinHttpSendRequest(request.as_raw(), hdr_ptr, hdr_len, null(), 0, 0, 0) } == 0 {
         return None;
     }
     if unsafe { WinHttpReceiveResponse(request.as_raw(), null_mut()) } == 0 {
@@ -192,23 +209,26 @@ fn fetch_latest_tag_via_redirect(session: &WinHttpHandle) -> Option<String> {
             request.as_raw(),
             WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
             null(),
-            &mut status as *mut u32 as *mut c_void,
+            (&mut status as *mut u32).cast(),
             &mut status_len,
             null_mut(),
         )
     } != 0;
-    if !status_ok || !(300..400).contains(&status) {
+    if !status_ok {
         return None;
     }
+    Some((request, status))
+}
 
-    let mut buf = [0u16; 512];
+fn query_location(request: &WinHttpHandle) -> Option<String> {
+    let mut buf = [0u16; 4096];
     let mut buf_bytes = (buf.len() * size_of::<u16>()) as u32;
     let loc_ok = unsafe {
         WinHttpQueryHeaders(
             request.as_raw(),
             WINHTTP_QUERY_LOCATION,
             null(),
-            buf.as_mut_ptr() as *mut c_void,
+            buf.as_mut_ptr().cast(),
             &mut buf_bytes,
             null_mut(),
         )
@@ -216,71 +236,40 @@ fn fetch_latest_tag_via_redirect(session: &WinHttpHandle) -> Option<String> {
     if !loc_ok || buf_bytes == 0 {
         return None;
     }
-
     let u16_len = (buf_bytes as usize / size_of::<u16>()).min(buf.len());
-    let location = String::from_utf16_lossy(&buf[..u16_len])
-        .trim_end_matches('\0')
-        .to_string();
+    Some(
+        String::from_utf16_lossy(&buf[..u16_len])
+            .trim_end_matches('\0')
+            .to_string(),
+    )
+}
+
+fn fetch_latest_tag_via_redirect(session: &WinHttpHandle) -> Option<String> {
+    let (request, status) = https_request(
+        session,
+        "HEAD",
+        "github.com",
+        LATEST_RELEASE_PATH,
+        None,
+        true,
+    )?;
+    if !(300..400).contains(&status) {
+        return None;
+    }
+    let location = query_location(&request)?;
     extract_tag_from_redirect_url(&location)
 }
 
 fn fetch_latest_tag_via_api(session: &WinHttpHandle) -> Option<String> {
-    let host_w = to_wide("api.github.com");
-    let method_w = to_wide("GET");
-    let path_w = to_wide(API_LATEST_PATH);
-    let headers_w = to_wide("Accept: application/vnd.github+json\r\n");
-
-    let connect = WinHttpHandle::new(unsafe {
-        WinHttpConnect(
-            session.as_raw(),
-            host_w.as_ptr(),
-            INTERNET_DEFAULT_HTTPS_PORT,
-            0,
-        )
-    })?;
-    let request = WinHttpHandle::new(unsafe {
-        WinHttpOpenRequest(
-            connect.as_raw(),
-            method_w.as_ptr(),
-            path_w.as_ptr(),
-            null(),
-            null(),
-            null(),
-            WINHTTP_FLAG_SECURE,
-        )
-    })?;
-
-    if unsafe {
-        WinHttpSendRequest(
-            request.as_raw(),
-            headers_w.as_ptr(),
-            u32::MAX,
-            null(),
-            0,
-            0,
-            0,
-        )
-    } == 0
-    {
-        return None;
-    }
-    if unsafe { WinHttpReceiveResponse(request.as_raw(), null_mut()) } == 0 {
-        return None;
-    }
-
-    let mut status: u32 = 0;
-    let mut status_len = size_of::<u32>() as u32;
-    let status_ok = unsafe {
-        WinHttpQueryHeaders(
-            request.as_raw(),
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            null(),
-            &mut status as *mut u32 as *mut c_void,
-            &mut status_len,
-            null_mut(),
-        )
-    } != 0;
-    if !status_ok || status != 200 {
+    let (request, status) = https_request(
+        session,
+        "GET",
+        "api.github.com",
+        API_LATEST_PATH,
+        Some("Accept: application/vnd.github+json\r\n"),
+        false,
+    )?;
+    if status != 200 {
         return None;
     }
 
@@ -423,87 +412,10 @@ fn download_https_bytes(session: &WinHttpHandle, url: &str, max_bytes: usize) ->
     let mut current_url = url.to_string();
     for _ in 0..5 {
         let (host, path) = parse_https_url(&current_url)?;
-        let host_w = to_wide(host);
-        let method_w = to_wide("GET");
-        let path_w = to_wide(path);
-
-        let connect = WinHttpHandle::new(unsafe {
-            WinHttpConnect(
-                session.as_raw(),
-                host_w.as_ptr(),
-                INTERNET_DEFAULT_HTTPS_PORT,
-                0,
-            )
-        })?;
-        let request = WinHttpHandle::new(unsafe {
-            WinHttpOpenRequest(
-                connect.as_raw(),
-                method_w.as_ptr(),
-                path_w.as_ptr(),
-                null(),
-                null(),
-                null(),
-                WINHTTP_FLAG_SECURE,
-            )
-        })?;
-
-        let disable_redirects: u32 = WINHTTP_DISABLE_REDIRECTS;
-        if unsafe {
-            WinHttpSetOption(
-                request.as_raw(),
-                WINHTTP_OPTION_DISABLE_FEATURE,
-                (&raw const disable_redirects).cast(),
-                size_of::<u32>() as u32,
-            )
-        } == 0
-        {
-            return None;
-        }
-
-        if unsafe { WinHttpSendRequest(request.as_raw(), null(), 0, null(), 0, 0, 0) } == 0 {
-            return None;
-        }
-        if unsafe { WinHttpReceiveResponse(request.as_raw(), null_mut()) } == 0 {
-            return None;
-        }
-
-        let mut status: u32 = 0;
-        let mut status_len = size_of::<u32>() as u32;
-        let status_ok = unsafe {
-            WinHttpQueryHeaders(
-                request.as_raw(),
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                null(),
-                &mut status as *mut u32 as *mut c_void,
-                &mut status_len,
-                null_mut(),
-            )
-        } != 0;
-        if !status_ok {
-            return None;
-        }
+        let (request, status) = https_request(session, "GET", host, path, None, true)?;
 
         if (300..400).contains(&status) {
-            let mut buf = [0u16; 4096];
-            let mut buf_bytes = (buf.len() * size_of::<u16>()) as u32;
-            let loc_ok = unsafe {
-                WinHttpQueryHeaders(
-                    request.as_raw(),
-                    WINHTTP_QUERY_LOCATION,
-                    null(),
-                    buf.as_mut_ptr() as *mut c_void,
-                    &mut buf_bytes,
-                    null_mut(),
-                )
-            } != 0;
-            if !loc_ok || buf_bytes == 0 {
-                return None;
-            }
-            let u16_len = (buf_bytes as usize / size_of::<u16>()).min(buf.len());
-            let next_url = String::from_utf16_lossy(&buf[..u16_len])
-                .trim_end_matches('\0')
-                .to_string();
-            current_url = next_url;
+            current_url = query_location(&request)?;
             continue;
         }
 
@@ -900,12 +812,16 @@ fn restart_installed(exe: &Path, failed: bool) {
     let _ = command.spawn();
 }
 
-fn await_parent_exit(parent: &UpdateHandle, token: &str) -> bool {
+fn open_commit_event(token: &str) -> Option<UpdateHandle> {
     let name = update_event_name(token, "commit");
+    // SYNCHRONIZE access right (0x0010_0000) for waiting on the event handle.
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    UpdateHandle::new(unsafe { OpenEventW(SYNCHRONIZE, 0, name.as_ptr()) })
+}
+
+fn await_parent_exit(parent: &UpdateHandle, commit: Option<UpdateHandle>) -> bool {
     // Older BatTray builds only signal readiness. They exit directly after it.
-    if let Some(commit) =
-        UpdateHandle::new(unsafe { OpenEventW(PROCESS_SYNCHRONIZE, 0, name.as_ptr()) })
-    {
+    if let Some(commit) = commit {
         let handles = [commit.0, parent.0];
         if unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 300_000) } != WAIT_OBJECT_0 {
             return false;
@@ -999,8 +915,9 @@ fn apply_store_update(
         crate::config::write_atomic(&target, &update).ok()?;
     }
 
+    let commit = open_commit_event(token);
     let handoff = signal_update_event(token, "staged");
-    if !handoff || !await_parent_exit(parent, token) {
+    if !handoff || !await_parent_exit(parent, commit) {
         if !target_preexisted
             && fs::read_to_string(&manifest).ok().as_deref() == Some(before.as_str())
         {
@@ -1142,10 +1059,11 @@ fn apply_setup_update(exe: &Path, token: &str, parent: &UpdateHandle) -> bool {
     let Some(dir) = exe.parent() else {
         return false;
     };
+    let commit = open_commit_event(token);
     if !installer.is_file() || !signal_update_event(token, "staged") {
         return false;
     }
-    if !await_parent_exit(parent, token) {
+    if !await_parent_exit(parent, commit) {
         let _ = fs::remove_file(installer);
         return false;
     }
@@ -1201,6 +1119,8 @@ pub fn apply_staged_update(token: &str) -> bool {
     let _ = fs::remove_file(setup);
     let backup = update_path(&exe, token, "backup");
     let replacement = update_path(&exe, token, "replacement");
+    // Open the commit event before signaling "staged" so the parent cannot close it first.
+    let commit = open_commit_event(token);
     // Prepare both complete files before letting the running instance exit.
     if fs::copy(&exe, &backup).is_err()
         || fs::copy(&stage, &replacement).is_err()
@@ -1210,13 +1130,21 @@ pub fn apply_staged_update(token: &str) -> bool {
         let _ = fs::remove_file(&replacement);
         return false;
     }
-    if !await_parent_exit(&parent, token) {
+    if !await_parent_exit(&parent, commit) {
         let _ = fs::remove_file(&backup);
         let _ = fs::remove_file(&replacement);
         return false;
     }
 
-    if !move_over(&replacement, &exe) {
+    let mut moved = false;
+    for _ in 0..10 {
+        if move_over(&replacement, &exe) {
+            moved = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    if !moved {
         let _ = fs::remove_file(&replacement);
         let _ = fs::remove_file(&backup);
         restart_installed(&exe, true);
@@ -1282,7 +1210,11 @@ fn cleanup_update_stages(exe: &Path) {
         let token = file_name
             .to_str()
             .and_then(|file| file.strip_prefix(&prefix))
-            .and_then(|rest| rest.strip_suffix(".stage.exe"));
+            .and_then(|rest| {
+                rest.strip_suffix(".stage.exe")
+                    .or_else(|| rest.strip_suffix(".setup.exe"))
+                    .or_else(|| rest.strip_suffix(".replacement"))
+            });
         if token.is_some_and(|token| update_target(&entry.path(), token).is_some()) {
             let _ = fs::remove_file(entry.path());
         }
