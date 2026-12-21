@@ -1,0 +1,113 @@
+name: ClickFix & Malware Spam Guard
+
+on:
+  issue_comment:
+    types: [created, edited]
+  issues:
+    types: [opened, edited]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  scan:
+    name: Scan for ClickFix / Malware Payloads
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const eventName = context.eventName;
+            const trusted = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+
+            const isComment = eventName === 'issue_comment';
+            const assoc = isComment
+              ? context.payload.comment?.author_association
+              : context.payload.issue?.author_association;
+            const author = (isComment
+              ? context.payload.comment?.user?.login
+              : context.payload.issue?.user?.login) || 'unknown';
+            const issueNumber = context.payload.issue?.number;
+
+            if (trusted.has(assoc)) {
+              core.info(`Skipping trusted author (${author}, ${assoc}).`);
+              return;
+            }
+
+            const rawText = isComment
+              ? (context.payload.comment?.body || '')
+              : `${context.payload.issue?.title || ''}\n${context.payload.issue?.body || ''}`;
+            if (!rawText.trim()) {
+              return;
+            }
+
+            const hasIex = /\b(iex|invoke-expression)\b/i.test(rawText);
+            const hasPsLure = /\b(irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|frombase64string|net\.webclient)\b/i.test(rawText)
+              || /\{0\}.*-f\s+/i.test(rawText)
+              || /\(\s*["'][^"']*\{0\}[^"']*["']\s*-f\s+/i.test(rawText);
+
+            const highRules = [
+              ['powershell-iex-loader', () => hasIex && hasPsLure],
+              ['powershell-encodedcommand', () => /\b(powershell|pwsh)(\.exe)?\b[^\n]{0,80}-(enc|encodedcommand)\s+[A-Za-z0-9+/=]{24,}/i.test(rawText)],
+              ['lolbin-remote-url', () => /\b(mshta|certutil|bitsadmin|regsvr32)(\.exe)?\b[^\n]{0,120}https?:\/\//i.test(rawText)],
+              ['curl-wget-pipe-shell', () => /\b(curl|wget)\b[^\n|]{0,200}\|\s*(sudo\s+)?(sh|bash)\b/i.test(rawText)],
+            ];
+
+            const mediumRules = [
+              ['password-archive-lure', () => /\b(password|pass|pwd)\s*[:=]/i.test(rawText) && /\.(zip|rar|7z)\b/i.test(rawText)],
+            ];
+
+            const highMatch = highRules.find(([, test]) => test())?.[0] || null;
+            const mediumMatch = !highMatch ? (mediumRules.find(([, test]) => test())?.[0] || null) : null;
+
+            if (!highMatch && !mediumMatch) {
+              core.info(`No malware/spam signatures matched for #${issueNumber}.`);
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const matchedRule = highMatch || mediumMatch;
+            let action = 'none';
+
+            if (isComment) {
+              const commentId = context.payload.comment.id;
+              const nodeId = context.payload.comment.node_id;
+              if (highMatch) {
+                await github.rest.issues.deleteComment({ owner, repo, comment_id: commentId });
+                action = 'deleted comment';
+              } else {
+                await github.graphql(
+                  `mutation($id: ID!) { minimizeComment(input: { subjectId: $id, classifier: SPAM }) { minimizedComment { isMinimized } } }`,
+                  { id: nodeId }
+                );
+                action = 'minimized comment as SPAM';
+              }
+            } else if (highMatch && issueNumber) {
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                state: 'closed',
+                state_reason: 'not_planned',
+              });
+              await github.rest.issues.lock({
+                owner,
+                repo,
+                issue_number: issueNumber,
+                lock_reason: 'spam',
+              });
+              action = 'closed issue as not_planned and locked as spam';
+            }
+
+            await core.summary
+              .addHeading('Spam Guard Action')
+              .addTable([
+                [{ data: 'Field', header: true }, { data: 'Value', header: true }],
+                ['Issue / PR', `#${issueNumber}`],
+                ['Author', `${author} (${assoc})`],
+                ['Rule', matchedRule],
+                ['Action', action],
+              ])
+              .write();
+            core.warning(`Spam Guard triggered on #${issueNumber} (${matchedRule}): ${action}`);
