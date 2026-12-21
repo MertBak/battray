@@ -278,20 +278,15 @@ impl Canvas {
         let by = half_h - rad;
         let height = (y1 - y0).max(1.0);
 
+        let rf_bg = crate::rustyfiles_sync::load_rustyfiles_theme(!light)
+            .filter(|rf| (!rf.dark) == light)
+            .and_then(|rf| rf.window_bg);
         let (br, bg, bb, base_a) = if light {
-            (
-                246u8,
-                248u8,
-                252u8,
-                if glass_effect { 156.0f32 } else { 204.0f32 },
-            )
+            let (r, g, b) = rf_bg.unwrap_or((246, 248, 252));
+            (r, g, b, if glass_effect { 156.0f32 } else { 204.0f32 })
         } else {
-            (
-                14u8,
-                15u8,
-                20u8,
-                if glass_effect { 122.0f32 } else { 168.0f32 },
-            )
+            let (r, g, b) = rf_bg.unwrap_or((14, 15, 20));
+            (r, g, b, if glass_effect { 122.0f32 } else { 168.0f32 })
         };
 
         let min_x = (x0.floor() as i32 - 1).max(0);
@@ -428,10 +423,11 @@ pub(super) fn downsample_2x(src: &[u8], w2: i32, h2: i32) -> Vec<u8> {
     dst
 }
 
-/// Render a 2x-supersampled crisp vector device icon (Mouse / Headset / Gamepad / Bluetooth / etc.)
-fn render_icon_mask(icon_px: i32, kind: DeviceKind) -> Vec<u8> {
+/// Render a 2x-supersampled crisp vector device icon (Mouse / Headset / Earbuds / Gamepad / etc.)
+fn render_icon_mask(icon_px: i32, kind: DeviceKind, dev_name: &str) -> Vec<u8> {
     let w2 = icon_px * 2;
     let h2 = icon_px * 2;
+    let is_earbuds = crate::rustyfiles_sync::is_earbuds_name(dev_name, kind);
     let raw2 = unsafe {
         render_gdi_mask(w2, h2, |hdc, w, h| {
             let cx = w / 2;
@@ -445,142 +441,154 @@ fn render_icon_mask(icon_px: i32, kind: DeviceKind) -> Vec<u8> {
             let old_p = SelectObject(hdc, pen);
             let old_b = SelectObject(hdc, hollow);
 
-            match kind {
-                DeviceKind::Mouse => {
-                    // Sleek wireless mouse silhouette + scroll wheel
-                    RoundRect(
-                        hdc,
-                        cx - s(9),
-                        cy - s(13),
-                        cx + s(9),
-                        cy + s(13),
-                        s(16),
-                        s(16),
-                    );
-                    MoveToEx(hdc, cx, cy - s(8), null_mut());
-                    LineTo(hdc, cx, cy - s(2));
-                }
-                DeviceKind::Headset => {
-                    // Top headband arc + rounded earcups
-                    Arc(
-                        hdc,
-                        cx - s(12),
-                        cy - s(12),
-                        cx + s(12),
-                        cy + s(10),
-                        cx + s(12),
-                        cy - s(1),
-                        cx - s(12),
-                        cy - s(1),
-                    );
-                    SelectObject(hdc, fill);
-                    RoundRect(
-                        hdc,
-                        cx - s(14),
-                        cy - s(1),
-                        cx - s(8),
-                        cy + s(11),
-                        s(5),
-                        s(5),
-                    );
-                    RoundRect(
-                        hdc,
-                        cx + s(8),
-                        cy - s(1),
-                        cx + s(14),
-                        cy + s(11),
-                        s(5),
-                        s(5),
-                    );
-                }
-                DeviceKind::Gamepad => {
-                    // Gamepad contour + D-pad + face buttons
-                    RoundRect(
-                        hdc,
-                        cx - s(14),
-                        cy - s(8),
-                        cx + s(14),
-                        cy + s(9),
-                        s(13),
-                        s(13),
-                    );
-                    MoveToEx(hdc, cx - s(10), cy, null_mut());
-                    LineTo(hdc, cx - s(3), cy);
-                    MoveToEx(hdc, cx - s(7), cy - s(3), null_mut());
-                    LineTo(hdc, cx - s(7), cy + s(4));
-                    SelectObject(hdc, fill);
-                    Ellipse(hdc, cx + s(3), cy - s(4), cx + s(8), cy + s(1));
-                    Ellipse(hdc, cx + s(7), cy + s(1), cx + s(12), cy + s(6));
-                }
-                DeviceKind::Keyboard => {
-                    RoundRect(
-                        hdc,
-                        cx - s(14),
-                        cy - s(8),
-                        cx + s(14),
-                        cy + s(8),
-                        s(5),
-                        s(5),
-                    );
-                    MoveToEx(hdc, cx - s(9), cy - s(2), null_mut());
-                    LineTo(hdc, cx + s(9), cy - s(2));
-                    MoveToEx(hdc, cx - s(6), cy + s(3), null_mut());
-                    LineTo(hdc, cx + s(6), cy + s(3));
-                }
-                DeviceKind::Speaker => {
-                    RoundRect(
-                        hdc,
-                        cx - s(9),
-                        cy - s(12),
-                        cx + s(9),
-                        cy + s(12),
-                        s(5),
-                        s(5),
-                    );
-                    Ellipse(hdc, cx - s(5), cy, cx + s(5), cy + s(9));
-                    SelectObject(hdc, fill);
-                    Ellipse(hdc, cx - s(2), cy - s(8), cx + s(2), cy - s(4));
-                }
-                DeviceKind::Phone => {
-                    RoundRect(
-                        hdc,
-                        cx - s(8),
-                        cy - s(13),
-                        cx + s(8),
-                        cy + s(13),
-                        s(5),
-                        s(5),
-                    );
-                    MoveToEx(hdc, cx - s(3), cy + s(9), null_mut());
-                    LineTo(hdc, cx + s(3), cy + s(9));
-                }
-                DeviceKind::Bluetooth => {
-                    MoveToEx(hdc, cx - s(6), cy - s(6), null_mut());
-                    LineTo(hdc, cx + s(6), cy + s(6));
-                    LineTo(hdc, cx, cy + s(12));
-                    LineTo(hdc, cx, cy - s(12));
-                    LineTo(hdc, cx + s(6), cy - s(6));
-                    LineTo(hdc, cx - s(6), cy + s(6));
-                }
-                DeviceKind::Laptop => {
-                    RoundRect(hdc, cx - s(9), cy - s(8), cx + s(9), cy + s(4), s(3), s(3));
-                    MoveToEx(hdc, cx - s(12), cy + s(7), null_mut());
-                    LineTo(hdc, cx + s(12), cy + s(7));
-                }
-                DeviceKind::Ups => {
-                    RoundRect(
-                        hdc,
-                        cx - s(8),
-                        cy - s(10),
-                        cx + s(8),
-                        cy + s(10),
-                        s(4),
-                        s(4),
-                    );
-                    MoveToEx(hdc, cx + s(1), cy - s(6), null_mut());
-                    LineTo(hdc, cx - s(3), cy);
-                    LineTo(hdc, cx + s(2), cy);
-                    LineTo(hdc, cx - s(1), cy + s(6));
+            if is_earbuds {
+                SelectObject(hdc, fill);
+                // Left earbud head + stem
+                Ellipse(hdc, cx - s(13), cy - s(11), cx - s(3), cy - s(1));
+                MoveToEx(hdc, cx - s(9), cy - s(3), null_mut());
+                LineTo(hdc, cx - s(8), cy + s(11));
+                // Right earbud head + stem
+                Ellipse(hdc, cx + s(3), cy - s(11), cx + s(13), cy - s(1));
+                MoveToEx(hdc, cx + s(9), cy - s(3), null_mut());
+                LineTo(hdc, cx + s(8), cy + s(11));
+            } else {
+                match kind {
+                    DeviceKind::Mouse => {
+                        // Sleek wireless mouse silhouette + scroll wheel
+                        RoundRect(
+                            hdc,
+                            cx - s(9),
+                            cy - s(13),
+                            cx + s(9),
+                            cy + s(13),
+                            s(16),
+                            s(16),
+                        );
+                        MoveToEx(hdc, cx, cy - s(8), null_mut());
+                        LineTo(hdc, cx, cy - s(2));
+                    }
+                    DeviceKind::Headset => {
+                        // Top headband arc + rounded earcups
+                        Arc(
+                            hdc,
+                            cx - s(12),
+                            cy - s(12),
+                            cx + s(12),
+                            cy + s(10),
+                            cx + s(12),
+                            cy - s(1),
+                            cx - s(12),
+                            cy - s(1),
+                        );
+                        SelectObject(hdc, fill);
+                        RoundRect(
+                            hdc,
+                            cx - s(14),
+                            cy - s(1),
+                            cx - s(8),
+                            cy + s(11),
+                            s(5),
+                            s(5),
+                        );
+                        RoundRect(
+                            hdc,
+                            cx + s(8),
+                            cy - s(1),
+                            cx + s(14),
+                            cy + s(11),
+                            s(5),
+                            s(5),
+                        );
+                    }
+                    DeviceKind::Gamepad => {
+                        // Gamepad contour + D-pad + face buttons
+                        RoundRect(
+                            hdc,
+                            cx - s(14),
+                            cy - s(8),
+                            cx + s(14),
+                            cy + s(9),
+                            s(13),
+                            s(13),
+                        );
+                        MoveToEx(hdc, cx - s(10), cy, null_mut());
+                        LineTo(hdc, cx - s(3), cy);
+                        MoveToEx(hdc, cx - s(7), cy - s(3), null_mut());
+                        LineTo(hdc, cx - s(7), cy + s(4));
+                        SelectObject(hdc, fill);
+                        Ellipse(hdc, cx + s(3), cy - s(4), cx + s(8), cy + s(1));
+                        Ellipse(hdc, cx + s(7), cy + s(1), cx + s(12), cy + s(6));
+                    }
+                    DeviceKind::Keyboard => {
+                        RoundRect(
+                            hdc,
+                            cx - s(14),
+                            cy - s(8),
+                            cx + s(14),
+                            cy + s(8),
+                            s(5),
+                            s(5),
+                        );
+                        MoveToEx(hdc, cx - s(9), cy - s(2), null_mut());
+                        LineTo(hdc, cx + s(9), cy - s(2));
+                        MoveToEx(hdc, cx - s(6), cy + s(3), null_mut());
+                        LineTo(hdc, cx + s(6), cy + s(3));
+                    }
+                    DeviceKind::Speaker => {
+                        RoundRect(
+                            hdc,
+                            cx - s(9),
+                            cy - s(12),
+                            cx + s(9),
+                            cy + s(12),
+                            s(5),
+                            s(5),
+                        );
+                        Ellipse(hdc, cx - s(5), cy, cx + s(5), cy + s(9));
+                        SelectObject(hdc, fill);
+                        Ellipse(hdc, cx - s(2), cy - s(8), cx + s(2), cy - s(4));
+                    }
+                    DeviceKind::Phone => {
+                        RoundRect(
+                            hdc,
+                            cx - s(8),
+                            cy - s(13),
+                            cx + s(8),
+                            cy + s(13),
+                            s(5),
+                            s(5),
+                        );
+                        MoveToEx(hdc, cx - s(3), cy + s(9), null_mut());
+                        LineTo(hdc, cx + s(3), cy + s(9));
+                    }
+                    DeviceKind::Bluetooth => {
+                        MoveToEx(hdc, cx - s(6), cy - s(6), null_mut());
+                        LineTo(hdc, cx + s(6), cy + s(6));
+                        LineTo(hdc, cx, cy + s(12));
+                        LineTo(hdc, cx, cy - s(12));
+                        LineTo(hdc, cx + s(6), cy - s(6));
+                        LineTo(hdc, cx - s(6), cy + s(6));
+                    }
+                    DeviceKind::Laptop => {
+                        RoundRect(hdc, cx - s(9), cy - s(8), cx + s(9), cy + s(4), s(3), s(3));
+                        MoveToEx(hdc, cx - s(12), cy + s(7), null_mut());
+                        LineTo(hdc, cx + s(12), cy + s(7));
+                    }
+                    DeviceKind::Ups => {
+                        RoundRect(
+                            hdc,
+                            cx - s(8),
+                            cy - s(10),
+                            cx + s(8),
+                            cy + s(10),
+                            s(4),
+                            s(4),
+                        );
+                        MoveToEx(hdc, cx + s(1), cy - s(6), null_mut());
+                        LineTo(hdc, cx - s(3), cy);
+                        LineTo(hdc, cx + s(2), cy);
+                        LineTo(hdc, cx - s(1), cy + s(6));
+                    }
                 }
             }
 
@@ -964,7 +972,7 @@ pub(super) fn paint_layered_bar(
 
             let icon_x = (w - icon_sz) / 2;
             let icon_y = r.top + s(3);
-            let icon_mask = render_icon_mask(icon_sz, dev.kind);
+            let icon_mask = render_icon_mask(icon_sz, dev.kind, &dev.name);
             let (ir, ig, ib, ia) = if is_low {
                 (248, 113, 113, 255)
             } else if dev.is_inactive() {
@@ -1177,7 +1185,7 @@ pub(super) fn paint_layered_bar(
             let icon_x = r.left + s(if compact { 6 } else { 7 });
             let bottom_reserve = if compact { 0 } else { s(4) };
             let icon_y = r.top + (r.bottom - r.top - bottom_reserve - icon_sz) / 2;
-            let icon_mask = render_icon_mask(icon_sz, dev.kind);
+            let icon_mask = render_icon_mask(icon_sz, dev.kind, &dev.name);
             let (ir, ig, ib, ia) = if is_low {
                 (248, 113, 113, 255)
             } else if dev.is_inactive() {

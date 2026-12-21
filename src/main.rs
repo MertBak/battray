@@ -13,6 +13,7 @@ mod model;
 mod popup;
 mod providers;
 mod rename_dialog;
+mod rustyfiles_sync;
 mod taskbar_bar;
 mod tray;
 mod updater;
