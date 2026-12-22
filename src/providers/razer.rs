@@ -10,6 +10,93 @@ const VIPER_V3_PRO_RECEIVER: u16 = 0x00C1;
 const VIPER_USB_ID: &str = "razer:00c0@";
 const VIPER_RECEIVER_ID: &str = "razer:00c1@";
 
+const BLACKSHARK_V3_X_RECEIVER: u16 = 0x057D;
+const BLACKSHARK_V3_X_USB: u16 = 0x057C;
+
+// Synapse capture documentation: https://github.com/everyoneexe/blackshark-linux/blob/main/PROTOCOL.md
+fn blackshark_request(tx: u8, command: u8) -> [u8; 64] {
+    let mut report = [0; 64];
+    report[0] = 7;
+    report[2] = tx;
+    report[6] = 2;
+    report[7] = 7;
+    report[8] = command;
+    report[62] = report[3..=60].iter().fold(0, |crc, byte| crc ^ byte);
+    report
+}
+
+fn blackshark_value(report: &[u8; 64], tx: u8, command: u8) -> Option<u8> {
+    if report[0] != 7
+        || report[1] != 2
+        || report[2] != tx
+        || report[6] < 2
+        || report[7..9] != [7, command]
+    {
+        return None;
+    }
+    let value = report[10];
+    match command {
+        0x80 if value <= 100 => Some(value),
+        0x84 if value <= 1 => Some(value),
+        _ => None,
+    }
+}
+
+fn blackshark_query(handle: &HidHandle, tx: u8, command: u8) -> Option<u8> {
+    for _ in 0..3 {
+        if crate::hid_util::poll_stopped()
+            || !handle.set_feature(&blackshark_request(tx, command))
+            || !crate::hid_util::sleep_for_poll(165)
+        {
+            return None;
+        }
+        let mut reply = [0; 64];
+        reply[0] = 7;
+        if !handle.get_feature(&mut reply) {
+            return None;
+        }
+        if let Some(value) = blackshark_value(&reply, tx, command) {
+            return Some(value);
+        }
+        if reply[1] != 1 {
+            break;
+        }
+    }
+    None
+}
+
+fn poll_blackshark_v3_x(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
+    if dev.usage_page != 0xFF82 || dev.usage != 1 || dev.feature_len != 64 {
+        return None;
+    }
+    let handle = HidHandle::open_feature(&dev.path)?;
+    let percent = blackshark_query(&handle, 0, 0x80)?;
+    let status = match blackshark_query(&handle, 1, 0x84) {
+        Some(1) if percent == 100 => ChargeStatus::Full,
+        Some(1) => ChargeStatus::Charging,
+        Some(0) => ChargeStatus::Discharging,
+        _ => ChargeStatus::Unknown,
+    };
+    Some(DeviceBattery {
+        id: dev.stable_id(format!("razer:{:04x}", dev.pid)),
+        name: "Razer BlackShark V3 X".into(),
+        kind: DeviceKind::Headset,
+        connection: if dev.pid == BLACKSHARK_V3_X_USB {
+            ConnectionType::Usb
+        } else {
+            ConnectionType::Wireless24G
+        },
+        percent: Some(percent),
+        status,
+        container_id: dev.container_id.clone(),
+        eta_minutes: None,
+        since_charge_mins: None,
+        battery_parts: None,
+        history_points: Vec::new(),
+        last_seen: Instant::now(),
+    })
+}
+
 struct RazerSpec {
     pid: u16,
     name: &'static str,
@@ -552,10 +639,17 @@ pub(super) fn poll_razer(
     let mut failed_unknown: Vec<String> = Vec::new();
 
     for dev in hid_devices {
-        if dev.vid != RAZER_VID || dev.feature_len < 91 {
+        if dev.vid != RAZER_VID || resolved.contains(dev.physical_key()) {
             continue;
         }
-        if resolved.contains(dev.physical_key()) {
+        if matches!(dev.pid, BLACKSHARK_V3_X_RECEIVER | BLACKSHARK_V3_X_USB) {
+            if let Some(device) = poll_blackshark_v3_x(dev) {
+                resolved.insert(dev.physical_key());
+                out.push(device);
+            }
+            continue;
+        }
+        if dev.feature_len < 91 {
             continue;
         }
 
@@ -701,6 +795,31 @@ pub(super) fn poll_razer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn blackshark_v3_x_reports() {
+        let mut report = blackshark_request(3, 0x80);
+        assert_eq!(&report[..11], &[7, 0, 3, 0, 0, 0, 2, 7, 0x80, 0, 0]);
+        assert_eq!(report[62], 0x85);
+        report[1] = 2;
+        for level in [0, 92, 100] {
+            report[10] = level;
+            assert_eq!(blackshark_value(&report, 3, 0x80), Some(level));
+        }
+        report[10] = 255;
+        assert_eq!(blackshark_value(&report, 3, 0x80), None);
+        report[10] = 50;
+        assert_eq!(blackshark_value(&report, 4, 0x80), None);
+        assert_eq!(blackshark_value(&report, 3, 0x84), None);
+        report[1] = 1;
+        assert_eq!(blackshark_value(&report, 3, 0x80), None);
+        let mut report = blackshark_request(4, 0x84);
+        report[1] = 2;
+        report[10] = 1;
+        assert_eq!(blackshark_value(&report, 4, 0x84), Some(1));
+        report[10] = 2;
+        assert_eq!(blackshark_value(&report, 4, 0x84), None);
+    }
+
     #[test]
     fn razer_raw_battery_scales_to_percent() {
         let scale = |raw: u8| (((raw as u32) * 100 + 127) / 255).min(100) as u8;

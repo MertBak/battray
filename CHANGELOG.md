@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.21.2] - 2026-12-22
+
+### Added
+- **Razer BlackShark V3 X** (`1532:057D` receiver and `1532:057C` USB): 64-byte HID feature report battery and charging support (#45).
+
 ## [2.21.1] - 2026-12-22
 
 ### Fixed

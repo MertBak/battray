@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "battray"
-version = "2.21.1"
+version = "2.21.2"
 dependencies = [
  "windows-sys",
 ]
