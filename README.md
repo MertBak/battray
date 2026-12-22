@@ -194,7 +194,7 @@ Contributions — especially new wireless HID battery protocols (Glorious, Wooti
 
 ## Code Signing
 
-Authenticode code signing via SignPath Foundation is planned once the project meets its community visibility requirements (the CI integration is already prepared). Until then, releases are verified via **GitHub Build Provenance Attestations**, `SHA256SUMS.txt`, and RSA-signed `SHA256SUMS.txt.sig`. See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and [SECURITY.md](SECURITY.md) for signing roles, build provenance, vulnerability reporting, and privacy guarantees.
+Authenticode code signing via SignPath Foundation is planned once the project meets its community visibility requirements (the CI integration is already prepared). Until then, releases are verified via **GitHub Build Provenance Attestations**, `SHA256SUMS.txt`, and RSA-signed `SHA256SUMS.txt.sig`. See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md), [SECURITY.md](SECURITY.md), and [CHANGELOG.md](CHANGELOG.md) for signing roles, build provenance, vulnerability reporting, release history, and privacy guarantees.
 
 ## License
 

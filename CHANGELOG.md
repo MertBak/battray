@@ -1,0 +1,73 @@
+# Changelog
+
+All notable changes to BatTray are documented in this file.
+For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
+
+## [2.21.1] - 2026-12-22
+
+### Fixed
+- **Double-click rename:** Deferred single-click card pin using `GetDoubleClickTime()` and cancelled it on `WM_LBUTTONDBLCLK` so double-clicking a card to rename no longer toggles pin state first.
+- **Fullscreen game check & auto-install:** Short-circuited `is_fullscreen_game_active()` when disabled or no update is queued, guarded auto-install while the popup is open or animating, and suppressed redundant `"Update Available"` balloons when auto-install starts immediately.
+- **Logitech HID++ / Bolt:** Added 7-byte (`0x10`) sibling handle support with 60 ms deadline for `0x83` long register reads, multi-chunk Bolt device name assembly (`>13` bytes), sleeping-slot caching with `saw_receiver_reply`, and broader Easy-Switch BT deduplication.
+- **Provider isolation:** Filtered `hid_devices` before `wake_inventory` and all providers, cleared `LogitechCache` when `"logitech"` is disabled, skipped BT gamepads when `"controllers"` is disabled, and guarded BT idle disconnect when `"bluetooth"` is disabled.
+- **Portable mode & Report Device:** Skipped `ensure_default_autostart` in portable mode, added an `AtomicU32` nonce to `dir_is_writable`, fixed Report Device title/error handling when clipboard copy or fallback save fails, and removed hardcoded `%APPDATA%\BatTray` wording.
+- **DPI & UI polish:** Scaled thin ring thickness by monitor DPI in both `TaskbarStyle::Ring` paths, shortened overflowing pill labels across PT/ES/FR/RU/PL, fixed `taskbar_tone_label` right bound, and localized the Gamepad provider chip.
+
+### Added
+- `AppState::sync_poll_control(&self, refresh_now: bool)` helper to unify worker state syncing.
+- GDI pill width tests across all 11 languages, `dir_is_writable` repeatability test, `hid_entry_disabled` test, Bolt multi-chunk name tests, and `CMD_*` disjointness test.
+
+## [2.21.0] - 2026-12-22
+
+### Added
+- **Provider toggles:** Disable unused brand groups (Razer, Logitech, ASUS, SteelSeries, Corsair, HyperX, Bluetooth, Gamepad) in **Settings → System**.
+- **Opt-in auto-install updates:** Automatically install verified RSA-signed updates when Settings is closed and no fullscreen game is active.
+- **Thin Ring style:** Optional thinner ring thickness for the `Ring` taskbar style.
+- **Double-click to rename:** Double-click any device card in the flyout to rename it quickly.
+- **Languages:** Added Portuguese (`PT`) and Polish (`PL`), bringing total UI languages to 11 (2×6 picker grid).
+
+## [2.20.0] - 2026-12-22
+
+### Added
+- **Portable mode:** Place an empty `portable.txt` next to `battray.exe` to store `config.ini` and history locally in the app folder.
+- **Taskbar Icon Color:** Added `Auto`, `White`, and `Black` tone overrides for taskbar chips.
+- **Smart fullscreen polling:** Stretches periodic polling interval to 300 s while a fullscreen game is active and `quiet_in_games` is enabled.
+
+## [2.19.6] - 2026-12-22
+
+### Fixed
+- **Logitech ghost slots:** Filtered unpaired receiver slots via HID++ 1.0 `0xB5` pairing info and hid asleep 2.4 GHz duplicates when the same multi-host device is active over Bluetooth.
+
+### Added
+- **JBL Quantum 800 Wireless** (`0ECB:203E`) battery support (#42).
+
+## [2.19.5] - 2026-12-22
+
+### Fixed
+- **Report Device UX:** Always saves `battray-diagnostics.txt`, copies the report to clipboard, shows a clear confirmation dialog before opening GitHub, and improves the prefilled issue template comment.
+
+## [2.19.1] - 2026-12-21
+
+### Fixed
+- **Logitech G915 X sleep/wake:** Added `LogitechCache`, `HIDPP_ERR_RESOURCE_ERROR` (`0x09`) sleeping detection, `0x1004` bitmask fallback, 200 ms HID++ timeout, and wake event listener.
+
+## [2.19.0] - 2026-12-21
+
+### Added
+- **Languages:** Added French (`FR`) and Korean (`KO`) support (9 languages total) with GDI text-width checks.
+
+## [2.18.3] - 2026-12-21
+
+### Changed
+- **Smooth flyout motion (#38):** `DwmFlush`-paced VSync `FramePacer` (~120 Hz fallback + idle `Condvar`), zero GDI repaints on scroll-only frames, and persistent `WS_EX_LAYERED` DWM fade-in/out.
+
+## [2.18.2] - 2026-12-21
+
+### Fixed
+- Audit bug fixes and cleanups including `BtGamepadIdleTracker` 5 s throttle, All-Monitors fullscreen flicker fix, `unknown_probe.rs` fixes, and module cleanup.
+
+## [2.18.0 - 2.18.1] - 2026-12-20
+
+### Added
+- **All Monitors** taskbar mode (`taskbar_monitor=all`), **Ring** taskbar style, brand colors bar, read-only experimental `unknown_probe.rs`, and BT Gamepad idle auto-disconnect.
+- Added device support for Nova Pro, JBL Quantum, VGN Turbo, ASTRO A50 X/Gen 5, Jabra Link 380/390, and Alienware AW920H.
