@@ -121,6 +121,26 @@ fn deduplicate_physical_devices(devices: Vec<DeviceBattery>) -> Vec<DeviceBatter
     by_id.into_values().collect()
 }
 
+/// Hide an asleep 2.4 GHz receiver slot (no live reading) when the same physical
+/// multi-host device (e.g. Easy-Switch MX Keys S) is actively connected over Bluetooth.
+fn drop_sleeping_dongle_duplicates_of_active_bt(devices: &mut Vec<DeviceBattery>) {
+    let active_bt: HashSet<(DeviceKind, String)> = devices
+        .iter()
+        .filter(|d| d.connection == ConnectionType::Bluetooth && !d.is_inactive())
+        .map(|d| (d.kind, normalize_device_name(&d.name)))
+        .filter(|(_, name)| !name.is_empty())
+        .collect();
+    if active_bt.is_empty() {
+        return;
+    }
+    devices.retain(|d| {
+        !(d.connection == ConnectionType::Wireless24G
+            && d.status == ChargeStatus::Sleeping
+            && d.percent.is_none()
+            && active_bt.contains(&(d.kind, normalize_device_name(&d.name))))
+    });
+}
+
 fn apply_sleep_cache(
     dev: &mut DeviceBattery,
     last_known: &mut HashMap<String, DeviceBattery>,
@@ -393,6 +413,7 @@ impl DevicePoller {
         self.legacy_ids.extend(bluetooth_migrations.iter().cloned());
         self.legacy_ids.extend(viper_migrations);
         devices = deduplicate_physical_devices(devices);
+        drop_sleeping_dongle_duplicates_of_active_bt(&mut devices);
 
         devices.retain(|dev| {
             !dev.has_stable_identity() || !paused_canonical.contains(dev.id.as_str())
@@ -478,6 +499,74 @@ impl DevicePoller {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn drops_sleeping_dongle_duplicate_when_bluetooth_is_active() {
+        let make = |id: &str,
+                    name: &str,
+                    kind: DeviceKind,
+                    connection: ConnectionType,
+                    percent: Option<u8>,
+                    status: ChargeStatus| DeviceBattery {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            connection,
+            percent,
+            status,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
+        };
+        let mut devices = vec![
+            make(
+                "bt:mxkeys",
+                "MX Keys S",
+                DeviceKind::Keyboard,
+                ConnectionType::Bluetooth,
+                Some(80),
+                ChargeStatus::Discharging,
+            ),
+            make(
+                "hid:rx:1",
+                "MX Keys S",
+                DeviceKind::Keyboard,
+                ConnectionType::Wireless24G,
+                None,
+                ChargeStatus::Sleeping,
+            ),
+            make(
+                "hid:rx:2",
+                "G915 X",
+                DeviceKind::Keyboard,
+                ConnectionType::Wireless24G,
+                None,
+                ChargeStatus::Sleeping,
+            ),
+            make(
+                "hid:m1",
+                "Superlight",
+                DeviceKind::Mouse,
+                ConnectionType::Wireless24G,
+                Some(70),
+                ChargeStatus::Discharging,
+            ),
+            make(
+                "hid:m2",
+                "Superlight",
+                DeviceKind::Mouse,
+                ConnectionType::Wireless24G,
+                None,
+                ChargeStatus::Sleeping,
+            ),
+        ];
+        drop_sleeping_dongle_duplicates_of_active_bt(&mut devices);
+        let ids: Vec<&str> = devices.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, vec!["bt:mxkeys", "hid:rx:2", "hid:m1", "hid:m2"]);
+    }
 
     #[test]
     fn normalizes_dongle_suffixes() {

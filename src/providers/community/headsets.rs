@@ -14,33 +14,46 @@ pub(crate) fn parse_jbl_910_report(buf: &[u8]) -> Option<(Option<u8>, ChargeStat
     }
 }
 
-pub(super) fn poll_jbl_quantum(
+pub(crate) fn jbl_quantum_model(
     entry: &HidDeviceEntry,
     jbl_810_charging: bool,
-) -> Option<DeviceBattery> {
+) -> Option<(&'static str, bool, bool)> {
     let iface = crate::diagnostics::interface_name(&entry.path_str);
-    let (name, is_hidv1, charging_hint) = match entry.pid {
+    match entry.pid {
+        0x203E
+            if iface.starts_with("mi_05")
+                && (entry.usage_page, entry.usage) == (0xFF00, 0x0001) =>
+        {
+            Some(("JBL Quantum 800 Wireless", true, false))
+        }
         0x206B
             if iface.starts_with("mi_03")
                 && (entry.usage_page, entry.usage) == (0x0001, 0x0000) =>
         {
-            ("JBL Quantum 350 Wireless", true, false)
+            Some(("JBL Quantum 350 Wireless", true, false))
         }
         0x2115
             if iface.starts_with("mi_05")
                 && (entry.usage_page, entry.usage) == (0x0001, 0x0001) =>
         {
-            ("JBL Quantum 360 Wireless", true, false)
+            Some(("JBL Quantum 360 Wireless", true, false))
         }
-        0x205C if iface.starts_with("mi_05") => ("JBL Quantum 610 Wireless", true, false),
+        0x205C if iface.starts_with("mi_05") => Some(("JBL Quantum 610 Wireless", true, false)),
         0x2069 if iface.starts_with("mi_05") => {
-            ("JBL Quantum 810 Wireless", true, jbl_810_charging)
+            Some(("JBL Quantum 810 Wireless", true, jbl_810_charging))
         }
         0x2088 if (entry.usage_page, entry.usage) == (0xFF13, 0x0001) => {
-            ("JBL Quantum 910 Wireless", false, false)
+            Some(("JBL Quantum 910 Wireless", false, false))
         }
-        _ => return None,
-    };
+        _ => None,
+    }
+}
+
+pub(super) fn poll_jbl_quantum(
+    entry: &HidDeviceEntry,
+    jbl_810_charging: bool,
+) -> Option<DeviceBattery> {
+    let (name, is_hidv1, charging_hint) = jbl_quantum_model(entry, jbl_810_charging)?;
 
     let (percent, status) = if is_hidv1 {
         if entry.feature_len < 2 {
@@ -50,12 +63,21 @@ pub(super) fn poll_jbl_quantum(
         let len = (entry.feature_len as usize).clamp(2, 64);
         let mut link = vec![0u8; len];
         link[0] = 0x68;
-        if handle.get_feature(&mut link) && link[1] == 0 {
+        let link_ok = handle.get_feature(&mut link);
+        if link_ok && link[1] == 0 {
             (None, ChargeStatus::Sleeping)
         } else {
             let mut bat = vec![0u8; len];
             bat[0] = 0x49;
-            if !handle.get_feature(&mut bat) || bat[1] > 100 {
+            let bat_ok = handle.get_feature(&mut bat);
+            if !bat_ok || bat[1] > 100 {
+                let link_byte = link[1];
+                let bat_byte = bat[1];
+                crate::diagnostics::protocol_result(&entry.path, || {
+                    format!(
+                        "jbl hidv1 link_ok={link_ok} link={link_byte:#04x} bat_ok={bat_ok} bat={bat_byte:#04x}"
+                    )
+                });
                 return None;
             }
             let pct = bat[1];
@@ -313,6 +335,37 @@ pub(super) fn poll_alienware_aw920h(entry: &HidDeviceEntry) -> Option<DeviceBatt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matches_jbl_quantum_800_vendor_collection_only() {
+        let vendor = HidDeviceEntry {
+            path: vec![0],
+            path_str: r"\\?\hid#vid_0ecb&pid_203e&mi_05&col02#7&12345&0&0001".into(),
+            vid: 0x0ECB,
+            pid: 0x203E,
+            usage_page: 0xFF00,
+            usage: 0x0001,
+            input_len: 64,
+            output_len: 64,
+            feature_len: 64,
+            product: "Hid Interface".into(),
+            container_id: None,
+        };
+        assert_eq!(
+            jbl_quantum_model(&vendor, false),
+            Some(("JBL Quantum 800 Wireless", true, false))
+        );
+        let consumer = HidDeviceEntry {
+            path_str: r"\\?\hid#vid_0ecb&pid_203e&mi_05&col01#7&12345&0&0000".into(),
+            usage_page: 0x000C,
+            usage: 0x0001,
+            input_len: 5,
+            output_len: 0,
+            feature_len: 0,
+            ..vendor
+        };
+        assert_eq!(jbl_quantum_model(&consumer, false), None);
+    }
 
     #[test]
     fn parses_headset_protocols() {

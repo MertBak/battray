@@ -6,6 +6,9 @@ use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 
 const LOGITECH_VID: u16 = 0x046D;
 const HIDPP_ERR_RESOURCE_ERROR: u8 = 0x09;
+const HIDPP10_GET_LONG_REGISTER: u8 = 0x83;
+const HIDPP10_REG_PAIRING_INFO: u8 = 0xB5;
+const LOGI_BOLT_PID: u16 = 0xC548;
 
 /// HID++ software IDs are 1..=15. Replies echo the request's software ID,
 /// while device notifications use 0, and a reply to an earlier request carries
@@ -124,6 +127,177 @@ fn hidpp_exchange(
         }
     }
     Err(None)
+}
+
+fn classify_hidpp10_register_reply(resp: &[u8], n: usize, reg: u8, param0: u8) -> ReplyMatch {
+    if n < 7 || n > resp.len() || resp[1] != 0xFF {
+        return ReplyMatch::Other;
+    }
+    if resp[2] == 0x8F && (resp[0] == 0x10 || resp[0] == 0x11) {
+        return if resp[3] == HIDPP10_GET_LONG_REGISTER && resp[4] == reg {
+            ReplyMatch::Error(resp.get(5).copied().unwrap_or(0))
+        } else {
+            ReplyMatch::Other
+        };
+    }
+    if n >= 16
+        && resp[0] == 0x11
+        && resp[2] == HIDPP10_GET_LONG_REGISTER
+        && resp[3] == reg
+        && resp[4] == param0
+    {
+        ReplyMatch::Reply
+    } else {
+        ReplyMatch::Other
+    }
+}
+
+fn hidpp10_read_long_register(
+    handle: &HidHandle,
+    report_id: u8,
+    report_len: usize,
+    reg: u8,
+    param0: u8,
+    param1: u8,
+) -> Option<Vec<u8>> {
+    if report_id != 0x11 || report_len < 20 {
+        return None;
+    }
+    let mut req = vec![0u8; report_len];
+    req[0] = 0x11;
+    req[1] = 0xFF;
+    req[2] = HIDPP10_GET_LONG_REGISTER;
+    req[3] = reg;
+    req[4] = param0;
+    req[5] = param1;
+    handle.flush_queue();
+    if !handle.write_overlapped(&req, 150) {
+        return None;
+    }
+    let mut resp = vec![0u8; report_len.max(20)];
+    let deadline = Instant::now() + Duration::from_millis(200);
+    for _ in 0..8 {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        let n = handle.read_overlapped(&mut resp, remaining.as_millis().max(1) as u32)?;
+        match classify_hidpp10_register_reply(&resp, n, reg, param0) {
+            ReplyMatch::Reply => {
+                resp.truncate(n);
+                return Some(resp);
+            }
+            ReplyMatch::Error(_) => return None,
+            ReplyMatch::Other => continue,
+        }
+    }
+    None
+}
+
+fn decode_hidpp10_device_type(code: u8) -> Option<DeviceKind> {
+    match code {
+        0x01 | 0x03 => Some(DeviceKind::Keyboard),
+        0x02 | 0x04 | 0x08..=0x0A => Some(DeviceKind::Mouse),
+        0x0B | 0x0C => Some(DeviceKind::Gamepad),
+        0x0E => Some(DeviceKind::Headset),
+        _ => None,
+    }
+}
+
+fn parse_unifying_pairing_info(resp: &[u8]) -> Option<DeviceKind> {
+    if resp.len() < 12 {
+        return None;
+    }
+    if u16::from_be_bytes([resp[7], resp[8]]) == 0 {
+        return None;
+    }
+    Some(decode_hidpp10_device_type(resp[11]).unwrap_or(DeviceKind::Mouse))
+}
+
+fn parse_unifying_device_name(resp: &[u8]) -> Option<String> {
+    if resp.len() < 7 {
+        return None;
+    }
+    let len = (resp[5] as usize).min(resp.len().saturating_sub(6)).min(14);
+    let mut slice = &resp[6..6 + len];
+    if let Some(nul) = slice.iter().position(|&b| b == 0) {
+        slice = &slice[..nul];
+    }
+    let s = String::from_utf8_lossy(slice).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+fn parse_bolt_pairing_info(resp: &[u8]) -> Option<DeviceKind> {
+    if resp.len() < 8 {
+        return None;
+    }
+    if u16::from_le_bytes([resp[6], resp[7]]) == 0 {
+        return None;
+    }
+    Some(decode_hidpp10_device_type(resp[5] & 0x0F).unwrap_or(DeviceKind::Mouse))
+}
+
+fn parse_bolt_device_name(resp: &[u8]) -> Option<String> {
+    if resp.len() < 8 {
+        return None;
+    }
+    let len = (resp[6] as usize).min(resp.len().saturating_sub(7)).min(13);
+    let mut slice = &resp[7..7 + len];
+    if let Some(nul) = slice.iter().position(|&b| b == 0) {
+        slice = &slice[..nul];
+    }
+    let s = String::from_utf8_lossy(slice).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+fn read_receiver_paired_slot(
+    handle: &HidHandle,
+    pid: u16,
+    report_id: u8,
+    report_len: usize,
+    dev_idx: u8,
+) -> Option<(Option<String>, DeviceKind)> {
+    if !(1..=6).contains(&dev_idx) {
+        return None;
+    }
+    if pid == LOGI_BOLT_PID {
+        let info = hidpp10_read_long_register(
+            handle,
+            report_id,
+            report_len,
+            HIDPP10_REG_PAIRING_INFO,
+            0x50 + dev_idx,
+            0,
+        )?;
+        let kind = parse_bolt_pairing_info(&info)?;
+        let name = hidpp10_read_long_register(
+            handle,
+            report_id,
+            report_len,
+            HIDPP10_REG_PAIRING_INFO,
+            0x60 + dev_idx,
+            0x01,
+        )
+        .and_then(|r| parse_bolt_device_name(&r));
+        Some((name, kind))
+    } else {
+        let info = hidpp10_read_long_register(
+            handle,
+            report_id,
+            report_len,
+            HIDPP10_REG_PAIRING_INFO,
+            0x20 + (dev_idx - 1),
+            0,
+        )?;
+        let kind = parse_unifying_pairing_info(&info)?;
+        let name = hidpp10_read_long_register(
+            handle,
+            report_id,
+            report_len,
+            HIDPP10_REG_PAIRING_INFO,
+            0x40 + (dev_idx - 1),
+            0,
+        )
+        .and_then(|r| parse_unifying_device_name(&r));
+        Some((name, kind))
+    }
 }
 
 fn find_feature_result(
@@ -660,10 +834,10 @@ pub fn poll_logitech_cached(
                     }
                 }
                 HidppBatteryProbe::Sleeping => {
-                    found_any = true;
                     let id_idx = if bluetooth { 0xFF } else { dev_idx };
-                    emitted_slots.insert((phys_key.clone(), id_idx));
                     if let Some(cached) = cache.known.get(&(phys_key.clone(), id_idx)) {
+                        found_any = true;
+                        emitted_slots.insert((phys_key.clone(), id_idx));
                         out.push(DeviceBattery {
                             id: cached.id.clone(),
                             kind: cached.kind,
@@ -678,11 +852,20 @@ pub fn poll_logitech_cached(
                             history_points: Vec::new(),
                             last_seen: Instant::now(),
                         });
-                    } else {
+                        if dev_idx == 0xFF || bluetooth {
+                            break;
+                        }
+                    } else if !bluetooth
+                        && let Some((paired_name, paired_kind)) = read_receiver_paired_slot(
+                            &handle, dev.pid, report_id, report_len, dev_idx,
+                        )
+                    {
+                        found_any = true;
+                        emitted_slots.insert((phys_key.clone(), id_idx));
                         out.push(DeviceBattery {
                             id: dev.stable_id(format!("logitech:{:04x}:{id_idx}", dev.pid)),
-                            kind: guess_logi_kind(&base_name),
-                            name: resolve_slot_name(&base_name, None, id_idx),
+                            kind: paired_kind,
+                            name: resolve_slot_name(&base_name, paired_name, id_idx),
                             connection,
                             percent: None,
                             status: ChargeStatus::Sleeping,
@@ -693,9 +876,6 @@ pub fn poll_logitech_cached(
                             history_points: Vec::new(),
                             last_seen: Instant::now(),
                         });
-                    }
-                    if dev_idx == 0xFF || bluetooth {
-                        break;
                     }
                 }
                 HidppBatteryProbe::Absent => {}
@@ -1023,6 +1203,69 @@ mod tests {
             "USB Receiver #2"
         );
         assert_eq!(resolve_slot_name("G733", None, 0xFF), "G733");
+    }
+
+    #[test]
+    fn classifies_hidpp10_long_register_replies_and_errors() {
+        let ok = reply(&[
+            0x11, 0xFF, 0x83, 0xB5, 0x20, 0x00, 0x00, 0x40, 0x82, 0x00, 0x00, 0x01,
+        ]);
+        assert_eq!(
+            classify_hidpp10_register_reply(&ok, 20, 0xB5, 0x20),
+            ReplyMatch::Reply
+        );
+        assert_eq!(
+            classify_hidpp10_register_reply(&ok, 20, 0xB5, 0x21),
+            ReplyMatch::Other
+        );
+        let wrong_dev = reply(&[0x11, 0x01, 0x83, 0xB5, 0x20]);
+        assert_eq!(
+            classify_hidpp10_register_reply(&wrong_dev, 20, 0xB5, 0x20),
+            ReplyMatch::Other
+        );
+        let err = reply(&[0x10, 0xFF, 0x8F, 0x83, 0xB5, 0x08]);
+        assert_eq!(
+            classify_hidpp10_register_reply(&err, 7, 0xB5, 0x20),
+            ReplyMatch::Error(0x08)
+        );
+    }
+
+    #[test]
+    fn parses_unifying_and_bolt_pairing_info_and_names() {
+        let unifying_kb = reply(&[
+            0x11, 0xFF, 0x83, 0xB5, 0x20, 0x04, 0x00, 0x40, 0x82, 0x00, 0x00, 0x01,
+        ]);
+        assert_eq!(
+            parse_unifying_pairing_info(&unifying_kb),
+            Some(DeviceKind::Keyboard)
+        );
+        let unifying_empty = reply(&[
+            0x11, 0xFF, 0x83, 0xB5, 0x20, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+        ]);
+        assert_eq!(parse_unifying_pairing_info(&unifying_empty), None);
+        let unifying_name = reply(&[
+            0x11, 0xFF, 0x83, 0xB5, 0x40, 6, b'G', b'9', b'1', b'5', b' ', b'X', 0,
+        ]);
+        assert_eq!(
+            parse_unifying_device_name(&unifying_name).as_deref(),
+            Some("G915 X")
+        );
+
+        let bolt_mouse = reply(&[0x11, 0xFF, 0x83, 0xB5, 0x51, 0x02, 0x34, 0xB0]);
+        assert_eq!(
+            parse_bolt_pairing_info(&bolt_mouse),
+            Some(DeviceKind::Mouse)
+        );
+        let bolt_empty = reply(&[0x11, 0xFF, 0x83, 0xB5, 0x51, 0x02, 0x00, 0x00]);
+        assert_eq!(parse_bolt_pairing_info(&bolt_empty), None);
+        let bolt_name = reply(&[
+            0x11, 0xFF, 0x83, 0xB5, 0x61, 0x01, 9, b'M', b'X', b' ', b'M', b'a', b's', b't', b'e',
+            b'r', 0,
+        ]);
+        assert_eq!(
+            parse_bolt_device_name(&bolt_name).as_deref(),
+            Some("MX Master")
+        );
     }
 
     #[test]
