@@ -877,6 +877,16 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             &mut state.setting_hits,
         );
         y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.thin_ring_label,
+            state.config.thin_ring_bar,
+            CMD_TOGGLE_THIN_RING,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(32);
         y
     }
 }
@@ -1636,12 +1646,14 @@ unsafe fn paint_system_core_rows<S: Fn(i32) -> i32>(
                 (CMD_LANG_DE, LangPref::De, "DE"),
                 (CMD_LANG_ES, LangPref::Es, "ES"),
                 (CMD_LANG_FR, LangPref::Fr, "FR"),
+                (CMD_LANG_PT, LangPref::Pt, "PT"),
+                (CMD_LANG_PL, LangPref::Pl, "PL"),
                 (CMD_LANG_RU, LangPref::Ru, "RU"),
                 (CMD_LANG_JA, LangPref::Ja, "JA"),
                 (CMD_LANG_KO, LangPref::Ko, "KO"),
                 (CMD_LANG_ZH, LangPref::Zh, "ZH"),
             ];
-            let cols = 5i32;
+            let cols = 6i32;
             let inner_w = (row_rc.right - row_rc.left - s(12)).max(100);
             let gap = s(4);
             let pill_w = (inner_w - gap * (cols - 1)) / cols;
@@ -1717,6 +1729,20 @@ unsafe fn paint_system_core_rows<S: Fn(i32) -> i32>(
             s_tr.auto_update_label,
             state.config.auto_check_updates,
             CMD_TOGGLE_AUTO_UPDATE,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(32);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.auto_install_update_label,
+            state.config.auto_check_updates && state.config.auto_install_updates,
+            if state.config.auto_check_updates {
+                CMD_TOGGLE_AUTO_INSTALL
+            } else {
+                0
+            },
             hover_blend,
             &mut state.setting_hits,
         );
@@ -1876,8 +1902,69 @@ unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
                 rx = pr.left - s(4);
             }
         }
+        // Provider toggle chips (2x4 grid)
+        y += s(32);
+        let prov_bottom = {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(76),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_pill);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top + s(4),
+                right: row_rc.right - s(10),
+                bottom: row_rc.top + s(20),
+            };
+            draw_text(
+                mem_dc,
+                s_tr.providers_label,
+                &mut l_rc,
+                theme.text_muted,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            let cols = 4i32;
+            let inner_w = (row_rc.right - row_rc.left - s(12)).max(100);
+            let gap = s(4);
+            let pill_w = (inner_w - gap * (cols - 1)) / cols;
+            let pill_h = s(22);
+            for (i, (key, label)) in crate::config::PROVIDER_GROUPS.iter().enumerate() {
+                let col = i as i32 % cols;
+                let row = i as i32 / cols;
+                let lx = row_rc.left + s(6) + col * (pill_w + gap);
+                let ly = row_rc.top + s(22) + row * s(26);
+                let pr = RECT {
+                    left: lx,
+                    top: ly,
+                    right: lx + pill_w,
+                    bottom: ly + pill_h,
+                };
+                let cmd = CMD_TOGGLE_PROVIDER_BASE + i as u32;
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                let enabled = !state.config.disabled_providers.contains(*key);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    label,
+                    enabled,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+            }
+            row_rc.bottom
+        };
         if !state.config.hidden_devices.is_empty() {
-            y += s(32);
+            y = prov_bottom + s(4);
             let row_rc = RECT {
                 left: pad_x,
                 top: y,
@@ -1935,7 +2022,7 @@ unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
             );
             row_rc.bottom
         } else {
-            y + s(28)
+            prov_bottom
         }
     }
 }

@@ -12,6 +12,16 @@ use crate::model::{DeviceBattery, DeviceKind};
 
 pub const TASKBAR_OFFSET_MAX_PX: i32 = 800;
 pub const TASKBAR_MONITOR_ALL: u8 = u8::MAX;
+pub const PROVIDER_GROUPS: &[(&str, &str)] = &[
+    ("razer", "Razer"),
+    ("logitech", "Logitech"),
+    ("asus", "ASUS"),
+    ("steelseries", "SteelSeries"),
+    ("corsair", "Corsair"),
+    ("hyperx", "HyperX"),
+    ("bluetooth", "Bluetooth"),
+    ("controllers", "Gamepad"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskbarPosition {
@@ -251,6 +261,7 @@ pub struct AppConfig {
     pub taskbar_style: TaskbarStyle,
     pub taskbar_scale: TaskbarScale,
     pub taskbar_tone: TaskbarTone,
+    pub thin_ring_bar: bool,
     pub ui_font: String,
     pub taskbar_pill_bg: bool,
     pub monochrome_bar: bool,
@@ -285,11 +296,13 @@ pub struct AppConfig {
     pub global_hotkey_enabled: bool,
     pub export_status_json: bool,
     pub auto_check_updates: bool,
+    pub auto_install_updates: bool,
     pub last_update_check_unix: u64,
     pub autostart_initialized: bool,
     pub language: LangPref,
     pub pinned_device_id: Option<String>,
     pub hidden_devices: HashSet<String>,
+    pub disabled_providers: HashSet<String>,
     pub paused_devices: HashMap<String, String>,
     pub device_aliases: HashMap<String, String>,
     pub device_icons: HashMap<String, DeviceKind>,
@@ -305,6 +318,7 @@ impl Default for AppConfig {
             taskbar_style: TaskbarStyle::Full,
             taskbar_scale: TaskbarScale::Normal,
             taskbar_tone: TaskbarTone::Auto,
+            thin_ring_bar: false,
             ui_font: crate::font::DEFAULT_FACE.to_owned(),
             taskbar_pill_bg: true,
             monochrome_bar: false,
@@ -339,11 +353,13 @@ impl Default for AppConfig {
             global_hotkey_enabled: true,
             export_status_json: false,
             auto_check_updates: true,
+            auto_install_updates: false,
             last_update_check_unix: 0,
             autostart_initialized: false,
             language: LangPref::Auto,
             pinned_device_id: None,
             hidden_devices: HashSet::new(),
+            disabled_providers: HashSet::new(),
             paused_devices: HashMap::new(),
             device_aliases: HashMap::new(),
             device_icons: HashMap::new(),
@@ -648,6 +664,19 @@ impl AppConfig {
                 }
                 "taskbar_scale" => cfg.taskbar_scale = TaskbarScale::from_str(v),
                 "taskbar_tone" => cfg.taskbar_tone = TaskbarTone::from_str(v),
+                "thin_ring_bar" => cfg.thin_ring_bar = v == "1" || v.eq_ignore_ascii_case("true"),
+                "auto_install_updates" => {
+                    cfg.auto_install_updates = v == "1" || v.eq_ignore_ascii_case("true");
+                }
+                "disabled_providers" => {
+                    cfg.disabled_providers.clear();
+                    for part in v.split(',') {
+                        let key = part.trim().to_ascii_lowercase();
+                        if PROVIDER_GROUPS.iter().any(|(k, _)| *k == key) {
+                            cfg.disabled_providers.insert(key);
+                        }
+                    }
+                }
                 "ui_font" => {
                     if let Some(name) = crate::font::family_name(v) {
                         cfg.ui_font = name.to_owned();
@@ -835,6 +864,7 @@ impl AppConfig {
         out.push_str(&format!("taskbar_style={}\n", self.taskbar_style.as_str()));
         out.push_str(&format!("taskbar_scale={}\n", self.taskbar_scale.as_str()));
         out.push_str(&format!("taskbar_tone={}\n", self.taskbar_tone.as_str()));
+        out.push_str(&format!("thin_ring_bar={}\n", u8::from(self.thin_ring_bar)));
         out.push_str(&format!("ui_font={}\n", self.ui_font));
         out.push_str(&format!(
             "taskbar_pill_bg={}\n",
@@ -966,6 +996,10 @@ impl AppConfig {
             "auto_check_updates={}\n",
             if self.auto_check_updates { 1 } else { 0 }
         ));
+        out.push_str(&format!(
+            "auto_install_updates={}\n",
+            u8::from(self.auto_install_updates)
+        ));
         if self.last_update_check_unix > 0 {
             out.push_str(&format!(
                 "last_update_check_unix={}\n",
@@ -983,6 +1017,12 @@ impl AppConfig {
             let mut hidden: Vec<&str> = self.hidden_devices.iter().map(|s| s.as_str()).collect();
             hidden.sort_unstable();
             out.push_str(&format!("hidden_devices={}\n", hidden.join(",")));
+        }
+        if !self.disabled_providers.is_empty() {
+            let mut disabled: Vec<&str> =
+                self.disabled_providers.iter().map(|s| s.as_str()).collect();
+            disabled.sort_unstable();
+            out.push_str(&format!("disabled_providers={}\n", disabled.join(",")));
         }
         if !self.device_aliases.is_empty() {
             let mut pairs: Vec<String> = self
@@ -1896,5 +1936,27 @@ mod tests {
             let parsed = AppConfig::parse_ini(&cfg.to_ini());
             assert_eq!(parsed.taskbar_tone, tone);
         }
+    }
+
+    #[test]
+    fn v221_fields_roundtrip_and_filter_unknown_providers() {
+        let mut cfg = AppConfig {
+            thin_ring_bar: true,
+            auto_install_updates: true,
+            ..AppConfig::default()
+        };
+        cfg.disabled_providers.insert("razer".into());
+        cfg.disabled_providers.insert("corsair".into());
+        let ini = format!(
+            "{}\ndisabled_providers=razer, unknown_brand, Corsair\n",
+            cfg.to_ini()
+        );
+        let parsed = AppConfig::parse_ini(&ini);
+        assert!(parsed.thin_ring_bar);
+        assert!(parsed.auto_install_updates);
+        assert!(parsed.disabled_providers.contains("razer"));
+        assert!(parsed.disabled_providers.contains("corsair"));
+        assert!(!parsed.disabled_providers.contains("unknown_brand"));
+        assert_eq!(parsed.disabled_providers.len(), 2);
     }
 }

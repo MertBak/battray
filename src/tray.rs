@@ -248,6 +248,13 @@ pub const CMD_BT_IDLE_60: u32 = 1147;
 pub const CMD_TONE_AUTO: u32 = 1170;
 pub const CMD_TONE_WHITE: u32 = 1171;
 pub const CMD_TONE_BLACK: u32 = 1172;
+pub const CMD_TOGGLE_THIN_RING: u32 = 1173;
+pub const CMD_TOGGLE_AUTO_INSTALL: u32 = 1174;
+pub const CMD_LANG_PT: u32 = 1175;
+pub const CMD_LANG_PL: u32 = 1176;
+pub const CMD_TOGGLE_PROVIDER_BASE: u32 = 1190;
+pub const CMD_TOGGLE_PROVIDER_MAX: u32 =
+    CMD_TOGGLE_PROVIDER_BASE + crate::config::PROVIDER_GROUPS.len() as u32 - 1;
 pub const CMD_TOGGLE_AUTOSTART: u32 = 1020;
 pub const CMD_UNPIN: u32 = 1025;
 pub const CMD_TOGGLE_DEVICE_BASE: u32 = 2000;

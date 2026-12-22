@@ -34,14 +34,14 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE,
-    GWLP_USERDATA, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowLongW, IDC_ARROW,
-    IDC_HAND, IsWindow, LWA_ALPHA, LoadCursorW, MoveWindow, PostMessageW, RegisterClassW, SW_HIDE,
-    SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
-    WA_INACTIVE, WM_ACTIVATE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WNDCLASSW, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    GWL_EXSTYLE, GWLP_USERDATA, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowLongW,
+    IDC_ARROW, IDC_HAND, IsWindow, LWA_ALPHA, LoadCursorW, MoveWindow, PostMessageW,
+    RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetCursor,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowLongW,
+    SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WNDCLASSW,
+    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::config::{
@@ -63,20 +63,22 @@ use crate::tray::{
     CMD_EXPORT_CONFIG, CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_FULL_TARGET_80,
     CMD_FULL_TARGET_90, CMD_FULL_TARGET_100, CMD_IMPORT_CONFIG, CMD_INTERVAL_30, CMD_INTERVAL_60,
     CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES,
-    CMD_LANG_FR, CMD_LANG_JA, CMD_LANG_KO, CMD_LANG_RU, CMD_LANG_TR, CMD_LANG_ZH,
-    CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_ALL,
-    CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OFFSET_0, CMD_OFFSET_M10, CMD_OFFSET_M50,
-    CMD_OFFSET_P10, CMD_OFFSET_P50, CMD_OPEN_UPDATE, CMD_PAUSE_DEVICE_POLL, CMD_PICK_LOW_CMD,
-    CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE, CMD_REPORT_SELECTED_DEVICE,
-    CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL,
-    CMD_STYLE_PERCENT, CMD_STYLE_RING, CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK,
-    CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
-    CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_CONNECT_NOTIFY,
-    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
+    CMD_LANG_FR, CMD_LANG_JA, CMD_LANG_KO, CMD_LANG_PL, CMD_LANG_PT, CMD_LANG_RU, CMD_LANG_TR,
+    CMD_LANG_ZH, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20, CMD_LOW_THRESH_30,
+    CMD_MONITOR_ALL, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OFFSET_0, CMD_OFFSET_M10,
+    CMD_OFFSET_M50, CMD_OFFSET_P10, CMD_OFFSET_P50, CMD_OPEN_UPDATE, CMD_PAUSE_DEVICE_POLL,
+    CMD_PICK_LOW_CMD, CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE,
+    CMD_REPORT_SELECTED_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL,
+    CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_STYLE_RING, CMD_TEST_NOTIFY,
+    CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_INSTALL,
+    CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL,
+    CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON,
+    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
     CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
     CMD_TOGGLE_NOTIFY, CMD_TOGGLE_ONLY_LOW_CHARGING_BAR, CMD_TOGGLE_PROBE_UNKNOWN,
-    CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
-    CMD_TONE_AUTO, CMD_TONE_BLACK, CMD_TONE_WHITE, CMD_UNHIDE_ALL_DEVICES,
+    CMD_TOGGLE_PROVIDER_BASE, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND,
+    CMD_TOGGLE_SYS_BATTERY, CMD_TOGGLE_THIN_RING, CMD_TONE_AUTO, CMD_TONE_BLACK, CMD_TONE_WHITE,
+    CMD_UNHIDE_ALL_DEVICES,
 };
 use crate::updater::UpdateInfo;
 
@@ -841,7 +843,7 @@ impl PopupWindow {
             let hinst = GetModuleHandleW(null());
             let class_w = to_wide(POPUP_CLASS_NAME);
             let wc = WNDCLASSW {
-                style: CS_HREDRAW | CS_VREDRAW,
+                style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
                 lpfnWndProc: Some(popup_wnd_proc),
                 cbClsExtra: 0,
                 cbWndExtra: 0,
@@ -1023,6 +1025,11 @@ impl PopupWindow {
         self.show();
     }
 
+    pub fn is_settings_open(&self) -> bool {
+        let st = self.inner.state.borrow();
+        st.visible && st.view == PopupView::Settings
+    }
+
     fn show(&mut self) {
         let (dark, glass, style_changed) = {
             let mut state = self.inner.state.borrow_mut();
@@ -1143,9 +1150,9 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
         s(34)
     };
     match state.settings_tab {
-        SettingsTab::Appearance => s(852) + extra_mon,
+        SettingsTab::Appearance => s(884) + extra_mon,
         SettingsTab::Notifications => s(418),
-        SettingsTab::System => s(506) + extra_hidden,
+        SettingsTab::System => s(618) + extra_hidden,
     }
 }
 
@@ -1409,7 +1416,7 @@ unsafe extern "system" fn popup_wnd_proc(
     if !state.visible
         && matches!(
             msg,
-            WM_MOUSEMOVE | WM_LBUTTONUP | WM_MOUSEWHEEL | WM_KEYDOWN
+            WM_MOUSEMOVE | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MOUSEWHEEL | WM_KEYDOWN
         )
     {
         return 0;
@@ -1473,6 +1480,15 @@ unsafe extern "system" fn popup_wnd_proc(
             update_motion_timer(hwnd, state);
             unsafe {
                 InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_LBUTTONDBLCLK => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            if let HoverTarget::Card(idx) = hit_test(state, x, y) {
+                post_device_action(state, idx, CMD_DEV_RENAME_BASE);
+                hide_immediately(hwnd, state);
             }
             0
         }
@@ -2678,6 +2694,20 @@ mod tests {
                 st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_KO),
                 "System tab missing KO language button"
             );
+            assert!(
+                st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_PT),
+                "System tab missing PT language button"
+            );
+            assert!(
+                st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_PL),
+                "System tab missing PL language button"
+            );
+            assert!(
+                st.setting_hits
+                    .iter()
+                    .any(|hit| hit.cmd_id == CMD_TOGGLE_PROVIDER_BASE),
+                "System tab missing provider toggle button"
+            );
         }
     }
 
@@ -2895,6 +2925,8 @@ mod tests {
             crate::i18n::Lang::Zh,
             crate::i18n::Lang::Fr,
             crate::i18n::Lang::Ko,
+            crate::i18n::Lang::Pt,
+            crate::i18n::Lang::Pl,
         ] {
             let s = crate::i18n::strings_for(lang);
             for label in [s.theme_auto, s.tone_white, s.tone_black] {

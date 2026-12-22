@@ -40,6 +40,10 @@ impl AppState {
                 }
                 self.save_and_refresh();
             }
+            CMD_TOGGLE_THIN_RING => {
+                self.config.thin_ring_bar = !self.config.thin_ring_bar;
+                self.save_and_refresh();
+            }
             CMD_TOGGLE_MONOCHROME => {
                 self.config.monochrome_bar = !self.config.monochrome_bar;
                 if self.config.monochrome_bar {
@@ -481,7 +485,10 @@ impl AppState {
                     popup.show_settings();
                 }
             }
-            CMD_OPEN_UPDATE => self.start_install_update(hwnd),
+            CMD_OPEN_UPDATE => {
+                self.auto_install_failed_tag = None;
+                self.start_install_update(hwnd);
+            }
             CMD_REPORT_DEVICE => self.request_report(ReportTarget::All),
             CMD_TOGGLE_PROBE_UNKNOWN => {
                 self.config.probe_unknown_devices = !self.config.probe_unknown_devices;
@@ -531,6 +538,31 @@ impl AppState {
                 self.config.auto_check_updates = !self.config.auto_check_updates;
                 self.save_and_refresh();
             }
+            CMD_TOGGLE_AUTO_INSTALL => {
+                if self.config.auto_check_updates {
+                    self.config.auto_install_updates = !self.config.auto_install_updates;
+                    self.auto_install_failed_tag = None;
+                    self.save_and_refresh();
+                }
+            }
+            CMD_TOGGLE_PROVIDER_BASE..=CMD_TOGGLE_PROVIDER_MAX => {
+                let idx = (cmd - CMD_TOGGLE_PROVIDER_BASE) as usize;
+                if let Some(&(key, _)) = crate::config::PROVIDER_GROUPS.get(idx) {
+                    if !self.config.disabled_providers.remove(key) {
+                        self.config.disabled_providers.insert(key.to_owned());
+                    }
+                    self.save_config();
+                    {
+                        let (lock, _) = &*self.shared;
+                        if let Ok(mut ctrl) = lock.lock() {
+                            ctrl.disabled_providers
+                                .clone_from(&self.config.disabled_providers);
+                        }
+                    }
+                    self.trigger_refresh();
+                    self.apply_latest_to_ui();
+                }
+            }
             CMD_CHECK_UPDATES => {
                 self.start_update_check(hwnd, true, 0);
             }
@@ -563,6 +595,8 @@ impl AppState {
             CMD_LANG_RU => self.set_language(LangPref::Ru),
             CMD_LANG_JA => self.set_language(LangPref::Ja),
             CMD_LANG_KO => self.set_language(LangPref::Ko),
+            CMD_LANG_PT => self.set_language(LangPref::Pt),
+            CMD_LANG_PL => self.set_language(LangPref::Pl),
             CMD_LANG_ZH => self.set_language(LangPref::Zh),
             CMD_TOGGLE_AUTOSTART => {
                 let next = !is_autostart_enabled();
@@ -650,6 +684,8 @@ impl AppState {
                 ctrl.quiet_in_games = self.config.quiet_in_games;
                 ctrl.probe_unknown_devices = self.config.probe_unknown_devices;
                 ctrl.paused_devices.clone_from(&self.config.paused_devices);
+                ctrl.disabled_providers
+                    .clone_from(&self.config.disabled_providers);
                 ctrl.refresh_now = true;
                 cv.notify_all();
             }

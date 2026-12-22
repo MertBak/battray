@@ -96,6 +96,7 @@ struct BarAppearance {
     glass_effect: bool,
     monochrome: bool,
     brand_colors: bool,
+    thin_ring: bool,
     low_thresh: u8,
     position: TaskbarPosition,
     offset_px: i32,
@@ -114,6 +115,7 @@ struct BarState {
     style: TaskbarStyle,
     monochrome: bool,
     brand_colors: bool,
+    thin_ring: bool,
     low_battery_threshold: u8,
     device_thresholds: HashMap<String, u8>,
     position: TaskbarPosition,
@@ -240,6 +242,7 @@ impl TaskbarWidget {
                 monitor_idx,
                 bar_scale: TaskbarScale::Normal,
                 taskbar_tone: TaskbarTone::Auto,
+                thin_ring: false,
                 ui_font: crate::font::DEFAULT_FACE.to_owned(),
                 effective_scale: 1.0,
                 has_backdrop: true,
@@ -325,6 +328,7 @@ impl TaskbarWidget {
             st.style = config.taskbar_style;
             st.bar_scale = config.taskbar_scale;
             st.taskbar_tone = config.taskbar_tone;
+            st.thin_ring = config.thin_ring_bar;
             st.ui_font = effective_font;
             st.pill_bg = config.taskbar_pill_bg;
             st.glass_effect = config.glass_effect;
@@ -756,6 +760,7 @@ impl TaskbarWidget {
                     glass_effect: st.glass_effect,
                     monochrome: st.monochrome,
                     brand_colors: st.brand_colors,
+                    thin_ring: st.thin_ring,
                     low_thresh: st.low_battery_threshold,
                     position: st.position,
                     offset_px: st.offset_px,

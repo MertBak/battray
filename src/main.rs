@@ -19,7 +19,7 @@ mod tray;
 mod updater;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
@@ -86,23 +86,24 @@ use tray::{
     CMD_EXIT, CMD_EXPORT_CONFIG, CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_FONT_PRESET_MAX,
     CMD_FULL_TARGET_80, CMD_FULL_TARGET_90, CMD_FULL_TARGET_100, CMD_IMPORT_CONFIG,
     CMD_INTERVAL_30, CMD_INTERVAL_60, CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO,
-    CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_FR, CMD_LANG_JA, CMD_LANG_KO, CMD_LANG_RU,
-    CMD_LANG_TR, CMD_LANG_ZH, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15, CMD_LOW_THRESH_20,
-    CMD_LOW_THRESH_30, CMD_MONITOR_ALL, CMD_MONITOR_BASE, CMD_MONITOR_MAX, CMD_OFFSET_0,
-    CMD_OFFSET_M10, CMD_OFFSET_M50, CMD_OFFSET_P10, CMD_OFFSET_P50, CMD_OPEN_SETTINGS,
-    CMD_OPEN_UPDATE, CMD_PAUSE_DEVICE_POLL, CMD_PICK_LOW_CMD, CMD_PICK_SOUND, CMD_POS_LEFT,
-    CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE, CMD_REPORT_SELECTED_DEVICE, CMD_SCALE_LARGE,
-    CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT,
-    CMD_STYLE_RING, CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT,
-    CMD_THEME_OLED, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
-    CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_CONNECT_NOTIFY,
-    CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX, CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY,
-    CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY,
-    CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY,
-    CMD_TOGGLE_ONLY_LOW_CHARGING_BAR, CMD_TOGGLE_PROBE_UNKNOWN, CMD_TOGGLE_QUIET_GAMES,
-    CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_TONE_AUTO,
-    CMD_TONE_BLACK, CMD_TONE_WHITE, CMD_UNHIDE_ALL_DEVICES, CMD_UNPIN, TrayManager,
-    WM_APP_TRAY_CALLBACK,
+    CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES, CMD_LANG_FR, CMD_LANG_JA, CMD_LANG_KO, CMD_LANG_PL,
+    CMD_LANG_PT, CMD_LANG_RU, CMD_LANG_TR, CMD_LANG_ZH, CMD_LOW_THRESH_10, CMD_LOW_THRESH_15,
+    CMD_LOW_THRESH_20, CMD_LOW_THRESH_30, CMD_MONITOR_ALL, CMD_MONITOR_BASE, CMD_MONITOR_MAX,
+    CMD_OFFSET_0, CMD_OFFSET_M10, CMD_OFFSET_M50, CMD_OFFSET_P10, CMD_OFFSET_P50,
+    CMD_OPEN_SETTINGS, CMD_OPEN_UPDATE, CMD_PAUSE_DEVICE_POLL, CMD_PICK_LOW_CMD, CMD_PICK_SOUND,
+    CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REFRESH, CMD_REPORT_DEVICE, CMD_REPORT_SELECTED_DEVICE,
+    CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL, CMD_STYLE_COMPACT, CMD_STYLE_FULL,
+    CMD_STYLE_PERCENT, CMD_STYLE_RING, CMD_TEST_NOTIFY, CMD_THEME_AUTO, CMD_THEME_DARK,
+    CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_INSTALL, CMD_TOGGLE_AUTO_UPDATE,
+    CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_BRAND_COLORS,
+    CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_DEVICE_BASE, CMD_TOGGLE_DEVICE_MAX,
+    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
+    CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
+    CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_ONLY_LOW_CHARGING_BAR,
+    CMD_TOGGLE_PROBE_UNKNOWN, CMD_TOGGLE_PROVIDER_BASE, CMD_TOGGLE_PROVIDER_MAX,
+    CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
+    CMD_TOGGLE_THIN_RING, CMD_TONE_AUTO, CMD_TONE_BLACK, CMD_TONE_WHITE, CMD_UNHIDE_ALL_DEVICES,
+    CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
 };
 use updater::{
     InstallResult, UpdateCheckResult, UpdateInfo, apply_staged_update, check_for_update,
@@ -185,6 +186,7 @@ struct PollControl {
     legacy_ids: Vec<(String, String)>,
     report_requested: Option<ReportTarget>,
     paused_devices: HashMap<String, String>,
+    disabled_providers: HashSet<String>,
     last_wake_refresh: Option<Instant>,
     wake_due: Option<Instant>,
     report: Option<(Vec<DeviceBattery>, HidReport)>,
@@ -202,6 +204,7 @@ struct AppState {
     update_installing: bool,
     update_retry_at: Option<Instant>,
     update_checking: bool,
+    auto_install_failed_tag: Option<String>,
     report_pending: bool,
     hotkey_registered: bool,
     update_ready_token: Option<String>,
@@ -217,6 +220,21 @@ struct HostState {
     app: RefCell<AppState>,
     pending: RefCell<Vec<(u32, WPARAM, LPARAM)>>,
     taskbar_created: u32,
+}
+
+fn should_auto_install_update(
+    auto_check: bool,
+    auto_install: bool,
+    settings_open: bool,
+    game_active: bool,
+    busy: bool,
+    available_tag: Option<&str>,
+    failed_tag: Option<&str>,
+) -> bool {
+    let Some(tag) = available_tag else {
+        return false;
+    };
+    auto_check && auto_install && !settings_open && !game_active && !busy && failed_tag != Some(tag)
 }
 
 fn effective_poll_interval_secs(
@@ -289,7 +307,7 @@ impl AppState {
         });
     }
 
-    fn handle_update_result(&mut self) {
+    fn handle_update_result(&mut self, hwnd: HWND) {
         self.update_checking = false;
         let payload = self
             .update_slot
@@ -339,6 +357,29 @@ impl AppState {
             }
         }
         self.apply_latest_to_ui();
+        if !manual {
+            self.maybe_auto_install_update(hwnd);
+        }
+    }
+
+    fn maybe_auto_install_update(&mut self, hwnd: HWND) {
+        let settings_open = self
+            .popup
+            .as_ref()
+            .is_some_and(PopupWindow::is_settings_open);
+        let game_active = taskbar_bar::is_fullscreen_game_active();
+        let avail_tag = self.available_update.as_ref().map(|u| u.tag.as_str());
+        if should_auto_install_update(
+            self.config.auto_check_updates,
+            self.config.auto_install_updates,
+            settings_open,
+            game_active,
+            self.update_checking || self.update_installing,
+            avail_tag,
+            self.auto_install_failed_tag.as_deref(),
+        ) {
+            self.start_install_update(hwnd);
+        }
     }
     fn start_install_update(&mut self, hwnd: HWND) {
         if self.update_checking || self.update_installing {
@@ -372,6 +413,7 @@ impl AppState {
         {
             self.handle_command(hwnd, CMD_EXIT, None);
         } else {
+            self.auto_install_failed_tag = self.available_update.as_ref().map(|u| u.tag.clone());
             let s = tr();
             self.last_balloon_release_url = None;
             self.tray
@@ -949,6 +991,7 @@ fn run_cli_diagnostics() {
             cfg.show_system_battery,
             cfg.probe_unknown_devices,
             &cfg.paused_devices,
+            &cfg.disabled_providers,
         )
     });
     print!("{}", format_diagnostics(&cfg, &devices, &report));
@@ -963,6 +1006,7 @@ fn run_cli_probe(as_json: bool) {
         cfg.show_system_battery,
         cfg.probe_unknown_devices,
         &cfg.paused_devices,
+        &cfg.disabled_providers,
     );
     if as_json {
         print!("{}", devices_to_json(&devs, &local_time_hms()));
@@ -1110,6 +1154,7 @@ fn main() {
             legacy_ids: Vec::new(),
             report_requested: None,
             paused_devices: config.paused_devices.clone(),
+            disabled_providers: config.disabled_providers.clone(),
             last_wake_refresh: None,
             wake_due: None,
             report: None,
@@ -1216,6 +1261,7 @@ fn main() {
             update_installing: false,
             update_retry_at: None,
             update_checking: false,
+            auto_install_failed_tag: None,
             report_pending: false,
             hotkey_registered,
             update_ready_token: ready_token.map(str::to_owned),
@@ -1298,7 +1344,7 @@ fn main() {
                 }
             });
             loop {
-                let (include_sys, probe_unknown, paused, report_requested) = {
+                let (include_sys, probe_unknown, paused, disabled, report_requested) = {
                     let (lock, _) = &*worker_shared;
                     let Ok(mut ctrl) = lock.lock() else { break };
                     if ctrl.stop {
@@ -1312,12 +1358,13 @@ fn main() {
                         ctrl.show_system_battery,
                         ctrl.probe_unknown_devices,
                         ctrl.paused_devices.clone(),
+                        ctrl.disabled_providers.clone(),
                         ctrl.report_requested.take(),
                     )
                 };
                 let (mut devices, report) = if let Some(target) = report_requested {
                     let (devices, mut report) = diagnostics::capture(|| {
-                        poller.poll_all_with_flags(include_sys, probe_unknown, &paused)
+                        poller.poll_all_with_flags(include_sys, probe_unknown, &paused, &disabled)
                     });
                     let reported_devices = match target {
                         ReportTarget::All => devices.clone(),
@@ -1335,7 +1382,7 @@ fn main() {
                     (devices, Some((reported_devices, report)))
                 } else {
                     (
-                        poller.poll_all_with_flags(include_sys, probe_unknown, &paused),
+                        poller.poll_all_with_flags(include_sys, probe_unknown, &paused, &disabled),
                         None,
                     )
                 };
@@ -1580,6 +1627,7 @@ fn dispatch_host_message(
                     .show_info_balloon("BatTray", tr().history_unavailable);
             }
             app.acknowledge_update_ready();
+            app.maybe_auto_install_update(hwnd);
             if app.config.auto_check_updates
                 && app
                     .update_retry_at
@@ -1596,7 +1644,7 @@ fn dispatch_host_message(
             0
         }
         WM_APP_UPDATE_RESULT => {
-            app.handle_update_result();
+            app.handle_update_result(hwnd);
             0
         }
         WM_APP_SELF_UPDATE_DONE => {
@@ -1773,6 +1821,7 @@ fn dispatch_host_message(
                     }
                 }
                 app.acknowledge_update_ready();
+                app.maybe_auto_install_update(hwnd);
             }
             0
         }
@@ -1824,6 +1873,82 @@ mod tests {
         assert!(saved_only.contains(s.report_saved_body));
         assert!(saved_only.contains(r"C:\Temp\battray-diagnostics.txt"));
         assert!(!saved_only.contains(s.report_copied_body));
+    }
+
+    #[test]
+    fn auto_install_update_respects_opt_in_guards_and_failed_tag() {
+        assert!(should_auto_install_update(
+            true,
+            true,
+            false,
+            false,
+            false,
+            Some("v2.21.0"),
+            None
+        ));
+        assert!(!should_auto_install_update(
+            false,
+            true,
+            false,
+            false,
+            false,
+            Some("v2.21.0"),
+            None
+        ));
+        assert!(!should_auto_install_update(
+            true,
+            false,
+            false,
+            false,
+            false,
+            Some("v2.21.0"),
+            None
+        ));
+        assert!(!should_auto_install_update(
+            true,
+            true,
+            true,
+            false,
+            false,
+            Some("v2.21.0"),
+            None
+        ));
+        assert!(!should_auto_install_update(
+            true,
+            true,
+            false,
+            true,
+            false,
+            Some("v2.21.0"),
+            None
+        ));
+        assert!(!should_auto_install_update(
+            true,
+            true,
+            false,
+            false,
+            true,
+            Some("v2.21.0"),
+            None
+        ));
+        assert!(!should_auto_install_update(
+            true,
+            true,
+            false,
+            false,
+            false,
+            Some("v2.21.0"),
+            Some("v2.21.0")
+        ));
+        assert!(should_auto_install_update(
+            true,
+            true,
+            false,
+            false,
+            false,
+            Some("v2.21.1"),
+            Some("v2.21.0")
+        ));
     }
 
     #[test]

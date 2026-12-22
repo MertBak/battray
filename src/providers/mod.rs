@@ -194,6 +194,22 @@ fn assign_physical_ids(devices: &mut [DeviceBattery]) -> Vec<(String, String)> {
     legacy_ids
 }
 
+fn provider_disabled_for_wake(vid: u16, disabled: &HashSet<String>) -> bool {
+    if disabled.is_empty() {
+        return false;
+    }
+    match vid {
+        0x1532 => disabled.contains("razer"),
+        0x046D => disabled.contains("logitech"),
+        0x0B05 => disabled.contains("asus"),
+        0x1038 => disabled.contains("steelseries"),
+        0x1B1C => disabled.contains("corsair"),
+        0x03F0 | 0x0951 => disabled.contains("hyperx"),
+        0x054C | 0x057E | 0x2DC8 | 0x3537 => disabled.contains("controllers"),
+        _ => false,
+    }
+}
+
 pub(crate) fn paused_hid(blocked: &HashSet<&str>, key: &str) -> bool {
     if blocked.is_empty() {
         return false;
@@ -293,10 +309,15 @@ impl DevicePoller {
         include_system_power: bool,
         probe_unknown: bool,
         paused: &HashMap<String, String>,
+        disabled_providers: &HashSet<String>,
     ) -> Vec<DeviceBattery> {
         let mut hid_devices = enumerate_hid_devices();
         diagnostics::inventory(&hid_devices);
-        let bluetooth_migrations = logitech::bluetooth_slot_migrations(&hid_devices);
+        let bluetooth_migrations = if disabled_providers.contains("logitech") {
+            Vec::new()
+        } else {
+            logitech::bluetooth_slot_migrations(&hid_devices)
+        };
         let bluetooth_slots: HashMap<_, _> = bluetooth_migrations
             .iter()
             .map(|(old, new)| (old.as_str(), new.as_str()))
@@ -319,33 +340,50 @@ impl DevicePoller {
         });
         self.wake_inventory = hid_devices
             .iter()
-            .filter(|dev| wake_events::supported(dev))
+            .filter(|dev| {
+                wake_events::supported(dev)
+                    && !provider_disabled_for_wake(dev.vid, disabled_providers)
+            })
             .cloned()
             .collect();
         let mut devices = Vec::new();
         // Specific HID hardware providers first (richer telemetry: charging state, DualSense BT report, etc.)
-        devices.extend(poll_provider("Razer", || {
-            razer::poll_razer(&hid_devices, &mut self.viper_v3_pro)
-        }));
-        devices.extend(poll_provider("ASUS", || {
-            asus::poll_asus(&hid_devices, blocked)
-        }));
+        if !disabled_providers.contains("razer") {
+            devices.extend(poll_provider("Razer", || {
+                razer::poll_razer(&hid_devices, &mut self.viper_v3_pro)
+            }));
+        }
+        if !disabled_providers.contains("asus") {
+            devices.extend(poll_provider("ASUS", || {
+                asus::poll_asus(&hid_devices, blocked)
+            }));
+        }
         devices.extend(poll_provider("OEM", || oem::poll(&hid_devices)));
         devices.extend(poll_provider("SONiX", || sonix::poll(&hid_devices)));
         devices.extend(poll_provider("CompX", || compx::poll_compx(&hid_devices)));
-        devices.extend(poll_provider("SteelSeries", || {
-            steelseries::poll_steelseries(&hid_devices)
-        }));
-        devices.extend(poll_provider("Corsair", || {
-            corsair::poll_corsair(&hid_devices)
-        }));
-        devices.extend(poll_provider("HyperX", || {
-            hyperx::poll_hyperx(&hid_devices)
-        }));
-        devices.extend(poll_provider("Sony", || sony::poll_sony(&hid_devices)));
-        devices.extend(poll_provider("Logitech", || {
-            logitech::poll_logitech_cached(&hid_devices, blocked, &mut self.logitech)
-        }));
+        if !disabled_providers.contains("steelseries") {
+            devices.extend(poll_provider("SteelSeries", || {
+                steelseries::poll_steelseries(&hid_devices)
+            }));
+        }
+        if !disabled_providers.contains("corsair") {
+            devices.extend(poll_provider("Corsair", || {
+                corsair::poll_corsair(&hid_devices)
+            }));
+        }
+        if !disabled_providers.contains("hyperx") {
+            devices.extend(poll_provider("HyperX", || {
+                hyperx::poll_hyperx(&hid_devices)
+            }));
+        }
+        if !disabled_providers.contains("controllers") {
+            devices.extend(poll_provider("Sony", || sony::poll_sony(&hid_devices)));
+        }
+        if !disabled_providers.contains("logitech") {
+            devices.extend(poll_provider("Logitech", || {
+                logitech::poll_logitech_cached(&hid_devices, blocked, &mut self.logitech)
+            }));
+        }
         devices.extend(poll_provider("Meetion", || {
             meetion::poll_meetion(&hid_devices)
         }));
@@ -358,27 +396,31 @@ impl DevicePoller {
             }));
         }
 
-        devices.extend(poll_provider("Vendor gamepads", || {
-            vendor_gamepads::poll(&hid_devices)
-        }));
+        if !disabled_providers.contains("controllers") {
+            devices.extend(poll_provider("Vendor gamepads", || {
+                vendor_gamepads::poll(&hid_devices)
+            }));
 
-        devices.extend(poll_provider("Controllers", || {
-            controllers::poll_controllers(&hid_devices)
-        }));
+            devices.extend(poll_provider("Controllers", || {
+                controllers::poll_controllers(&hid_devices)
+            }));
+        }
         if poll_stopped() {
             return Vec::new();
         }
-        for bt in bluetooth::poll_bluetooth(blocked) {
-            if bt.status == ChargeStatus::Disconnected
-                && bt.container_id.as_deref().is_none_or(|id| {
-                    !self
-                        .last_observed
-                        .contains_key(&format!("hid:{:016x}", physical_id_hash(id)))
-                })
-            {
-                continue;
+        if !disabled_providers.contains("bluetooth") {
+            for bt in bluetooth::poll_bluetooth(blocked) {
+                if bt.status == ChargeStatus::Disconnected
+                    && bt.container_id.as_deref().is_none_or(|id| {
+                        !self
+                            .last_observed
+                            .contains_key(&format!("hid:{:016x}", physical_id_hash(id)))
+                    })
+                {
+                    continue;
+                }
+                devices.push(bt);
             }
-            devices.push(bt);
         }
 
         let custom = poll_provider("Custom profiles", || {

@@ -15,6 +15,8 @@ pub enum LangPref {
     Zh,
     Fr,
     Ko,
+    Pt,
+    Pl,
 }
 
 impl LangPref {
@@ -30,6 +32,8 @@ impl LangPref {
             LangPref::Zh => "zh",
             LangPref::Fr => "fr",
             LangPref::Ko => "ko",
+            LangPref::Pt => "pt",
+            LangPref::Pl => "pl",
         }
     }
 
@@ -46,6 +50,10 @@ impl LangPref {
             LangPref::Fr
         } else if starts_with_prefix("ko") {
             LangPref::Ko
+        } else if starts_with_prefix("pt") {
+            LangPref::Pt
+        } else if starts_with_prefix("pl") {
+            LangPref::Pl
         } else if starts_with_prefix("tr") {
             LangPref::Tr
         } else if starts_with_prefix("en") {
@@ -75,9 +83,11 @@ pub enum Lang {
     Zh,
     Fr,
     Ko,
+    Pt,
+    Pl,
 }
 
-// 0 = Auto, 1 = En, 2 = Tr, 3 = De, 4 = Es, 5 = Ru, 6 = Ja, 7 = Zh, 8 = Fr, 9 = Ko
+// 0 = Auto, 1 = En, 2 = Tr, 3 = De, 4 = Es, 5 = Ru, 6 = Ja, 7 = Zh, 8 = Fr, 9 = Ko, 10 = Pt, 11 = Pl
 static LANG_PREF: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_lang_pref(pref: LangPref) {
@@ -92,6 +102,8 @@ pub fn set_lang_pref(pref: LangPref) {
         LangPref::Zh => 7,
         LangPref::Fr => 8,
         LangPref::Ko => 9,
+        LangPref::Pt => 10,
+        LangPref::Pl => 11,
     };
     LANG_PREF.store(v, Ordering::Relaxed);
 }
@@ -107,6 +119,8 @@ pub fn lang() -> Lang {
         7 => Lang::Zh,
         8 => Lang::Fr,
         9 => Lang::Ko,
+        10 => Lang::Pt,
+        11 => Lang::Pl,
         _ => lang_from_ui_language(unsafe { GetUserDefaultUILanguage() }),
     }
 }
@@ -117,6 +131,8 @@ fn lang_from_ui_language(lang_id: u16) -> Lang {
         0x07 => Lang::De,
         0x0A => Lang::Es,
         0x0C => Lang::Fr,
+        0x16 => Lang::Pt,
+        0x15 => Lang::Pl,
         0x19 => Lang::Ru,
         0x11 => Lang::Ja,
         0x12 => Lang::Ko,
@@ -267,6 +283,9 @@ pub struct Strings {
     pub updated_title: &'static str,
     pub updated_body_prefix: &'static str,
     pub auto_update_label: &'static str,
+    pub thin_ring_label: &'static str,
+    pub auto_install_update_label: &'static str,
+    pub providers_label: &'static str,
     pub filter_text: &'static str,
     pub filter_wav: &'static str,
     pub filter_ini: &'static str,
@@ -445,6 +464,9 @@ const TR: Strings = Strings {
     updated_title: "BatTray Güncellendi",
     updated_body_prefix: "BatTray başarıyla güncellendi:",
     auto_update_label: "Güncellemeleri Otomatik Denetle",
+    thin_ring_label: "İnce Halka",
+    auto_install_update_label: "Güncellemeleri Otomatik Kur",
+    providers_label: "Sağlayıcılar",
 };
 
 const EN: Strings = Strings {
@@ -606,6 +628,9 @@ const EN: Strings = Strings {
     updated_title: "BatTray Updated",
     updated_body_prefix: "Successfully updated to",
     auto_update_label: "Check for Updates Automatically",
+    thin_ring_label: "Thin Ring",
+    auto_install_update_label: "Auto-Install Updates",
+    providers_label: "Providers",
 };
 
 const DE: Strings = Strings {
@@ -767,6 +792,9 @@ const DE: Strings = Strings {
     updated_title: "BatTray aktualisiert",
     updated_body_prefix: "Erfolgreich aktualisiert auf",
     auto_update_label: "Automatisch nach Updates suchen",
+    thin_ring_label: "Dünner Ring",
+    auto_install_update_label: "Updates automatisch installieren",
+    providers_label: "Anbieter",
 };
 
 const ES: Strings = Strings {
@@ -928,6 +956,9 @@ const ES: Strings = Strings {
     updated_title: "BatTray actualizado",
     updated_body_prefix: "Actualizado correctamente a",
     auto_update_label: "Buscar actualizaciones automáticamente",
+    thin_ring_label: "Anillo fino",
+    auto_install_update_label: "Instalar actualizaciones auto.",
+    providers_label: "Proveedores",
 };
 
 const RU: Strings = Strings {
@@ -1089,6 +1120,9 @@ const RU: Strings = Strings {
     updated_title: "BatTray обновлён",
     updated_body_prefix: "Успешно обновлено до",
     auto_update_label: "Автопроверка обновлений",
+    thin_ring_label: "Тонкое кольцо",
+    auto_install_update_label: "Автоустановка обновлений",
+    providers_label: "Провайдеры",
 };
 
 const JA: Strings = Strings {
@@ -1250,6 +1284,9 @@ const JA: Strings = Strings {
     updated_title: "BatTray 更新完了",
     updated_body_prefix: "最新バージョンに更新されました:",
     auto_update_label: "更新を自動確認",
+    thin_ring_label: "細いリング",
+    auto_install_update_label: "更新を自動インストール",
+    providers_label: "プロバイダー",
 };
 
 const ZH: Strings = Strings {
@@ -1411,6 +1448,9 @@ const ZH: Strings = Strings {
     updated_title: "BatTray 已更新",
     updated_body_prefix: "已成功更新至",
     auto_update_label: "自动检查更新",
+    thin_ring_label: "细圆环",
+    auto_install_update_label: "自动安装更新",
+    providers_label: "设备提供程序",
 };
 
 const FR: Strings = Strings {
@@ -1572,6 +1612,9 @@ const FR: Strings = Strings {
     updated_title: "BatTray mis à jour",
     updated_body_prefix: "Mis à jour vers",
     auto_update_label: "Vérifier les MÀJ automatiquement",
+    thin_ring_label: "Anneau fin",
+    auto_install_update_label: "Installation auto. des MÀJ",
+    providers_label: "Fournisseurs",
 };
 
 const KO: Strings = Strings {
@@ -1733,6 +1776,337 @@ const KO: Strings = Strings {
     updated_title: "BatTray 업데이트 완료",
     updated_body_prefix: "성공적으로 업데이트됨:",
     auto_update_label: "자동으로 업데이트 확인",
+    thin_ring_label: "얇은 링",
+    auto_install_update_label: "업데이트 자동 설치",
+    providers_label: "공급자",
+};
+
+const PT: Strings = Strings {
+    title: "Status da Bateria",
+    device_singular: "dispositivo",
+    device_plural: "dispositivos",
+    no_devices: "Nenhum dispositivo sem fio conectado",
+    charging: "Carregando",
+    full: "Cheio",
+    sleeping: "Suspenso",
+    updated: "Atualizado",
+    eta_measuring: "Estimando...",
+    since_charge_prefix: "Desde carga",
+    settings_title: "Configurações",
+    pos_label: "Posição",
+    offset_label: "Deslocamento",
+    pos_right: "Dir.",
+    pos_left: "Esq.",
+    monitor_label: "Monitor",
+    monitor_primary: "Principal",
+    monitor_all: "Todos",
+    full_notify_label: "Alerta de Meta de Carga",
+    quiet_games_label: "Silencioso em Jogos",
+    menu_settings: "Configurações...",
+    taskbar_bar_on: "Barra na Tarefa: Ativ.",
+    taskbar_bar_off: "Barra na Tarefa: Desat.",
+    menu_refresh: "Atualizar Agora",
+    menu_unpin: "Desafixar (Auto)",
+    menu_taskbar_bar: "Mostrar Widget na Barra de Tarefas",
+    menu_hide_tray_icons: "Ocultar Ícones (Só Widget)",
+    menu_devices: "Gerenciar Dispositivos",
+    menu_no_devices_item: "(Nenhum dispositivo conectado)",
+    menu_low_notify_root: "Alerta de Bateria Fraca",
+    menu_interval: "Intervalo",
+    filter_text: "Texto (*.txt)",
+    filter_wav: "Áudio WAV (*.wav)",
+    filter_ini: "Config INI (*.ini)",
+    filter_all: "Todos os arquivos (*.*)",
+    lang_auto_short: "Auto",
+    chart_range_7d_24h: "7d  ›  24h",
+    chart_range_24h_7d: "24h  ›  7d",
+    rate_per_hour_suffix: "%/h",
+    interval_short_30: "30s",
+    interval_short_60: "60s",
+    interval_short_180: "180s",
+    interval_short_300: "300s",
+    only_low_charging_bar_label: "Só Baixa / Carregando na Barra",
+    low_action_label: "Ação de Bateria Fraca",
+    low_action_none: "Nenhuma",
+    filter_scripts: "Scripts e Apps (*.ps1;*.bat;*.cmd;*.exe)",
+    full_charge_life_unit: "h",
+    menu_autostart: "Iniciar com o Windows",
+    menu_check_updates: "Verificar Atualizações",
+    menu_checking_updates: "Verificando...",
+    menu_update_available: "Baixar Atualização",
+    menu_installing_update: "Instalando atualização…",
+    update_install_failed_title: "Falha na atualização",
+    update_install_failed_body: "Não foi possível verificar ou instalar. Tente novamente nas Configurações.",
+    menu_exit: "Sair",
+    low_batt_title: "Bateria Fraca",
+    low_batt_body_suffix: "está com bateria fraca",
+    full_batt_title: "Bateria Cheia",
+    full_batt_body: "100% carregada — pode desconectar o cabo.",
+    update_avail_title: "Atualização Disponível",
+    update_avail_body: "Abra as Configurações do BatTray para instalar.",
+    update_uptodate_title: "BatTray Atualizado",
+    update_uptodate_body: "Você já está usando a versão mais recente",
+    update_failed_title: "Falha ao Verificar",
+    update_failed_body: "Não foi possível acessar o GitHub. Verifique sua conexão.",
+    rename_title: "Renomear Dispositivo",
+    btn_ok: "Salvar",
+    btn_cancel: "Cancelar",
+    tray_empty_tip: "BatTray — Nenhum dispositivo conectado",
+    monochrome_bar_label: "Barra Monocromática",
+    brand_colors_label: "Cores da Marca",
+    low_sound_label: "Som de Bateria Fraca",
+    btn_report_device: "Relatar",
+    report_copied_title: "Relatório HID Copiado",
+    report_copied_body: "Relatório copiado para a área de transferência — pressione Ctrl+V na issue do GitHub.\n\nClique em OK para abrir o GitHub ou Cancelar para manter copiado.",
+    report_saved_body: "Relatório salvo localmente — revise e cole ou anexe na issue do GitHub.\n\nClique em OK para abrir o GitHub.",
+    style_label: "Estilo",
+    style_full: "Cheio",
+    style_ring: "Anel",
+    style_compact: "Comp.",
+    style_percent: "Texto",
+    pause_polling: "Pausar leitura",
+    resume_polling: "Retomar leitura",
+    polling_paused: "Leitura pausada",
+    device_disconnected: "Desconectado",
+    device_report: "Relatório",
+    left_earbud: "Esq.",
+    right_earbud: "Dir.",
+    earbud_case: "Estojo",
+    hotkey_failed: "Não foi possível registrar o atalho. Outro app pode estar usando.",
+    hotkey_label: "Atalho (Ctrl+Alt+B)",
+    export_json_label: "Exportar status.json (OBS)",
+    life_suffix: "h úteis",
+    theme_label: "Tema",
+    taskbar_tone_label: "Cor do Ícone",
+    tone_white: "Branco",
+    tone_black: "Preto",
+    animations_label: "Animações",
+    animations_system: "Sistema",
+    animations_on: "Ativ.",
+    animations_off: "Desat.",
+    theme_auto: "Auto",
+    theme_dark: "Escuro",
+    theme_light: "Claro",
+    theme_oled: "OLED",
+    accent_label: "Destaque",
+    glass_effect_label: "Efeito Vidro (Acrylic)",
+    hide_sleeping_label: "Ocultar Suspensos na Barra",
+    hide_disconnected_label: "Ocultar Desconectados na Barra",
+    tab_appearance: "Aparência",
+    tab_notifications: "Alertas",
+    tab_system: "Sistema",
+    font_label: "Fonte",
+    font_choose: "Mais…",
+    scale_label: "Escala",
+    scale_small: "Peq.",
+    scale_normal: "Normal",
+    scale_large: "Grande",
+    bar_pill_label: "Fundo em Pílula na Barra",
+    connect_notify_label: "Aviso ao Conectar / Carregar",
+    repeat_critical_label: "Repetir Alerta Crítico (<=10%)",
+    dev_connected_title: "Dispositivo Conectado",
+    dev_charging_title: "Carregamento Iniciado",
+    critical_batt_title: "Bateria Crítica",
+    custom_sound_label: "Som Personalizado (.wav)",
+    btn_browse: "Procurar",
+    btn_reset: "Resetar",
+    btn_test: "▶ Teste",
+    test_notify_title: "BatTray — Notificação de Teste",
+    test_notify_body: "Seus alertas e sons de bateria fraca estão funcionando.",
+    hidden_devices_label: "Dispositivos Ocultos",
+    btn_show_all: "Mostrar Tudo",
+    health_label: "Tendência",
+    health_calibrating: "Calibrando...",
+    health_good: "Saudável",
+    health_moderate: "Desgaste Leve",
+    health_wear: "Desgaste Alto",
+    sound_default: "Padrão",
+    backup_label: "Backup de Config.",
+    backup_invalid: "Selecione um backup válido do BatTray.",
+    backup_io_failed: "Não foi possível ler ou salvar o arquivo.",
+    history_unavailable: "Não foi possível ler history.ini. O histórico ficará só na memória.",
+    btn_export: "Exportar",
+    btn_import: "Importar",
+    export_done: "Configurações exportadas.",
+    import_done: "Configurações importadas.",
+    daily_avg_suffix: "/dia",
+    charges_7d_label: "cargas 7d",
+    avg_charge_prefix: "Méd. ",
+    avg_charge_suffix: "d/c",
+    sys_battery_label: "Bateria Laptop / UPS",
+    probe_unknown_label: "Testar Dispositivos Desc.",
+    bt_idle_label: "Ociosidade Gamepad BT",
+    bt_idle_off: "Off",
+    updated_title: "BatTray Atualizado",
+    updated_body_prefix: "Atualizado com sucesso para",
+    auto_update_label: "Verificar Atualizações Auto.",
+    thin_ring_label: "Anel fino",
+    auto_install_update_label: "Instalar atualizações auto.",
+    providers_label: "Provedores",
+};
+
+const PL: Strings = Strings {
+    title: "Stan baterii",
+    device_singular: "urządzenie",
+    device_plural: "urządzenia",
+    no_devices: "Brak połączonych urządzeń bezprzewodowych",
+    charging: "Ładowanie",
+    full: "Pełna",
+    sleeping: "Uśpienie",
+    updated: "Zaktualiz.",
+    eta_measuring: "Szacowanie...",
+    since_charge_prefix: "Od ładowania",
+    settings_title: "Ustawienia",
+    pos_label: "Pozycja",
+    offset_label: "Przesunięcie",
+    pos_right: "Prawa",
+    pos_left: "Lewa",
+    monitor_label: "Monitor",
+    monitor_primary: "Główny",
+    monitor_all: "Wszystkie",
+    full_notify_label: "Alert celu ładowania",
+    quiet_games_label: "Cisza w grach pełnoekr.",
+    menu_settings: "Ustawienia...",
+    taskbar_bar_on: "Pasek zadań: Wł.",
+    taskbar_bar_off: "Pasek zadań: Wył.",
+    menu_refresh: "Odśwież teraz",
+    menu_unpin: "Odepnij (Auto)",
+    menu_taskbar_bar: "Pokaż widżet na pasku zadań",
+    menu_hide_tray_icons: "Ukryj ikony (tylko widżet)",
+    menu_devices: "Zarządzaj urządzeniami",
+    menu_no_devices_item: "(Brak urządzeń)",
+    menu_low_notify_root: "Alert niskiej baterii",
+    menu_interval: "Interwał",
+    filter_text: "Tekst (*.txt)",
+    filter_wav: "Audio WAV (*.wav)",
+    filter_ini: "Konfig. INI (*.ini)",
+    filter_all: "Wszystkie pliki (*.*)",
+    lang_auto_short: "Auto",
+    chart_range_7d_24h: "7d  ›  24h",
+    chart_range_24h_7d: "24h  ›  7d",
+    rate_per_hour_suffix: "%/h",
+    interval_short_30: "30s",
+    interval_short_60: "60s",
+    interval_short_180: "180s",
+    interval_short_300: "300s",
+    only_low_charging_bar_label: "Tylko niska / ładowanie",
+    low_action_label: "Akcja niskiej baterii",
+    low_action_none: "Brak",
+    filter_scripts: "Skrypty i programy (*.ps1;*.bat;*.cmd;*.exe)",
+    full_charge_life_unit: "h",
+    menu_autostart: "Uruchom z Windows",
+    menu_check_updates: "Sprawdź aktualizacje",
+    menu_checking_updates: "Sprawdzanie...",
+    menu_update_available: "Pobierz aktualizację",
+    menu_installing_update: "Instalowanie…",
+    update_install_failed_title: "Błąd aktualizacji",
+    update_install_failed_body: "Nie udało się zweryfikować lub zainstalować. Spróbuj w Ustawieniach.",
+    menu_exit: "Zakończ",
+    low_batt_title: "Niska bateria",
+    low_batt_body_suffix: "ma niski poziom baterii",
+    full_batt_title: "Bateria pełna",
+    full_batt_body: "Naładowano do 100% — możesz odłączyć kabel.",
+    update_avail_title: "Dostępna aktualizacja",
+    update_avail_body: "Otwórz Ustawienia BatTray, aby zainstalować.",
+    update_uptodate_title: "BatTray jest aktualny",
+    update_uptodate_body: "Korzystasz już z najnowszej wersji",
+    update_failed_title: "Błąd sprawdzania",
+    update_failed_body: "Brak połączenia z GitHub. Sprawdź internet.",
+    rename_title: "Zmień nazwę",
+    btn_ok: "Zapisz",
+    btn_cancel: "Anuluj",
+    tray_empty_tip: "BatTray — Brak połączonych urządzeń",
+    monochrome_bar_label: "Monochromatyczny pasek",
+    brand_colors_label: "Kolory marek",
+    low_sound_label: "Dźwięk niskiej baterii",
+    btn_report_device: "Zgłoś",
+    report_copied_title: "Raport HID skopiowany",
+    report_copied_body: "Raport skopiowano do schowka — naciśnij Ctrl+V w zgłoszeniu na GitHub.\n\nKliknij OK, aby otworzyć GitHub, lub Anuluj, aby zachować w schowku.",
+    report_saved_body: "Raport zapisano lokalnie — sprawdź i wklej lub załącz w GitHub.\n\nKliknij OK, aby otworzyć GitHub.",
+    style_label: "Styl",
+    style_full: "Pełny",
+    style_ring: "Ring",
+    style_compact: "Komp.",
+    style_percent: "Tekst",
+    pause_polling: "Wstrzymaj odczyt",
+    resume_polling: "Wznów odczyt",
+    polling_paused: "Odczyt wstrzymany",
+    device_disconnected: "Rozłączono",
+    device_report: "Raport",
+    left_earbud: "Lewa",
+    right_earbud: "Prawa",
+    earbud_case: "Etui",
+    hotkey_failed: "Nie można zarejestrować skrótu. Może być zajęty.",
+    hotkey_label: "Skrót (Ctrl+Alt+B)",
+    export_json_label: "Eksport status.json (OBS)",
+    life_suffix: "h pracy",
+    theme_label: "Motyw",
+    taskbar_tone_label: "Kolor ikony",
+    tone_white: "Biały",
+    tone_black: "Czarny",
+    animations_label: "Animacje",
+    animations_system: "System",
+    animations_on: "Wł.",
+    animations_off: "Wył.",
+    theme_auto: "Auto",
+    theme_dark: "Ciemny",
+    theme_light: "Jasny",
+    theme_oled: "OLED",
+    accent_label: "Akcent",
+    glass_effect_label: "Efekt szkła (Acrylic)",
+    hide_sleeping_label: "Ukryj uśpione na pasku",
+    hide_disconnected_label: "Ukryj rozłączone na pasku",
+    tab_appearance: "Wygląd",
+    tab_notifications: "Powiadom.",
+    tab_system: "System",
+    font_label: "Czcionka",
+    font_choose: "Więcej…",
+    scale_label: "Skala",
+    scale_small: "Mała",
+    scale_normal: "Norm.",
+    scale_large: "Duża",
+    bar_pill_label: "Tło pigułki na pasku",
+    connect_notify_label: "Powiad. o połączeniu",
+    repeat_critical_label: "Powtarzaj krytyczny (<=10%)",
+    dev_connected_title: "Połączono urządzenie",
+    dev_charging_title: "Rozpoczęto ładowanie",
+    critical_batt_title: "Krytyczna bateria",
+    custom_sound_label: "Własny dźwięk (.wav)",
+    btn_browse: "Przeglądaj",
+    btn_reset: "Resetuj",
+    btn_test: "▶ Test",
+    test_notify_title: "BatTray — Test powiadomienia",
+    test_notify_body: "Alerty i dźwięk niskiej baterii działają poprawnie.",
+    hidden_devices_label: "Ukryte urządzenia",
+    btn_show_all: "Pokaż wsz.",
+    health_label: "Trend baterii",
+    health_calibrating: "Kalibracja...",
+    health_good: "Dobry",
+    health_moderate: "Lekkie zużycie",
+    health_wear: "Duże zużycie",
+    sound_default: "Domyślny",
+    backup_label: "Kopia ustawień",
+    backup_invalid: "Wybierz poprawną kopię BatTray.",
+    backup_io_failed: "Nie udało się odczytać lub zapisać pliku.",
+    history_unavailable: "Nie można odczytać history.ini. Historia tylko w pamięci.",
+    btn_export: "Eksportuj",
+    btn_import: "Importuj",
+    export_done: "Ustawienia wyeksportowane.",
+    import_done: "Ustawienia zaimportowane.",
+    daily_avg_suffix: "/dzień",
+    charges_7d_label: "ładowań 7d",
+    avg_charge_prefix: "Śr. ",
+    avg_charge_suffix: "d/ład",
+    sys_battery_label: "Bateria laptopa / UPS",
+    probe_unknown_label: "Testuj nieznane urz.",
+    bt_idle_label: "Bezczynność pada BT",
+    bt_idle_off: "Wył.",
+    updated_title: "BatTray zaktualizowany",
+    updated_body_prefix: "Zaktualizowano do",
+    auto_update_label: "Automatycznie sprawdzaj aktual.",
+    thin_ring_label: "Cienki pierścień",
+    auto_install_update_label: "Automatyczna instalacja",
+    providers_label: "Dostawcy",
 };
 
 pub fn strings_for(l: Lang) -> &'static Strings {
@@ -1746,6 +2120,8 @@ pub fn strings_for(l: Lang) -> &'static Strings {
         Lang::Zh => &ZH,
         Lang::Fr => &FR,
         Lang::Ko => &KO,
+        Lang::Pt => &PT,
+        Lang::Pl => &PL,
     }
 }
 
@@ -1843,6 +2219,28 @@ pub fn device_kind_label(kind: DeviceKind) -> &'static str {
             DeviceKind::Laptop => "노트북",
             DeviceKind::Ups => "UPS",
         },
+        Lang::Pt => match kind {
+            DeviceKind::Mouse => "Mouse",
+            DeviceKind::Headset => "Headset",
+            DeviceKind::Gamepad => "Controle",
+            DeviceKind::Keyboard => "Teclado",
+            DeviceKind::Speaker => "Alto-falante",
+            DeviceKind::Phone => "Celular",
+            DeviceKind::Bluetooth => "Bluetooth",
+            DeviceKind::Laptop => "Notebook",
+            DeviceKind::Ups => "Nobreak",
+        },
+        Lang::Pl => match kind {
+            DeviceKind::Mouse => "Mysz",
+            DeviceKind::Headset => "Słuchawki",
+            DeviceKind::Gamepad => "Pad",
+            DeviceKind::Keyboard => "Klawiatura",
+            DeviceKind::Speaker => "Głośnik",
+            DeviceKind::Phone => "Telefon",
+            DeviceKind::Bluetooth => "Bluetooth",
+            DeviceKind::Laptop => "Laptop",
+            DeviceKind::Ups => "UPS",
+        },
         Lang::En => match kind {
             DeviceKind::Mouse => "Mouse",
             DeviceKind::Headset => "Headset",
@@ -1872,6 +2270,10 @@ pub fn connection_label(connection: ConnectionType) -> &'static str {
         (Lang::Fr, ConnectionType::PhoneLink) => "Lien mobile",
         (Lang::Ko, ConnectionType::Internal) => "내장",
         (Lang::Ko, ConnectionType::PhoneLink) => "휴대폰 연결",
+        (Lang::Pt, ConnectionType::Internal) => "Interna",
+        (Lang::Pt, ConnectionType::PhoneLink) => "Vincular ao Celular",
+        (Lang::Pl, ConnectionType::Internal) => "Wbudowana",
+        (Lang::Pl, ConnectionType::PhoneLink) => "Łącze z telefonem",
         _ => connection.label(),
     }
 }
@@ -1889,6 +2291,8 @@ pub fn format_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} ч ост.", hrs),
                     Lang::Ja => format!("残り約{}時間", hrs),
                     Lang::Ko => format!("약 {}시간 남음", hrs),
+                    Lang::Pt => format!("~{}h rest.", hrs),
+                    Lang::Pl => format!("~{}h poz.", hrs),
                     Lang::En => format!("~{}h left", hrs),
                     Lang::Zh => format!("约剩{}小时", hrs),
                 }
@@ -1901,6 +2305,8 @@ pub fn format_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} мин ост.", minutes),
                     Lang::Ja => format!("残り約{}分", minutes),
                     Lang::Ko => format!("약 {}분 남음", minutes),
+                    Lang::Pt => format!("~{}m rest.", minutes),
+                    Lang::Pl => format!("~{}m poz.", minutes),
                     Lang::En => format!("~{}m left", minutes),
                     Lang::Zh => format!("约剩{}分钟", minutes),
                 }
@@ -1917,6 +2323,8 @@ pub fn format_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} ч (прим.)", hrs),
                     Lang::Ja => format!("約{}時間(推定)", hrs),
                     Lang::Ko => format!("약 {}시간 (추정)", hrs),
+                    Lang::Pt => format!("~{}h (est.)", hrs),
+                    Lang::Pl => format!("~{}h (szac.)", hrs),
                     Lang::En => format!("~{}h (est.)", hrs),
                     Lang::Zh => format!("预计{}小时", hrs),
                 }
@@ -1929,6 +2337,8 @@ pub fn format_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} мин (прим.)", minutes),
                     Lang::Ja => format!("約{}分(推定)", minutes),
                     Lang::Ko => format!("약 {}분 (추정)", minutes),
+                    Lang::Pt => format!("~{}m (est.)", minutes),
+                    Lang::Pl => format!("~{}m (szac.)", minutes),
                     Lang::En => format!("~{}m (est.)", minutes),
                     Lang::Zh => format!("预计{}分钟", minutes),
                 }
@@ -1954,6 +2364,8 @@ pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} ч до 100%", hrs),
                     Lang::Ja => format!("満充電まで約{}時間", hrs),
                     Lang::Ko => format!("완충 약 {}시간", hrs),
+                    Lang::Pt => format!("~{}h p/ 100%", hrs),
+                    Lang::Pl => format!("~{}h do 100%", hrs),
                     Lang::En => format!("~{}h to 100%", hrs),
                     Lang::Zh => format!("约{}小时充满", hrs),
                 }
@@ -1966,6 +2378,8 @@ pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} мин до 100%", minutes),
                     Lang::Ja => format!("満充電まで約{}分", minutes),
                     Lang::Ko => format!("완충 약 {}분", minutes),
+                    Lang::Pt => format!("~{}m p/ 100%", minutes),
+                    Lang::Pl => format!("~{}m do 100%", minutes),
                     Lang::En => format!("~{}m to 100%", minutes),
                     Lang::Zh => format!("约{}分钟充满", minutes),
                 }
@@ -1982,6 +2396,8 @@ pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} ч (прим.)", hrs),
                     Lang::Ja => format!("約{}時間(推定)", hrs),
                     Lang::Ko => format!("약 {}시간 (추정)", hrs),
+                    Lang::Pt => format!("~{}h p/ 100% (est.)", hrs),
+                    Lang::Pl => format!("~{}h do 100% (szac.)", hrs),
                     Lang::En => format!("~{}h to 100% (est.)", hrs),
                     Lang::Zh => format!("预计{}小时充满", hrs),
                 }
@@ -1994,6 +2410,8 @@ pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Ru => format!("~{} мин (прим.)", minutes),
                     Lang::Ja => format!("約{}分(推定)", minutes),
                     Lang::Ko => format!("약 {}분 (추정)", minutes),
+                    Lang::Pt => format!("~{}m p/ 100% (est.)", minutes),
+                    Lang::Pl => format!("~{}m do 100% (szac.)", minutes),
                     Lang::En => format!("~{}m to 100% (est.)", minutes),
                     Lang::Zh => format!("预计{}分钟充满", minutes),
                 }
@@ -2019,6 +2437,8 @@ pub fn format_duration_short_for(l: Lang, minutes: u32) -> String {
             Lang::Ru => format!("{}д {}ч", days, hrs),
             Lang::Ja => format!("{}日{}時間", days, hrs),
             Lang::Ko => format!("{}일 {}시간", days, hrs),
+            Lang::Pt => format!("{}d {}h", days, hrs),
+            Lang::Pl => format!("{}d {}h", days, hrs),
             Lang::En => format!("{}d {}h", days, hrs),
             Lang::Zh => format!("{}天{}小时", days, hrs),
         }
@@ -2031,6 +2451,8 @@ pub fn format_duration_short_for(l: Lang, minutes: u32) -> String {
             Lang::Ru => format!("{} ч", hrs),
             Lang::Ja => format!("{}時間", hrs),
             Lang::Ko => format!("{}시간", hrs),
+            Lang::Pt => format!("{}h", hrs),
+            Lang::Pl => format!("{}h", hrs),
             Lang::En => format!("{}h", hrs),
             Lang::Zh => format!("{}小时", hrs),
         }
@@ -2043,6 +2465,8 @@ pub fn format_duration_short_for(l: Lang, minutes: u32) -> String {
             Lang::Ru => format!("{} мин", mins),
             Lang::Ja => format!("{}分", mins),
             Lang::Ko => format!("{}분", mins),
+            Lang::Pt => format!("{}m", mins),
+            Lang::Pl => format!("{}m", mins),
             Lang::En => format!("{}m", mins),
             Lang::Zh => format!("{}分钟", mins),
         }
@@ -2119,6 +2543,30 @@ mod tests {
             format_duration_short_for(Lang::Ko, 2 * 1440 + 180),
             "2일 3시간"
         );
+    }
+
+    #[test]
+    fn portuguese_and_polish_strings_and_ui_language_ids() {
+        assert_eq!(LangPref::from_str("pt"), LangPref::Pt);
+        assert_eq!(LangPref::from_str("pt-BR"), LangPref::Pt);
+        assert_eq!(LangPref::from_str("pl"), LangPref::Pl);
+        assert_eq!(LangPref::from_str("pl-PL"), LangPref::Pl);
+        assert_eq!(LangPref::Pt.as_str(), "pt");
+        assert_eq!(LangPref::Pl.as_str(), "pl");
+        assert!(matches!(lang_from_ui_language(0x0416), Lang::Pt));
+        assert!(matches!(lang_from_ui_language(0x0415), Lang::Pl));
+        assert_eq!(strings_for(Lang::Pt).settings_title, "Configurações");
+        assert_eq!(strings_for(Lang::Pl).settings_title, "Ustawienia");
+        assert_eq!(
+            format_eta_for(Lang::Pt, BatteryEta::Measured(120)),
+            "~2h rest."
+        );
+        assert_eq!(
+            format_eta_for(Lang::Pl, BatteryEta::Measured(120)),
+            "~2h poz."
+        );
+        assert_eq!(format_duration_short_for(Lang::Pt, 2 * 1440 + 180), "2d 3h");
+        assert_eq!(format_duration_short_for(Lang::Pl, 2 * 1440 + 180), "2d 3h");
     }
 
     #[test]
