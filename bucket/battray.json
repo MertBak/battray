@@ -1,12 +1,12 @@
 {
-  "version": "2.20.0",
+  "version": "2.21.0",
   "description": "Ultra-lightweight native Rust + Win32 Windows taskbar battery widget for wireless mice, headsets, controllers, and Bluetooth devices.",
   "homepage": "https://github.com/MertBak/battray",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/MertBak/battray/releases/download/v2.20.0/battray.exe",
-      "hash": "332831e8f6e5f71b670c04ec3ad59affcd8853e6aa2a7f8fe17db83594787b89"
+      "url": "https://github.com/MertBak/battray/releases/download/v2.21.0/battray.exe",
+      "hash": "b8ded952a8296e02f8e2547b73bc71028885a927cb33c420fdc984d8f989aa23"
     }
   },
   "bin": "battray.exe",
