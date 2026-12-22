@@ -84,10 +84,11 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
             ("Wobkey Rainy75", Keyboard, Wireless24G, Rainy75)
         }
         (0x5253, 0x1020)
-            if dev.product.trim().eq_ignore_ascii_case("MCHOSE AX5 V2")
+            if (dev.product.trim().is_empty()
+                || dev.product.to_ascii_lowercase().contains("mchose"))
                 && crate::diagnostics::interface_name(&dev.path_str) == "mi_02&col02" =>
         {
-            ("MCHOSE AX5 V2", Mouse, Wireless24G, MchoseAx5)
+            ("MCHOSE Wireless Mouse", Mouse, Wireless24G, MchoseAx5)
         }
         (0x38A6, 0x0001) => ("AULA A7Pro", Headset, Wireless24G, Aula),
         (0x10D6, 0xB011) => ("Dark Project HS5 V2", Headset, Wireless24G, DarkProject),
@@ -1133,7 +1134,9 @@ fn read_mchose_ax5(handle: &HidHandle) -> Option<Reading> {
         if !handle.set_feature(&request) {
             return None;
         }
-        thread::sleep(Duration::from_millis(120));
+        if !crate::hid_util::sleep_for_poll(120) {
+            return None;
+        }
         let mut reply = [0; 65];
         reply[0] = 0x11;
         if handle.get_feature(&mut reply)
@@ -1259,6 +1262,16 @@ pub(super) fn claims_collection(device: &HidDeviceEntry) -> bool {
     profile(device).is_some()
 }
 
+fn display_name<'a>(entry: &'a HidDeviceEntry, spec: &Profile, fallback: &'a str) -> &'a str {
+    if matches!(spec.protocol, Protocol::MchoseAx5) {
+        let trimmed = entry.product.trim();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+    fallback
+}
+
 pub fn poll(hid: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut seen = HashSet::new();
     let mut devices = Vec::new();
@@ -1273,7 +1286,7 @@ pub fn poll(hid: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         seen.insert(entry.physical_key());
         devices.push(DeviceBattery {
             id: entry.stable_id(format!("oem:{:04x}:{:04x}", entry.vid, entry.pid)),
-            name: name.into(),
+            name: display_name(entry, &spec, name).into(),
             kind: spec.kind,
             connection: spec.connection,
             percent,
@@ -1553,6 +1566,32 @@ mod tests {
         entry.output_len = 65;
         entry.feature_len = 65;
         assert!(claims_collection(&entry));
+        let ax5_spec = profile(&entry).unwrap();
+        assert_eq!(
+            display_name(&entry, &ax5_spec, ax5_spec.name),
+            "MCHOSE AX5 V2"
+        );
+
+        entry.product = "MCHOSE L7 Ultra".into();
+        assert!(claims_collection(&entry));
+        let l7_spec = profile(&entry).unwrap();
+        assert_eq!(
+            display_name(&entry, &l7_spec, l7_spec.name),
+            "MCHOSE L7 Ultra"
+        );
+
+        entry.product = String::new();
+        assert!(claims_collection(&entry));
+        let empty_spec = profile(&entry).unwrap();
+        assert_eq!(
+            display_name(&entry, &empty_spec, empty_spec.name),
+            "MCHOSE Wireless Mouse"
+        );
+
+        entry.product = "Other Vendor Device".into();
+        assert!(!claims_collection(&entry));
+
+        entry.product = "MCHOSE L7 Ultra".into();
         entry.usage_page = 0xFF0B;
         assert!(!claims_collection(&entry));
     }
