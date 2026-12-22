@@ -42,23 +42,35 @@ fn blackshark_value(report: &[u8; 64], tx: u8, command: u8) -> Option<u8> {
     }
 }
 
-fn blackshark_query(handle: &HidHandle, tx: u8, command: u8) -> Option<u8> {
-    for _ in 0..3 {
+fn blackshark_query(
+    wireless: bool,
+    tx: u8,
+    command: u8,
+    mut exchange: impl FnMut(&[u8; 64]) -> Option<[u8; 64]>,
+) -> Option<u8> {
+    let request = blackshark_request(tx, command);
+    for attempt in 0..3 {
+        // Stagger retries when the tray and a separate --probe share the receiver.
         if crate::hid_util::poll_stopped()
-            || !handle.set_feature(&blackshark_request(tx, command))
-            || !crate::hid_util::sleep_for_poll(165)
+            || (wireless
+                && attempt > 0
+                && !crate::hid_util::sleep_for_poll(25 + u64::from(std::process::id() % 31)))
         {
             return None;
         }
-        let mut reply = [0; 64];
-        reply[0] = 7;
-        if !handle.get_feature(&mut reply) {
+        let Some(reply) = exchange(&request) else {
+            if wireless {
+                continue;
+            }
             return None;
-        }
+        };
         if let Some(value) = blackshark_value(&reply, tx, command) {
             return Some(value);
         }
-        if reply[1] != 1 {
+        // Another client can replace the feature report between SetFeature and
+        // GetFeature. Never use its value or retry a matching explicit error.
+        let matches_query = reply[0] == 7 && reply[2] == tx && reply[7..9] == [7, command];
+        if reply[1] != 1 && (!wireless || (matches_query && reply[1] >= 3)) {
             break;
         }
     }
@@ -70,8 +82,17 @@ fn poll_blackshark_v3_x(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
         return None;
     }
     let handle = HidHandle::open_feature(&dev.path)?;
-    let percent = blackshark_query(&handle, 0, 0x80)?;
-    let status = match blackshark_query(&handle, 1, 0x84) {
+    let wireless = dev.pid == BLACKSHARK_V3_X_RECEIVER;
+    let exchange = |request: &[u8; 64]| {
+        if !handle.set_feature(request) || !crate::hid_util::sleep_for_poll(165) {
+            return None;
+        }
+        let mut reply = [0; 64];
+        reply[0] = 7;
+        handle.get_feature(&mut reply).then_some(reply)
+    };
+    let percent = blackshark_query(wireless, 0, 0x80, exchange)?;
+    let status = match blackshark_query(wireless, 1, 0x84, exchange) {
         Some(1) if percent == 100 => ChargeStatus::Full,
         Some(1) => ChargeStatus::Charging,
         Some(0) => ChargeStatus::Discharging,
@@ -818,6 +839,45 @@ mod tests {
         assert_eq!(blackshark_value(&report, 4, 0x84), Some(1));
         report[10] = 2;
         assert_eq!(blackshark_value(&report, 4, 0x84), None);
+    }
+
+    #[test]
+    fn blackshark_receiver_recovers_after_unrelated_reply_and_io_failure() {
+        for (tx, command, value) in [(0, 0x80, 56), (1, 0x84, 0)] {
+            let mut valid = blackshark_request(tx, command);
+            valid[1] = 2;
+            valid[10] = value;
+            let mut other = valid;
+            other[2] = 9;
+            other[10] = 1;
+            let mut replies = [Some(other), None, Some(valid)].into_iter();
+            let result = blackshark_query(true, tx, command, |request| {
+                assert_eq!(*request, blackshark_request(tx, command));
+                replies.next().unwrap()
+            });
+            assert_eq!(result, Some(value));
+            assert_eq!(replies.len(), 0);
+        }
+    }
+
+    #[test]
+    fn blackshark_retries_are_bounded_and_usb_only_retries_busy() {
+        for (wireless, status, cmd, expected) in [
+            (true, 2, 0x80, 3), // unrelated battery reply during a charge query
+            (true, 3, 0x84, 1), // matching error
+            (false, 2, 0x80, 1),
+            (false, 1, 0x84, 3),
+        ] {
+            let mut reply = blackshark_request(1, cmd);
+            reply[1] = status;
+            let mut attempts = 0;
+            let result = blackshark_query(wireless, 1, 0x84, |_| {
+                attempts += 1;
+                Some(reply)
+            });
+            assert_eq!(result, None);
+            assert_eq!(attempts, expected);
+        }
     }
 
     #[test]

@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.21.4] - 2026-12-23
+
+### Fixed
+- Razer BlackShark V3 X over 2.4 GHz now retries transient HID failures and unrelated replies when reading battery level or charging status. This reduces missed readings when multiple apps query the receiver (#45).
+
 ## [2.21.3] - 2026-12-22
 
 ### Fixed
