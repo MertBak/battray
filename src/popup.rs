@@ -45,8 +45,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{
-    AccentPref, AnimationPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, ThemePref,
-    is_apps_light_theme, windows_accent_rgb,
+    AccentPref, AnimationPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, TaskbarTone,
+    ThemePref, is_apps_light_theme, windows_accent_rgb,
 };
 use crate::history::{BatteryHealthTrend, DeviceStats, ONE_DAY_SECS, SEVEN_DAYS_SECS};
 use crate::i18n::{
@@ -76,7 +76,7 @@ use crate::tray::{
     CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
     CMD_TOGGLE_NOTIFY, CMD_TOGGLE_ONLY_LOW_CHARGING_BAR, CMD_TOGGLE_PROBE_UNKNOWN,
     CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY,
-    CMD_UNHIDE_ALL_DEVICES,
+    CMD_TONE_AUTO, CMD_TONE_BLACK, CMD_TONE_WHITE, CMD_UNHIDE_ALL_DEVICES,
 };
 use crate::updater::UpdateInfo;
 
@@ -1143,7 +1143,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
         s(34)
     };
     match state.settings_tab {
-        SettingsTab::Appearance => s(820) + extra_mon,
+        SettingsTab::Appearance => s(852) + extra_mon,
         SettingsTab::Notifications => s(418),
         SettingsTab::System => s(506) + extra_hidden,
     }
@@ -2878,6 +2878,31 @@ mod tests {
                 assert!(
                     width <= slot_w,
                     "{meta:?} still needs {width}px at the {fitted}px size that fit_text_size chose for {face}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn taskbar_tone_labels_fit_their_pills_in_every_language() {
+        for lang in [
+            crate::i18n::Lang::Tr,
+            crate::i18n::Lang::En,
+            crate::i18n::Lang::De,
+            crate::i18n::Lang::Es,
+            crate::i18n::Lang::Ru,
+            crate::i18n::Lang::Ja,
+            crate::i18n::Lang::Zh,
+            crate::i18n::Lang::Fr,
+            crate::i18n::Lang::Ko,
+        ] {
+            let s = crate::i18n::strings_for(lang);
+            for label in [s.theme_auto, s.tone_white, s.tone_black] {
+                let width =
+                    gdi_text_width(crate::font::DEFAULT_FACE, 11, FW_SEMIBOLD as i32, label);
+                assert!(
+                    width <= 56,
+                    "tone label {label:?} needs {width}px (> 56px inside 64px pill)"
                 );
             }
         }

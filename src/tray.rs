@@ -142,7 +142,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_NULL,
 };
 
-use crate::config::{AppConfig, is_system_light_theme, promote_unconfigured_tray_icons};
+use crate::config::{AppConfig, promote_unconfigured_tray_icons};
 use crate::i18n::{connection_label, format_charge_eta, format_eta, format_percent, tr};
 use crate::icon::create_battery_icon;
 use crate::model::{ChargeStatus, DeviceBattery};
@@ -245,6 +245,9 @@ pub const CMD_BT_IDLE_0: u32 = 1144;
 pub const CMD_BT_IDLE_15: u32 = 1145;
 pub const CMD_BT_IDLE_30: u32 = 1146;
 pub const CMD_BT_IDLE_60: u32 = 1147;
+pub const CMD_TONE_AUTO: u32 = 1170;
+pub const CMD_TONE_WHITE: u32 = 1171;
+pub const CMD_TONE_BLACK: u32 = 1172;
 pub const CMD_TOGGLE_AUTOSTART: u32 = 1020;
 pub const CMD_UNPIN: u32 = 1025;
 pub const CMD_TOGGLE_DEVICE_BASE: u32 = 2000;
@@ -342,7 +345,7 @@ impl TrayManager {
         observe_devices: bool,
     ) -> bool {
         let icon_sz = current_tray_icon_size();
-        let light_tb = is_system_light_theme();
+        let light_tb = cfg.taskbar_tone.effective_light_taskbar();
 
         let mut desired_uids: HashSet<u32> = HashSet::new();
 

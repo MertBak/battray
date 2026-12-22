@@ -57,9 +57,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::config::{
-    AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, is_system_light_theme,
-};
+use crate::config::{AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, TaskbarTone};
 use crate::i18n::{format_charge_eta, format_duration_short, format_eta, format_percent, tr};
 use crate::icon::battery_bar_rgb;
 use crate::model::{ChargeStatus, DeviceBattery, DeviceKind};
@@ -122,6 +120,7 @@ struct BarState {
     offset_px: i32,
     monitor_idx: u8,
     bar_scale: TaskbarScale,
+    taskbar_tone: TaskbarTone,
     ui_font: String,
     effective_scale: f32,
     has_backdrop: bool,
@@ -240,6 +239,7 @@ impl TaskbarWidget {
                 offset_px: 0,
                 monitor_idx,
                 bar_scale: TaskbarScale::Normal,
+                taskbar_tone: TaskbarTone::Auto,
                 ui_font: crate::font::DEFAULT_FACE.to_owned(),
                 effective_scale: 1.0,
                 has_backdrop: true,
@@ -314,14 +314,17 @@ impl TaskbarWidget {
         snapshot: &AnchorSnapshot,
         exact_monitor: bool,
     ) {
-        let effective_font =
-            crate::rustyfiles_sync::effective_ui_font(&config.ui_font, !is_system_light_theme());
+        let effective_font = crate::rustyfiles_sync::effective_ui_font(
+            &config.ui_font,
+            !config.taskbar_tone.effective_light_taskbar(),
+        );
         {
             let mut st = unsafe { (*self.state).borrow_mut() };
             st.animations = config.animations;
             st.enabled = config.show_taskbar_bar;
             st.style = config.taskbar_style;
             st.bar_scale = config.taskbar_scale;
+            st.taskbar_tone = config.taskbar_tone;
             st.ui_font = effective_font;
             st.pill_bg = config.taskbar_pill_bg;
             st.glass_effect = config.glass_effect;
@@ -392,7 +395,7 @@ impl TaskbarWidget {
             if !st.enabled {
                 return;
             }
-            let light = is_system_light_theme();
+            let light = st.taskbar_tone.effective_light_taskbar();
             let theme_changed = st.last_appearance.as_ref().is_none_or(|a| a.light != light);
             let has_critical = st.devices.iter().take(st.layout_count).any(|d| {
                 !d.is_charging() && !d.is_inactive() && matches!(d.percent, Some(p) if p <= 10)
@@ -741,7 +744,7 @@ impl TaskbarWidget {
                     w: bar_w,
                     h: bar_h,
                 };
-                let light = is_system_light_theme();
+                let light = st.taskbar_tone.effective_light_taskbar();
                 let appearance = BarAppearance {
                     light,
                     style: st.style,
@@ -1313,7 +1316,7 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
     let light = state
         .last_appearance
         .as_ref()
-        .map_or_else(is_system_light_theme, |a| a.light);
+        .map_or_else(|| state.taskbar_tone.effective_light_taskbar(), |a| a.light);
     let Some(mut canvas) = Canvas::new(w, h) else {
         hide_hover_tooltip(bar_hwnd, state);
         return;
@@ -1550,7 +1553,7 @@ unsafe extern "system" fn bar_wnd_proc(
                         || {
                             (
                                 unsafe { GetDpiForWindow(hwnd).max(96) },
-                                is_system_light_theme(),
+                                state.taskbar_tone.effective_light_taskbar(),
                             )
                         },
                         |a| (a.dpi, a.light),
@@ -1600,7 +1603,7 @@ unsafe extern "system" fn bar_wnd_proc(
                         || {
                             (
                                 unsafe { GetDpiForWindow(hwnd).max(96) },
-                                is_system_light_theme(),
+                                state.taskbar_tone.effective_light_taskbar(),
                             )
                         },
                         |a| (a.dpi, a.light),
@@ -1626,7 +1629,7 @@ unsafe extern "system" fn bar_wnd_proc(
                         || {
                             (
                                 unsafe { GetDpiForWindow(hwnd).max(96) },
-                                is_system_light_theme(),
+                                state.taskbar_tone.effective_light_taskbar(),
                             )
                         },
                         |a| (a.dpi, a.light),

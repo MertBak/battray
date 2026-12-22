@@ -617,6 +617,63 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             }
             y += s(34);
         }
+        // Taskbar Icon Color row (Auto / White / Black)
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(28),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.left + s(112),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.taskbar_tone_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let pw = s(64);
+            let mut rx = row_rc.right - s(8);
+            for (cmd, tone, lbl) in [
+                (CMD_TONE_BLACK, TaskbarTone::Black, s_tr.tone_black),
+                (CMD_TONE_WHITE, TaskbarTone::White, s_tr.tone_white),
+                (CMD_TONE_AUTO, TaskbarTone::Auto, s_tr.theme_auto),
+            ] {
+                let pr = RECT {
+                    left: rx - pw,
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    mem_dc,
+                    &pr,
+                    lbl,
+                    state.config.taskbar_tone == tone,
+                    hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(4);
+            }
+            y += s(32);
+        }
         // Animation preference (system / on / off).
         {
             let row_rc = RECT {

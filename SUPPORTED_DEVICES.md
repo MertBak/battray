@@ -32,8 +32,8 @@ For a confirmation, include the BatTray version, connection mode, VID:PID if app
 | :--- | :--- | :--- |
 | **Razer** | Viper V2/V3 Pro, DeathAdder V2 X / V3 / V4 Pro, Basilisk V3 Pro / V3 X HyperSpeed, Naga, Cobra Pro, BlackWidow V3 Pro / Mini, DeathStalker V2 Pro / TKL, BlackShark / Barracuda | Native Razer USB HID Feature Reports (`0x1532`) |
 | **ASUS ROG** | Harpe Ace, Keris II Ace, Gladius III Wireless, Chakram, Azoth, Delta / Cetra | ASUS ROG USB HID (`0x0B05`) |
-| **Logitech** | G Pro X Superlight / 2, G305, G502 X, G915, G733 / G Pro X 2, MX Master / MX Keys (Bolt/Unifying/Lightspeed) | Logitech HID++ 2.0 (`0x046D`) |
-| **SteelSeries** | Aerox 3/5/9 Wireless, Rival Wireless, Arctis Nova 7 / Nova 7 Gen 2 / Pro Wireless | SteelSeries HID (`0x1038`) |
+| **Logitech** | G Pro X Superlight / 2, G305, G502 X, G915 / G915 X (sleep/wake & `0xB5` paired-slot check), G733 / G Pro X 2, MX Master / MX Keys (Bolt/Unifying/Lightspeed) | Logitech HID++ 2.0 (`0x046D`) |
+| **SteelSeries** | Aerox 3/5/9 Wireless, Rival Wireless, Arctis Nova 7 / Nova 7 Gen 2 / Nova 5 / Pro Wireless | SteelSeries HID (`0x1038`) |
 | **Corsair** | Void Pro/Elite, HS70/HS80, Virtuoso, Dark Core / Sabre / Katar / M75 Wireless | Corsair Bragi & Void HID (`0x1B1C`) |
 | **HyperX** | Cloud II Wireless, Cloud III / III S, Cloud Alpha 2, Cloud Flight, Pulsefire Haste Wireless | HyperX HID (`0x03F0` / `0x0951`) |
 | **Sony PlayStation** | DualSense, DualSense Edge, DualShock 4 (USB & Bluetooth) | Sony HID Input/Feature (`0x054C`) |
@@ -69,7 +69,9 @@ The BatTray test suite uses protocol examples to exercise report decoding and de
 | Rapoo VT3 Max Gen 2, VT9 Gen 2, Redragon M915 and MonsGeek ROYUAN | `24AE:1414/1417/4614/4617`, `25A7:FA07/FA08`, `3151:4011`. [Rapoo][rapoo] · [Areson][areson] · [ROYUAN][royuan] |
 | NZXT Lift Elite, Pulsar PRO Dongle / ZYWOO / Feinmann | `1E71:2101/2129`, `3710:5404/5405/7401`. [Model table][batteryhub] |
 | ATK Zero, VXE NearLink and ATK 8K Nano | `373B:1154/1155/1178/1216/124C/124F` on their BITMOUSE or Holtek collections. [Model table][batteryhub] |
-| Wobkey Rainy75, XIBERIA K05S, MCHOSE AX5 V2 | 2.4 GHz receivers: `320F:5088`, `36F9:C001`, `5253:1020`. Added for [#22](https://github.com/MertBak/battray/issues/22), awaiting hardware confirmation. [Rainy75 capture](https://github.com/battery-hub/battery-hub/issues/407) · [MCHOSE protocol](https://github.com/OpenMouse-Project/mouse-protocol/blob/main/docs/mchose-protocol.md) |
+| Wobkey Rainy75, XIBERIA K05S, MCHOSE AX5 V2 / L7 Ultra | 2.4 GHz receivers: `320F:5088`, `36F9:C001`, `5253:1020`. Added for [#22](https://github.com/MertBak/battray/issues/22) and [#41](https://github.com/MertBak/battray/issues/41), awaiting hardware confirmation. [Rainy75 capture](https://github.com/battery-hub/battery-hub/issues/407) · [MCHOSE protocol](https://github.com/OpenMouse-Project/mouse-protocol/blob/main/docs/mchose-protocol.md) |
+| JBL Quantum (`350`/`360`/`610`/`800`/`810`/`910`) | 2.4 GHz receivers (`0ECB:206B/2115/205C/203E/2069/2088`). Quantum 800 (`0ECB:203E`, `mi_05&col02` `0xFF00:0x0001`) added for [#42](https://github.com/MertBak/battray/issues/42), awaiting hardware confirmation. |
+| ASTRO A50 X / Gen 5, Jabra Link 380/390 & Evolve3 75, Alienware AW920H, VGN Dragonfly Turbo | `046D:0B0B/0B1C`, `0B0E` (Jabra GN), `413C:A515`, `391D`. |
 | Fractal Scape, CHERRY MX 3.0S / MX-LP 2.1 and ROCCAT Kone Pro Air / Syn Max Air | `36BC:0001/2001`, `046A:00E3/00EA/01B2/01B7`, `1E7D:2C8E/2C92/3A3F`. [Model table][batteryhub] |
 | HyperX Pulsefire Haste, Haste 2 / Core and Dart | `03F0:028E/048E/0AB5/0D97/0F98`, Dart receiver `0951:16E1`. [Original Haste][haste] · [Haste 2][haste2] · [Dart][dart] |
 | GameSir G7 Pro 8K family, Cyclone 2 and Super Nova / Tarantula Pro | GameSir Connect `FFF0:0040` status reports on the G7 Pro 8K editions `3537:1035/10B7/10B9/10C5-10CE/10FD/10FE` (cable and receiver) and the Cyclone 2 dongle `3537:100B`, SAPJoy `3537:100E/103E/1050` status reports, and Flydigi `37D7:2401/2501/2502` status reports. [G7 Pro 8K][halobattery-g7pro] · [GameSir SAPJoy][sapjoy] · [Flydigi][batteryhub] |
@@ -88,7 +90,7 @@ For the Keychron M5/M6 8K wired interfaces (`3434:D048/D049`) and the documented
 
 ### BatteryHub coverage still pending
 
-Dedicated Bluetooth protocols for AirPods/Beats and Soundcore remain separate from BatTray's standard Windows Bluetooth battery support. Other outstanding examples include Sony INZONE over USB serial, GameSir Cyclone Pro over its vendor BLE service, Turtle Beach Stealth 700 Gen 3, Jabra GN, additional Logitech and SteelSeries receiver revisions, and other model-specific keyboard and mouse protocols in BatteryHub's table. [Reference device list][batteryhub]
+Dedicated Bluetooth protocols for AirPods/Beats and Soundcore remain separate from BatTray's standard Windows Bluetooth battery support. Other outstanding examples include Sony INZONE over USB serial, GameSir Cyclone Pro over its vendor BLE service, Turtle Beach Stealth 700 Gen 3, additional Logitech and SteelSeries receiver revisions, and other model-specific keyboard and mouse protocols in BatteryHub's table. [Reference device list][batteryhub]
 
 [batteryhub]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/README.md#supported-devices
 [maxwell]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/audeze_maxwell.md

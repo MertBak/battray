@@ -207,6 +207,42 @@ impl TaskbarScale {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarTone {
+    Auto,
+    White,
+    Black,
+}
+
+impl TaskbarTone {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::White => "white",
+            Self::Black => "black",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("white") {
+            Self::White
+        } else if s.eq_ignore_ascii_case("black") {
+            Self::Black
+        } else {
+            Self::Auto
+        }
+    }
+
+    /// Returns `true` when dark ink should be drawn (light taskbar background).
+    pub fn effective_light_taskbar(self) -> bool {
+        match self {
+            Self::Auto => is_system_light_theme(),
+            Self::White => false,
+            Self::Black => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub poll_interval_secs: u64,
@@ -214,6 +250,7 @@ pub struct AppConfig {
     pub compact_bar: bool,
     pub taskbar_style: TaskbarStyle,
     pub taskbar_scale: TaskbarScale,
+    pub taskbar_tone: TaskbarTone,
     pub ui_font: String,
     pub taskbar_pill_bg: bool,
     pub monochrome_bar: bool,
@@ -267,6 +304,7 @@ impl Default for AppConfig {
             compact_bar: false,
             taskbar_style: TaskbarStyle::Full,
             taskbar_scale: TaskbarScale::Normal,
+            taskbar_tone: TaskbarTone::Auto,
             ui_font: crate::font::DEFAULT_FACE.to_owned(),
             taskbar_pill_bg: true,
             monochrome_bar: false,
@@ -344,12 +382,61 @@ pub fn apply_user_device_prefs(devices: &mut [DeviceBattery], cfg: &AppConfig) {
     }
 }
 
+fn dir_is_writable(dir: &std::path::Path) -> bool {
+    let probe = dir.join(format!(".battray-write-probe-{}.tmp", std::process::id()));
+    let created = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe);
+    match created {
+        Ok(file) => {
+            drop(file);
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn resolve_config_path(
+    exe_dir: Option<&std::path::Path>,
+    appdata: Option<&std::ffi::OsStr>,
+) -> Option<(PathBuf, bool)> {
+    if let Some(dir) = exe_dir
+        && dir.join("portable.txt").is_file()
+        && dir_is_writable(dir)
+    {
+        return Some((dir.join("config.ini"), true));
+    }
+    appdata
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| (PathBuf::from(dir).join("BatTray").join("config.ini"), false))
+}
+
+fn portable_dir() -> Option<&'static std::path::Path> {
+    static PORTABLE_DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PORTABLE_DIR
+        .get_or_init(|| {
+            let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+            if dir.join("portable.txt").is_file() && dir_is_writable(&dir) {
+                Some(dir)
+            } else {
+                None
+            }
+        })
+        .as_deref()
+}
+
+pub fn is_portable_mode() -> bool {
+    portable_dir().is_some()
+}
+
 pub fn config_path() -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA").filter(|dir| !dir.is_empty())?;
-    let mut path = PathBuf::from(appdata);
-    path.push("BatTray");
-    path.push("config.ini");
-    Some(path)
+    if let Some(dir) = portable_dir() {
+        return Some(dir.join("config.ini"));
+    }
+    let appdata = std::env::var_os("APPDATA");
+    resolve_config_path(None, appdata.as_deref()).map(|(path, _)| path)
 }
 
 pub fn reset_config_file() -> std::io::Result<PathBuf> {
@@ -560,6 +647,7 @@ impl AppConfig {
                     }
                 }
                 "taskbar_scale" => cfg.taskbar_scale = TaskbarScale::from_str(v),
+                "taskbar_tone" => cfg.taskbar_tone = TaskbarTone::from_str(v),
                 "ui_font" => {
                     if let Some(name) = crate::font::family_name(v) {
                         cfg.ui_font = name.to_owned();
@@ -746,6 +834,7 @@ impl AppConfig {
         ));
         out.push_str(&format!("taskbar_style={}\n", self.taskbar_style.as_str()));
         out.push_str(&format!("taskbar_scale={}\n", self.taskbar_scale.as_str()));
+        out.push_str(&format!("taskbar_tone={}\n", self.taskbar_tone.as_str()));
         out.push_str(&format!("ui_font={}\n", self.ui_font));
         out.push_str(&format!(
             "taskbar_pill_bg={}\n",
@@ -1769,5 +1858,43 @@ mod tests {
         assert_eq!(imported.last_update_check_unix, 1234);
         assert!(imported.low_battery_command.is_empty());
         assert!(imported.custom_sound_path.is_empty());
+    }
+
+    #[test]
+    fn portable_mode_prefers_writable_exe_dir_with_marker_and_falls_back_otherwise() {
+        let dir =
+            std::env::temp_dir().join(format!("battray-portable-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let appdata = std::ffi::OsStr::new(r"C:\Users\Test\AppData\Roaming");
+
+        // Without portable.txt, fall back to %APPDATA%\BatTray\config.ini.
+        let (fallback, is_portable) = resolve_config_path(Some(&dir), Some(appdata)).unwrap();
+        assert!(!is_portable);
+        assert_eq!(
+            fallback,
+            PathBuf::from(appdata).join("BatTray").join("config.ini")
+        );
+
+        // With portable.txt inside a writable directory, keep config beside the exe.
+        fs::write(dir.join("portable.txt"), "").unwrap();
+        let (portable, is_portable) = resolve_config_path(Some(&dir), Some(appdata)).unwrap();
+        assert!(is_portable);
+        assert_eq!(portable, dir.join("config.ini"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn taskbar_tone_roundtrips_and_maps_light_taskbar() {
+        assert!(!TaskbarTone::White.effective_light_taskbar());
+        assert!(TaskbarTone::Black.effective_light_taskbar());
+        for tone in [TaskbarTone::Auto, TaskbarTone::White, TaskbarTone::Black] {
+            let cfg = AppConfig {
+                taskbar_tone: tone,
+                ..AppConfig::default()
+            };
+            let parsed = AppConfig::parse_ini(&cfg.to_ini());
+            assert_eq!(parsed.taskbar_tone, tone);
+        }
     }
 }

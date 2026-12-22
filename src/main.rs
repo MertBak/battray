@@ -60,7 +60,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use config::{
-    AccentPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, ThemePref,
+    AccentPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, TaskbarTone, ThemePref,
     apply_user_device_prefs, ensure_default_autostart, is_autostart_enabled, reset_config_file,
     set_autostart_enabled,
 };
@@ -100,8 +100,9 @@ use tray::{
     CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED, CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY,
     CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME, CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY,
     CMD_TOGGLE_ONLY_LOW_CHARGING_BAR, CMD_TOGGLE_PROBE_UNKNOWN, CMD_TOGGLE_QUIET_GAMES,
-    CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_UNHIDE_ALL_DEVICES,
-    CMD_UNPIN, TrayManager, WM_APP_TRAY_CALLBACK,
+    CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_TONE_AUTO,
+    CMD_TONE_BLACK, CMD_TONE_WHITE, CMD_UNHIDE_ALL_DEVICES, CMD_UNPIN, TrayManager,
+    WM_APP_TRAY_CALLBACK,
 };
 use updater::{
     InstallResult, UpdateCheckResult, UpdateInfo, apply_staged_update, check_for_update,
@@ -119,6 +120,7 @@ const NIN_KEYSELECT: u32 = 0x0401;
 const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 const WM_CONTEXTMENU: u32 = 0x007B;
 const UPDATE_CHECK_INTERVAL_SECS: u64 = 21_600;
+const QUIET_GAME_POLL_MIN_SECS: u64 = 300;
 const TIMER_DEVCHANGE_DEBOUNCE: usize = 1;
 const TIMER_BAR_ANCHOR: usize = 2;
 const TIMER_BAR_SETTLE: usize = 3;
@@ -175,6 +177,7 @@ struct PollControl {
     stop: bool,
     history: Option<Arc<Mutex<history::BatteryHistory>>>,
     show_system_battery: bool,
+    quiet_in_games: bool,
     probe_unknown_devices: bool,
     latest_devices: Vec<DeviceBattery>,
     latest_stats: HashMap<String, DeviceStats>,
@@ -214,6 +217,19 @@ struct HostState {
     app: RefCell<AppState>,
     pending: RefCell<Vec<(u32, WPARAM, LPARAM)>>,
     taskbar_created: u32,
+}
+
+fn effective_poll_interval_secs(
+    interval_secs: u64,
+    quiet_in_games: bool,
+    game_active: bool,
+) -> u64 {
+    let base = interval_secs.max(10);
+    if quiet_in_games && game_active {
+        base.max(QUIET_GAME_POLL_MIN_SECS)
+    } else {
+        base
+    }
 }
 
 fn next_wake_deadline(last: Option<Instant>, pending: Option<Instant>, now: Instant) -> Instant {
@@ -877,16 +893,22 @@ fn format_diagnostics(cfg: &AppConfig, devices: &[DeviceBattery], report: &HidRe
     use std::fmt::Write;
 
     let mut out = format!(
-        "=== BatTray {} Diagnostics ===\r\nConfig: interval={}s | bar={} | style={} | scale={} | theme={} | accent={} | glass={} | sys_batt={}\r\n\r\n",
+        "=== BatTray {} Diagnostics ===\r\nConfig: interval={}s | bar={} | style={} | scale={} | theme={} | tone={} | accent={} | glass={} | sys_batt={} | storage={}\r\n\r\n",
         env!("CARGO_PKG_VERSION"),
         cfg.poll_interval_secs,
         cfg.show_taskbar_bar,
         cfg.taskbar_style.as_str(),
         cfg.taskbar_scale.as_str(),
         cfg.theme.as_str(),
+        cfg.taskbar_tone.as_str(),
         cfg.accent.as_str(),
         cfg.glass_effect,
         cfg.show_system_battery,
+        if config::is_portable_mode() {
+            "portable"
+        } else {
+            "appdata"
+        },
     );
     let _ = writeln!(out, "Detected devices ({}):\r", devices.len());
     for d in devices {
@@ -1080,6 +1102,7 @@ fn main() {
             stop: false,
             history: None,
             show_system_battery: config.show_system_battery,
+            quiet_in_games: config.quiet_in_games,
             probe_unknown_devices: config.probe_unknown_devices,
             latest_devices: Vec::new(),
             latest_stats: HashMap::new(),
@@ -1361,14 +1384,23 @@ fn main() {
                 let Ok(mut ctrl) = lock.lock() else { break };
                 let started_waiting = Instant::now();
                 while !ctrl.stop && !ctrl.refresh_now {
-                    let periodic =
-                        started_waiting + Duration::from_secs(ctrl.interval_secs.max(10));
+                    let base_secs = ctrl.interval_secs.max(10);
+                    let eff_secs = effective_poll_interval_secs(
+                        base_secs,
+                        ctrl.quiet_in_games,
+                        taskbar_bar::is_fullscreen_game_active(),
+                    );
+                    let periodic = started_waiting + Duration::from_secs(eff_secs);
                     let deadline = ctrl.wake_due.map_or(periodic, |wake| wake.min(periodic));
                     let now = Instant::now();
                     if now >= deadline {
                         break;
                     }
-                    let (next, _) = match cv.wait_timeout(ctrl, deadline - now) {
+                    let mut wait = deadline - now;
+                    if eff_secs > base_secs {
+                        wait = wait.min(Duration::from_secs(30));
+                    }
+                    let (next, _) = match cv.wait_timeout(ctrl, wait) {
                         Ok(pair) => pair,
                         Err(poisoned) => {
                             ctrl = poisoned.into_inner().0;
@@ -1792,6 +1824,14 @@ mod tests {
         assert!(saved_only.contains(s.report_saved_body));
         assert!(saved_only.contains(r"C:\Temp\battray-diagnostics.txt"));
         assert!(!saved_only.contains(s.report_copied_body));
+    }
+
+    #[test]
+    fn quiet_game_polling_slows_only_while_fullscreen_game_is_active() {
+        assert_eq!(effective_poll_interval_secs(30, true, true), 300);
+        assert_eq!(effective_poll_interval_secs(30, true, false), 30);
+        assert_eq!(effective_poll_interval_secs(30, false, true), 30);
+        assert_eq!(effective_poll_interval_secs(600, true, true), 600);
     }
 
     #[test]

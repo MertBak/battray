@@ -63,6 +63,14 @@ impl AppState {
                 self.config.theme = ThemePref::Oled;
                 self.save_and_refresh();
             }
+            CMD_TONE_AUTO | CMD_TONE_WHITE | CMD_TONE_BLACK => {
+                self.config.taskbar_tone = match cmd {
+                    CMD_TONE_WHITE => TaskbarTone::White,
+                    CMD_TONE_BLACK => TaskbarTone::Black,
+                    _ => TaskbarTone::Auto,
+                };
+                self.save_and_refresh();
+            }
             crate::tray::CMD_ANIM_SYSTEM | crate::tray::CMD_ANIM_ON | crate::tray::CMD_ANIM_OFF => {
                 self.config.animations = match cmd {
                     crate::tray::CMD_ANIM_ON => crate::config::AnimationPref::On,
@@ -208,6 +216,13 @@ impl AppState {
             }
             CMD_TOGGLE_QUIET_GAMES => {
                 self.config.quiet_in_games = !self.config.quiet_in_games;
+                {
+                    let (lock, cv) = &*self.shared;
+                    if let Ok(mut ctrl) = lock.lock() {
+                        ctrl.quiet_in_games = self.config.quiet_in_games;
+                        cv.notify_all();
+                    }
+                }
                 self.save_and_refresh();
             }
             CMD_TOGGLE_CONNECT_NOTIFY => {
@@ -632,6 +647,7 @@ impl AppState {
             if let Ok(mut ctrl) = lock.lock() {
                 ctrl.interval_secs = self.config.poll_interval_secs;
                 ctrl.show_system_battery = self.config.show_system_battery;
+                ctrl.quiet_in_games = self.config.quiet_in_games;
                 ctrl.probe_unknown_devices = self.config.probe_unknown_devices;
                 ctrl.paused_devices.clone_from(&self.config.paused_devices);
                 ctrl.refresh_now = true;
