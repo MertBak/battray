@@ -50,9 +50,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DBT_DEVNODES_CHANGED, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, GetMessageW,
-    GetWindowLongPtrW, IsWindow, KillTimer, LoadIconW, MB_ICONERROR, MSG, MessageBoxW,
-    PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SetTimer, SetWindowLongPtrW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    GetWindowLongPtrW, IDOK, IsWindow, KillTimer, LoadIconW, MB_ICONERROR, MB_ICONINFORMATION,
+    MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MSG, MessageBoxW, PBT_APMRESUMEAUTOMATIC,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer,
+    SetWindowLongPtrW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
     WM_COMMAND, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
     WM_LBUTTONUP, WM_MBUTTONUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP,
     WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
@@ -437,19 +438,37 @@ impl AppState {
         let text = format_diagnostics(&self.config, &devices, &report);
         let s = tr();
         let url = diagnostics::device_issue_url(&devices);
-        if copy_text_to_clipboard(hwnd, &text) {
-            self.last_balloon_release_url = None;
-            self.tray
-                .show_info_balloon(s.report_copied_title, s.report_copied_body);
-        } else if let Some(path) = file_dialog::pick_save_file(
-            hwnd,
-            s.btn_report_device,
-            "battray-diagnostics.txt",
-            &[(s.filter_text, "*.txt")],
-        ) {
-            let _ = config::write_atomic(&path, text.as_bytes());
+        let mut saved_path = config::config_path()
+            .map(|path| path.with_file_name("battray-diagnostics.txt"))
+            .filter(|path| config::write_atomic(path, text.as_bytes()).is_ok());
+        let copied = copy_text_to_clipboard(hwnd, &text);
+        if !copied
+            && saved_path.is_none()
+            && let Some(path) = file_dialog::pick_save_file(
+                hwnd,
+                s.btn_report_device,
+                "battray-diagnostics.txt",
+                &[(s.filter_text, "*.txt")],
+            )
+            && config::write_atomic(&path, text.as_bytes()).is_ok()
+        {
+            saved_path = Some(path);
         }
-        open_url_in_browser(&url);
+        if !copied && saved_path.is_none() {
+            return;
+        }
+        let body = format_report_dialog_body(copied, saved_path.as_deref(), s);
+        let open_github = unsafe {
+            MessageBoxW(
+                null_mut(),
+                to_wide(&body).as_ptr(),
+                to_wide(s.report_copied_title).as_ptr(),
+                MB_OKCANCEL | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
+            ) == IDOK
+        };
+        if open_github {
+            open_url_in_browser(&url);
+        }
     }
 
     fn hide_tray_icons(&self) -> bool {
@@ -677,6 +696,22 @@ fn run_cli_check_update() {
         UpdateCheckResult::Failed => {
             println!("Failed to check for updates (unable to reach GitHub).");
         }
+    }
+}
+
+fn format_report_dialog_body(
+    copied: bool,
+    saved_path: Option<&std::path::Path>,
+    s: &i18n::Strings,
+) -> String {
+    let base = if copied {
+        s.report_copied_body
+    } else {
+        s.report_saved_body
+    };
+    match saved_path {
+        Some(path) => format!("{base}\n\n{}", path.display()),
+        None => base.to_owned(),
     }
 }
 
@@ -1739,6 +1774,25 @@ fn dispatch_host_message(
 mod tests {
     use super::*;
     use crate::model::{ChargeStatus, ConnectionType, DeviceKind};
+
+    #[test]
+    fn report_dialog_body_covers_clipboard_and_saved_file_states() {
+        let s = i18n::strings_for(i18n::Lang::En);
+        let path = std::path::Path::new(r"C:\Temp\battray-diagnostics.txt");
+        let copied_with_path = format_report_dialog_body(true, Some(path), s);
+        assert!(copied_with_path.contains(s.report_copied_body));
+        assert!(copied_with_path.contains(r"C:\Temp\battray-diagnostics.txt"));
+
+        assert_eq!(
+            format_report_dialog_body(true, None, s),
+            s.report_copied_body
+        );
+
+        let saved_only = format_report_dialog_body(false, Some(path), s);
+        assert!(saved_only.contains(s.report_saved_body));
+        assert!(saved_only.contains(r"C:\Temp\battray-diagnostics.txt"));
+        assert!(!saved_only.contains(s.report_copied_body));
+    }
 
     #[test]
     fn widget_only_mode_keeps_an_accessible_entry_point() {

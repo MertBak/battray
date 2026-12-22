@@ -201,7 +201,7 @@ pub fn device_issue_url(devices: &[DeviceBattery]) -> String {
         title.push_str("Hardware support request");
     }
     // Keep diagnostics local until the user decides to paste or attach them.
-    body.push_str("### BatTray diagnostics\n\n<!-- Review and paste the local BatTray report here. -->\n\n### Additional notes\n");
+    body.push_str("### BatTray diagnostics\n\n<!-- BatTray copied your diagnostics report to your clipboard (and saved battray-diagnostics.txt in %APPDATA%\\BatTray). Press Ctrl+V below to paste it after reviewing. -->\n\n### Additional notes\n");
 
     let mut url = String::from("https://github.com/MertBak/battray/issues/new?title=");
     append_query_value(&mut url, &title);
@@ -331,6 +331,8 @@ mod tests {
         let url = device_issue_url(&[device]);
         assert!(url.contains("title=%5BDevice%5D%3A+Klavye+%C3%87+%26+%231&body="));
         assert!(url.contains("Connection%3A+USB"));
+        assert!(url.contains("Ctrl%2BV"));
+        assert!(url.contains("battray-diagnostics.txt"));
         assert_eq!(url.matches('&').count(), 1);
         assert!(!url.contains(&id));
         let all = device_issue_url(&[]);
