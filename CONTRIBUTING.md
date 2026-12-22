@@ -4,36 +4,64 @@ Thank you for your interest in contributing to **BatTray**!
 
 ## Architecture Overview
 
-BatTray is intentionally built with **zero runtime dependencies** beyond `windows-sys` to keep memory usage under 2 MB and binary size around ~664.0 KB.
+BatTray is intentionally built with **zero runtime dependencies** beyond `windows-sys` to keep memory usage around ~2 MB and binary size around ~1 MB.
 
 ```
 src/
 ├── main.rs            # Single-instance host window, CLI flags, PnP/Power watchers, polling worker
-├── config.rs          # Zero-dependency INI persistence + HKCU autostart + Windows theme & accent detection
-├── file_dialog.rs     # Thin comdlg32 native Open/Save dialog wrappers (for .wav sound & config backup)
-├── history.rs         # Persistent EMA drain-rate ETA, 24h/7d history, weekly charge count & sparklines (%APPDATA%\BatTray\history.ini)
-├── i18n.rs            # Auto / EN / TR / DE / ES / RU / JA / ZH localization
+├── commands.rs        # Tray & flyout command dispatch, config export/import, poll-control sync
+├── config.rs          # Zero-dependency INI persistence, portable mode (portable.txt), HKCU autostart & theme detection
+├── diagnostics.rs     # Sanitized --diagnostics / --dump-hid report builder & GitHub issue URL generator
+├── file_dialog.rs     # Thin comdlg32 native Open/Save dialog wrappers (for .wav sound, scripts & config backup)
+├── font.rs            # Installed Windows font family presets & ChooseFontW picker
 ├── hid_util.rs        # Win32 SetupAPI + hid.dll + Overlapped async HID I/O helpers
+├── history.rs         # Persistent EMA drain-rate ETA, 24h/7d history, weekly charge count & wear trend (history.ini)
+├── i18n.rs            # Auto / EN / TR / DE / ES / FR / PT / PL / RU / JA / KO / ZH localization (11 languages)
 ├── icon.rs            # Pixel-perfect 32-bit ARGB dynamic tray icon renderer
-├── taskbar_bar.rs     # Multi-monitor Shell_TrayWnd docked taskbar widget (Left/Right, Scale, Pill Bg & Compact, game detection)
-├── popup.rs           # Native Windows 11 Fluent flyout card (Expandable 24h/7d stats + Tabbed Settings view)
+├── model.rs           # Shared DeviceBattery, DeviceKind, ChargeStatus & BatteryParts types
 ├── rename_dialog.rs   # Native Win32 modal dialog for custom device aliases
-├── tray.rs            # Shell_NotifyIconW manager, clean context menu, low/full-battery alerts & game quiet mode
-├── updater.rs         # Native WinHTTP GitHub Releases check + pure-Rust SHA-256 self-updater (zero extra crates)
+├── rustyfiles_sync.rs # Optional rustyfiles dock & add-on metadata sync
+├── tray.rs            # Shell_NotifyIconW manager, context menu, low/full-battery alerts & command IDs
+├── updater.rs         # Native WinHTTP GitHub Releases check + SHA-256 & Windows CNG RSA self-updater (opt-in auto-install)
+├── popup.rs           # Native Windows 11 Fluent flyout window & DwmFlush VSync FramePacer
+│   ├── device_view.rs # Device cards, sparklines, expandable 24h/7d charts & quick actions
+│   ├── motion.rs      # Slide, hover, theme & card expand transitions
+│   └── settings_view.rs # Tabbed Appearance / Notifications / System settings UI
+├── taskbar_bar.rs     # Multi-monitor / All-Monitors Shell_TrayWnd docked taskbar widget & fullscreen game detection
+│   ├── anchor.rs      # Explorer & rustyfiles 4-edge dock placement math
+│   ├── animation.rs   # Smooth battery fill & critical pulse transitions
+│   └── render.rs      # Full, Compact, Percent, and Ring / Thin Ring layered compositing
 └── providers/
-    ├── mod.rs         # Provider orchestration, physical device deduplication, sleep caching & persistent ETA
-    ├── razer.rs       # Razer 90-byte HID feature report protocol (25+ wireless mice & wireless headsets)
-    ├── asus.rs        # ASUS ROG / TUF wireless mice, ROG keyboards & ROG Omni Receiver (0x12 0x07 / 0x01)
-    ├── compx.rs       # CompX (0xFF02), Aurora (0xFFFF), Glorious (0x258A) mice & Aula F75 / CDev3632 2.4 GHz keyboards
-    ├── steelseries.rs # SteelSeries headsets (Nova/Arctis) & wireless mice (Aerox 3/5/9, Prime, Rival 3/650)
-    ├── corsair.rs     # Corsair Void/HS70 headsets & Bragi/Slipstream wireless mice
-    ├── hyperx.rs      # HyperX Cloud II / III S / Alpha / Alpha 2 / Flight wireless headsets
-    ├── sony.rs        # DualSense / DualSense Edge / DualShock 4 (USB & Bluetooth HID)
-    ├── controllers.rs # Xbox 2.4 GHz Wireless Adapter (XInput) & Nintendo Switch Pro Controller
-    ├── logitech.rs    # Logitech HID++ 2.0 + legacy headset HID (mice, keyboards, G535/G733/G435/PRO X 2)
-    ├── community.rs   # Endgame Gear, Finalmouse, Apple Magic, NuPhy, Akko/MonsGeek & Keychron mice/keyboards
-    ├── power.rs       # Optional Windows GetSystemPowerStatus (laptop) & USB HID Power (0x0084) UPS provider
-    └── bluetooth.rs   # Windows PnP DEVPKEY_Bluetooth_Battery + BLE GATT (0x180F/0x2A19)
+    ├── mod.rs             # Provider orchestration, disabled-provider isolation, dedup & sleep caching
+    ├── asus.rs            # ASUS ROG / TUF wireless mice, keyboards & Omni Receiver (0x12 0x07 / 0x01)
+    ├── bluetooth.rs       # Windows PnP DEVPKEY_Bluetooth_Battery + BLE GATT (0x180F/0x2A19) & BT gamepad idle disconnect
+    ├── compx.rs           # CompX (0xFF02), Aurora (0xFFFF), Glorious (0x258A) mice & Aula F75 / CDev3632 keyboards
+    ├── controllers.rs     # Xbox 2.4 GHz Wireless Adapter (XInput) & Nintendo Switch Pro Controller
+    ├── corsair.rs         # Corsair Void/HS70 headsets & Bragi/Slipstream wireless mice
+    ├── custom_profiles.rs # User-defined custom-devices.ini HID profiles
+    ├── galaxy_buds.rs     # Samsung Galaxy Buds RFCOMM battery & earbud/case telemetry
+    ├── hyperx.rs          # HyperX Cloud II / III S / Alpha / Alpha 2 / Flight wireless headsets
+    ├── logitech.rs        # Logitech HID++ 1.0/2.0 (0xB5 pairing, Bolt multi-chunk names, sleep cache) & legacy headsets
+    ├── meetion.rs         # Meetion wireless HID peripherals
+    ├── nothing_ear.rs     # Nothing Ear / CMF Buds RFCOMM telemetry
+    ├── oem.rs             # Shared OEM wireless dongle HID protocols
+    ├── phone_link.rs      # Phone Link connected device battery bridge
+    ├── power.rs           # Optional Windows GetSystemPowerStatus (laptop) & USB HID Power (0x0084) UPS provider
+    ├── razer.rs           # Razer 90-byte HID feature report protocol (25+ wireless mice & wireless headsets)
+    ├── rfcomm.rs          # Shared Bluetooth Classic RFCOMM helpers
+    ├── sonix.rs           # SONiX wireless HID keyboards/mice
+    ├── sony.rs            # DualSense / DualSense Edge / DualShock 4 (USB & Bluetooth HID)
+    ├── sony_headphones.rs # Sony WH/WF headphones RFCOMM telemetry
+    ├── standard_hid.rs    # Generic HID battery usage fallback
+    ├── steelseries.rs     # SteelSeries headsets (Nova Pro / 7 / 5 / Arctis) & wireless mice
+    ├── unknown_probe.rs   # Optional read-only experimental HID probe for unknown devices
+    ├── vendor_gamepads.rs # GameSir, 8BitDo & third-party wireless gamepads
+    ├── wake_events.rs     # HID++ / Fantech / Rapoo passive wake notification listener
+    └── community/
+        ├── mod.rs         # Community vendor dispatch (JBL, Jabra, ASTRO, Alienware, Endgame Gear, Finalmouse, Keychron, etc.)
+        ├── headsets.rs    # Community wireless headset protocols
+        ├── keyboards.rs   # Community wireless keyboard protocols
+        └── mice.rs        # Community wireless mouse protocols
 ```
 
 ## Adding a New Wireless Device Provider
