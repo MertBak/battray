@@ -51,6 +51,16 @@ struct Profile {
     protocol: Protocol,
 }
 
+pub(super) fn gamesir_model(dev: &HidDeviceEntry) -> Option<(&'static str, ConnectionType)> {
+    match (dev.vid, dev.pid) {
+        (0x3537, 0x103E | 0x1050) => {
+            Some(("GameSir Wireless Controller", ConnectionType::Wireless24G))
+        }
+        (0x3537, 0x100E) => Some(("GameSir Super Nova", ConnectionType::Usb)),
+        _ => None,
+    }
+}
+
 fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
     use ConnectionType::{Usb, Wireless24G};
     use DeviceKind::{Gamepad, Headset, Keyboard, Mouse};
@@ -142,8 +152,10 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
             ("Inphic IN10 Wireless", Mouse, Wireless24G, Inphic)
         }
         (0x25A7, 0xFA07 | 0xFA08) => ("Redragon Wireless Mouse", Mouse, Wireless24G, Areson),
-        (0x3537, 0x103E | 0x1050) => ("GameSir Wireless Controller", Gamepad, Wireless24G, Gamesir),
-        (0x3537, 0x100E) => ("GameSir Super Nova", Gamepad, Usb, Gamesir),
+        (0x3537, _) => {
+            let (name, connection) = gamesir_model(dev)?;
+            (name, Gamepad, connection, Gamesir)
+        }
         (0x248A, 0xFF4C | 0xFF4E) if dev.product.trim().eq_ignore_ascii_case("L7 Mix") => (
             "Machenike L7 Mix",
             Mouse,

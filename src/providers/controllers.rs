@@ -15,6 +15,18 @@ use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 const NINTENDO_VID: u16 = 0x057E;
 const SWITCH_PRO_PID: u16 = 0x2009;
 
+fn is_switch_pro(dev: &HidDeviceEntry) -> bool {
+    dev.vid == NINTENDO_VID && dev.pid == SWITCH_PRO_PID
+}
+
+pub(super) fn is_gamepad(dev: &HidDeviceEntry) -> bool {
+    matches!((dev.usage_page, dev.usage), (1, 4 | 5))
+        || is_switch_pro(dev)
+        || super::sony::controller_name(dev).is_some()
+        || super::vendor_gamepads::supports(dev)
+        || super::oem::gamesir_model(dev).is_some()
+}
+
 fn map_xinput_battery_level(battery_type: u8, battery_level: u8) -> Option<u8> {
     if battery_type != BATTERY_TYPE_ALKALINE && battery_type != BATTERY_TYPE_NIMH {
         return None;
@@ -96,7 +108,7 @@ fn poll_switch_pro(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut seen_paths = HashSet::new();
 
     for dev in hid_devices {
-        if dev.vid != NINTENDO_VID || dev.pid != SWITCH_PRO_PID || dev.input_len < 3 {
+        if !is_switch_pro(dev) || dev.input_len < 3 {
             continue;
         }
         let path_lower = dev.path_str.to_ascii_lowercase();

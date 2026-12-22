@@ -8,7 +8,10 @@ BatTray is intentionally built with **zero runtime dependencies** beyond `window
 
 ```
 src/
-├── main.rs            # Single-instance host window, CLI flags, PnP/Power watchers, polling worker
+├── main.rs            # Single-instance host window, CLI flags, PnP/Power watchers
+├── polling.rs         # Polling worker, refresh deadlines, wake events & shutdown
+├── status_export.rs   # CLI JSON and session-owned status.json export
+├── update_ui.rs       # Update checks, user prompts & install handoff
 ├── commands.rs        # Tray & flyout command dispatch, config export/import, poll-control sync
 ├── config.rs          # Zero-dependency INI persistence, portable mode (portable.txt), HKCU autostart & theme detection
 ├── diagnostics.rs     # Sanitized --diagnostics / --dump-hid report builder & GitHub issue URL generator
@@ -21,7 +24,8 @@ src/
 ├── model.rs           # Shared DeviceBattery, DeviceKind, ChargeStatus & BatteryParts types
 ├── rename_dialog.rs   # Native Win32 modal dialog for custom device aliases
 ├── rustyfiles_sync.rs # Optional rustyfiles dock & add-on metadata sync
-├── tray.rs            # Shell_NotifyIconW manager, context menu, low/full-battery alerts & command IDs
+├── tray.rs            # Shell_NotifyIconW manager, context menu & command IDs
+│   └── notifications.rs # Connection, low battery and charge target alerts
 ├── updater.rs         # Native WinHTTP GitHub Releases check + SHA-256 & Windows CNG RSA self-updater (opt-in auto-install)
 ├── popup.rs           # Native Windows 11 Fluent flyout window & DwmFlush VSync FramePacer
 │   ├── device_view.rs # Device cards, sparklines, expandable 24h/7d charts & quick actions
@@ -47,7 +51,7 @@ src/
     ├── oem.rs             # Shared OEM wireless dongle HID protocols
     ├── phone_link.rs      # Phone Link connected device battery bridge
     ├── power.rs           # Optional Windows GetSystemPowerStatus (laptop) & USB HID Power (0x0084) UPS provider
-    ├── razer.rs           # Razer 90-byte HID feature report protocol (25+ wireless mice & wireless headsets)
+    ├── razer.rs           # Razer 64-byte and 90-byte HID protocols (25+ wireless mice & wireless headsets)
     ├── rfcomm.rs          # Shared Bluetooth Classic RFCOMM helpers
     ├── sonix.rs           # SONiX wireless HID keyboards/mice
     ├── sony.rs            # DualSense / DualSense Edge / DualShock 4 (USB & Bluetooth HID)

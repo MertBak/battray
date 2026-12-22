@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
 use std::path::Path;
 use std::ptr::null_mut;
-use std::time::{Duration, Instant};
+mod notifications;
 
 #[link(name = "winmm")]
 unsafe extern "system" {
@@ -132,8 +132,8 @@ use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NIS_HIDDEN, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NIS_HIDDEN, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, HICON, MF_CHECKED,
@@ -146,7 +146,7 @@ use crate::config::{AppConfig, promote_unconfigured_tray_icons};
 use crate::i18n::{connection_label, format_charge_eta, format_eta, format_percent, tr};
 use crate::icon::create_battery_icon;
 use crate::model::{ChargeStatus, DeviceBattery};
-use crate::taskbar_bar::is_fullscreen_game_active;
+
 use crate::updater::UpdateInfo;
 
 pub const WM_APP_TRAY_CALLBACK: u32 = 0x8000 + 1;
@@ -308,13 +308,7 @@ struct ActiveIcon {
 pub struct TrayManager {
     hwnd: HWND,
     icons: HashMap<u32, ActiveIcon>,
-    notified_low: HashSet<String>,
-    seen_charging: HashSet<String>,
-    notified_full: HashSet<String>,
-    initialized_presence: bool,
-    prev_awake_ids: HashSet<String>,
-    prev_charging_ids: HashSet<String>,
-    last_critical_notify: HashMap<String, Instant>,
+    notifications: notifications::BatteryNotifications,
 }
 
 impl TrayManager {
@@ -322,13 +316,7 @@ impl TrayManager {
         Self {
             hwnd,
             icons: HashMap::new(),
-            notified_low: HashSet::new(),
-            seen_charging: HashSet::new(),
-            notified_full: HashSet::new(),
-            initialized_presence: false,
-            prev_awake_ids: HashSet::new(),
-            prev_charging_ids: HashSet::new(),
-            last_critical_notify: HashMap::new(),
+            notifications: Default::default(),
         }
     }
 
@@ -475,153 +463,10 @@ impl TrayManager {
             return false;
         };
         let hwnd = self.hwnd;
-        self.observe_batteries(devices, cfg, |title, body, flags| {
-            Self::send_balloon(hwnd, uid, title, body, flags)
-        })
-    }
-
-    fn observe_batteries(
-        &mut self,
-        devices: &[DeviceBattery],
-        cfg: &AppConfig,
-        mut send: impl FnMut(&str, &str, u32) -> bool,
-    ) -> bool {
-        let quiet = cfg.quiet_in_games && is_fullscreen_game_active();
-        let s = tr();
-        let mut fired = false;
-        let now = Instant::now();
-        let mut awake = HashSet::new();
-        let mut charging = HashSet::new();
-        for dev in devices {
-            if !dev.is_inactive() {
-                awake.insert(dev.id.clone());
-            }
-            if dev.is_charging() {
-                charging.insert(dev.id.clone());
-            }
-
-            if self.initialized_presence && cfg.connect_notify && !quiet {
-                let newly_charging = dev.is_charging() && !self.prev_charging_ids.contains(&dev.id);
-                let newly_awake = !dev.is_inactive() && !self.prev_awake_ids.contains(&dev.id);
-                if newly_charging || newly_awake {
-                    let heading = if newly_charging {
-                        s.dev_charging_title
-                    } else {
-                        s.dev_connected_title
-                    };
-                    let title = format!("{heading}: {}", dev.name);
-                    let body = dev.percent.map_or_else(
-                        || dev.name.clone(),
-                        |pct| format!("{} — {}", dev.name, format_percent(pct)),
-                    );
-                    if send(&title, &body, NIIF_INFO) {
-                        fired = true;
-                    } else {
-                        if newly_charging {
-                            charging.remove(&dev.id);
-                        }
-                        if newly_awake {
-                            awake.remove(&dev.id);
-                        }
-                    }
-                }
-            }
-
-            if let Some(pct) = dev.percent {
-                let threshold = cfg.low_threshold_for(&dev.id);
-                let alertable = matches!(
-                    dev.status,
-                    ChargeStatus::Discharging | ChargeStatus::Unknown
-                );
-                let low = alertable && pct <= threshold;
-                let critical = alertable && pct <= 10;
-                let first_low = low && !self.notified_low.contains(&dev.id);
-                let repeat_critical = critical
-                    && cfg.repeat_critical_notify
-                    && self
-                        .last_critical_notify
-                        .get(&dev.id)
-                        .is_none_or(|t| now.duration_since(*t) >= Duration::from_secs(300));
-                if cfg.low_battery_notify && !quiet && (first_low || repeat_critical) {
-                    let heading = if first_low {
-                        s.low_batt_title
-                    } else {
-                        s.critical_batt_title
-                    };
-                    let title = format!("{heading}: {}", dev.name);
-                    let body = format!(
-                        "{} — {} ({})",
-                        dev.name,
-                        format_percent(pct),
-                        s.low_batt_body_suffix
-                    );
-                    if send(&title, &body, NIIF_WARNING) {
-                        if low {
-                            self.notified_low.insert(dev.id.clone());
-                        }
-                        if critical {
-                            self.last_critical_notify.insert(dev.id.clone(), now);
-                        }
-                        if cfg.low_battery_sound {
-                            play_alert_sound(&cfg.custom_sound_path);
-                        }
-                        if !cfg!(test) && !cfg.low_battery_command.trim().is_empty() {
-                            run_low_battery_command(&cfg.low_battery_command, dev, pct);
-                        }
-                        fired = true;
-                    }
-                }
-                let refilling = matches!(dev.status, ChargeStatus::Charging | ChargeStatus::Full);
-                if !low && (pct > threshold.saturating_add(5) || refilling) {
-                    self.notified_low.remove(&dev.id);
-                }
-                if !critical && (pct > 15 || refilling) {
-                    self.last_critical_notify.remove(&dev.id);
-                }
-            }
-
-            let target = match cfg.full_battery_target {
-                80 | 90 | 100 => cfg.full_battery_target,
-                _ => 100,
-            };
-            let reached_target = dev.status == ChargeStatus::Full
-                || (dev.is_charging() && dev.percent.is_some_and(|pct| pct >= target));
-            if dev.is_charging() && !reached_target {
-                self.seen_charging.insert(dev.id.clone());
-                self.notified_full.remove(&dev.id);
-            } else if reached_target && self.seen_charging.contains(&dev.id) {
-                if !cfg.full_battery_notify {
-                    self.seen_charging.remove(&dev.id);
-                } else if !quiet && !self.notified_full.contains(&dev.id) {
-                    let title = if target < 100 {
-                        format!(
-                            "{}: {} ({})",
-                            s.full_batt_title,
-                            dev.name,
-                            format_percent(target)
-                        )
-                    } else {
-                        format!("{}: {}", s.full_batt_title, dev.name)
-                    };
-                    if send(&title, s.full_batt_body, NIIF_INFO) {
-                        self.notified_full.insert(dev.id.clone());
-                        self.seen_charging.remove(&dev.id);
-                        fired = true;
-                    }
-                }
-            } else if dev.status == ChargeStatus::Discharging
-                && dev
-                    .percent
-                    .is_none_or(|pct| pct <= target.saturating_sub(5))
-            {
-                self.seen_charging.remove(&dev.id);
-                self.notified_full.remove(&dev.id);
-            }
-        }
-        self.initialized_presence = true;
-        self.prev_awake_ids = awake;
-        self.prev_charging_ids = charging;
-        fired
+        self.notifications
+            .observe_batteries(devices, cfg, |title, body, flags| {
+                Self::send_balloon(hwnd, uid, title, body, flags)
+            })
     }
 
     pub fn show_info_balloon(&self, title: &str, body: &str) {
@@ -831,26 +676,22 @@ fn format_summary_tooltip(devices: &[DeviceBattery]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn low_battery_alert_not_swallowed_while_quiet() {
-        let mut notified_low = HashSet::new();
-        let id = "razer:00c1".to_string();
-
-        // While quiet (fullscreen game), notified_low must stay untouched
-        let quiet = true;
-        let fired_in_game = !quiet && notified_low.insert(id.clone());
-        assert!(!fired_in_game);
-        assert!(!notified_low.contains(&id));
-
-        // Once user exits game (!quiet), first poll fires and records id
-        let quiet = false;
-        let fired_after_game = !quiet && notified_low.insert(id.clone());
-        assert!(fired_after_game);
-        assert!(notified_low.contains(&id));
-
-        // Subsequent poll does not duplicate
-        assert!(!(!quiet && notified_low.insert(id)));
+        let mut notifications = notifications::BatteryNotifications::default();
+        let cfg = AppConfig {
+            connect_notify: false,
+            low_battery_notify: true,
+            low_battery_threshold: 15,
+            low_battery_sound: false,
+            repeat_critical_notify: false,
+            ..AppConfig::default()
+        };
+        assert!(!notifications.observe(&[battery(12)], &cfg, true, |_, _, _| panic!("quiet")));
+        assert!(notifications.observe(&[battery(12)], &cfg, false, |_, _, _| true));
+        assert!(!notifications.observe(&[battery(12)], &cfg, false, |_, _, _| true));
     }
 
     fn battery(pct: u8) -> DeviceBattery {
@@ -881,8 +722,11 @@ mod tests {
             ..Default::default()
         };
         mgr.sync(&[], &cfg, false, false);
-        assert!(!mgr.initialized_presence);
-        assert!(!mgr.observe_batteries(&[battery(75)], &cfg, |_, _, _| true));
+        assert!(!mgr.notifications.initialized_presence);
+        assert!(
+            !mgr.notifications
+                .observe_batteries(&[battery(75)], &cfg, |_, _, _| true)
+        );
     }
 
     #[test]
@@ -917,9 +761,18 @@ mod tests {
             low_battery_threshold: 5,
             ..Default::default()
         };
-        assert!(!mgr.observe_batteries(&[battery(8)], &cfg, |_, _, _| false));
-        assert!(mgr.observe_batteries(&[battery(8)], &cfg, |_, _, _| true));
-        assert!(!mgr.observe_batteries(&[battery(8)], &cfg, |_, _, _| true));
+        assert!(
+            !mgr.notifications
+                .observe_batteries(&[battery(8)], &cfg, |_, _, _| false)
+        );
+        assert!(
+            mgr.notifications
+                .observe_batteries(&[battery(8)], &cfg, |_, _, _| true)
+        );
+        assert!(
+            !mgr.notifications
+                .observe_batteries(&[battery(8)], &cfg, |_, _, _| true)
+        );
     }
 
     #[test]
@@ -939,12 +792,21 @@ mod tests {
             low_battery_sound: false,
             ..AppConfig::default()
         };
-        assert!(!mgr.observe_batteries(&[], &cfg, |_, _, _| true));
+        assert!(
+            !mgr.notifications
+                .observe_batteries(&[], &cfg, |_, _, _| true)
+        );
         let mut device = battery(50);
         device.percent = None;
         device.status = ChargeStatus::Unknown;
-        assert!(mgr.observe_batteries(&[device.clone()], &cfg, |_, _, _| true));
-        assert!(!mgr.observe_batteries(&[device], &cfg, |_, _, _| true));
+        assert!(
+            mgr.notifications
+                .observe_batteries(&[device.clone()], &cfg, |_, _, _| true)
+        );
+        assert!(
+            !mgr.notifications
+                .observe_batteries(&[device], &cfg, |_, _, _| true)
+        );
     }
 
     #[test]
@@ -957,13 +819,20 @@ mod tests {
             quiet_in_games: false,
             ..AppConfig::default()
         };
-        assert!(mgr.observe_batteries(&[battery(9)], &cfg, |_, _, _| true));
+        assert!(
+            mgr.notifications
+                .observe_batteries(&[battery(9)], &cfg, |_, _, _| true)
+        );
         cfg.low_battery_notify = false;
         let mut charging = battery(10);
         charging.status = ChargeStatus::Charging;
-        mgr.observe_batteries(&[charging], &cfg, |_, _, _| true);
+        mgr.notifications
+            .observe_batteries(&[charging], &cfg, |_, _, _| true);
         cfg.low_battery_notify = true;
-        assert!(mgr.observe_batteries(&[battery(9)], &cfg, |_, _, _| true));
+        assert!(
+            mgr.notifications
+                .observe_batteries(&[battery(9)], &cfg, |_, _, _| true)
+        );
     }
 
     #[test]
@@ -980,32 +849,50 @@ mod tests {
         };
         let mut dev = battery(70);
         dev.status = ChargeStatus::Charging;
-        assert!(!mgr.observe_batteries(&[dev.clone()], &cfg, |_, _, _| true));
+        assert!(
+            !mgr.notifications
+                .observe_batteries(&[dev.clone()], &cfg, |_, _, _| true)
+        );
 
         dev.percent = Some(80);
         let mut titles = Vec::new();
-        assert!(mgr.observe_batteries(&[dev.clone()], &cfg, |t, _, _| {
-            titles.push(t.to_string());
-            true
-        }));
+        assert!(
+            mgr.notifications
+                .observe_batteries(&[dev.clone()], &cfg, |t, _, _| {
+                    titles.push(t.to_string());
+                    true
+                })
+        );
         assert_eq!(titles.len(), 1);
         assert!(titles[0].contains("80%"));
 
         // Staying at 85% while still charging should not re-fire
         dev.percent = Some(85);
-        assert!(!mgr.observe_batteries(&[dev.clone()], &cfg, |_, _, _| true));
+        assert!(
+            !mgr.notifications
+                .observe_batteries(&[dev.clone()], &cfg, |_, _, _| true)
+        );
 
         // Discharging down to 74% rearms for the next charge cycle
         dev.status = ChargeStatus::Discharging;
         dev.percent = Some(74);
-        assert!(!mgr.observe_batteries(&[dev.clone()], &cfg, |_, _, _| true));
+        assert!(
+            !mgr.notifications
+                .observe_batteries(&[dev.clone()], &cfg, |_, _, _| true)
+        );
 
         dev.status = ChargeStatus::Charging;
         dev.percent = Some(78);
-        assert!(!mgr.observe_batteries(&[dev.clone()], &cfg, |_, _, _| true));
+        assert!(
+            !mgr.notifications
+                .observe_batteries(&[dev.clone()], &cfg, |_, _, _| true)
+        );
 
         dev.percent = Some(81);
-        assert!(mgr.observe_batteries(&[dev], &cfg, |_, _, _| true));
+        assert!(
+            mgr.notifications
+                .observe_batteries(&[dev], &cfg, |_, _, _| true)
+        );
     }
 
     #[test]
@@ -1172,6 +1059,40 @@ mod tests {
                 if let Some(prev) = seen.insert(id, format!("{name}({id})")) {
                     panic!("command ID collision: {id} used by both {prev} and {name}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn charge_target_jitter_does_not_repeat_until_rearmed() {
+        let mut alerts = notifications::BatteryNotifications::default();
+        let mut cfg = AppConfig {
+            connect_notify: false,
+            full_battery_notify: true,
+            quiet_in_games: false,
+            ..Default::default()
+        };
+        for target in [80, 90, 100] {
+            cfg.full_battery_target = target;
+            let mut dev = battery(target - 1);
+            for (pct, expected) in [
+                (target - 1, false),
+                (target, true),
+                (target - 1, false),
+                (target, false),
+                (target - 5, false),
+                (target, true),
+            ] {
+                dev.percent = Some(pct);
+                dev.status = if pct == 100 {
+                    ChargeStatus::Full
+                } else {
+                    ChargeStatus::Charging
+                };
+                assert_eq!(
+                    alerts.observe_batteries(std::slice::from_ref(&dev), &cfg, |_, _, _| true),
+                    expected
+                );
             }
         }
     }

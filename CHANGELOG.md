@@ -3,6 +3,17 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.21.3] - 2026-12-22
+
+### Fixed
+- JSON export cleanup now checks the last status.json written by the running instance. It preserves unrelated files and retries after temporary file locks.
+- Disabling Gamepad keeps the 8BitDo Retro 87 keyboard and Sony PULSE Explore headset available. Flydigi and MOJHON controllers are filtered before generic HID polling, and Bluetooth gamepads before GATT polling.
+- Bluetooth gamepad idle tracking starts a fresh interval after re-enabling the feature.
+- A five-point reset margin prevents repeated charge alerts when readings fluctuate around 80%, 90% or 100%.
+
+### Changed
+- Split the polling worker, JSON export, update UI and battery notifications into dedicated modules.
+
 ## [2.21.2] - 2026-12-22
 
 ### Added

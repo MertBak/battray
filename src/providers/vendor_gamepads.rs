@@ -351,6 +351,31 @@ fn read_mojhon(dev: &HidDeviceEntry) -> Option<(&'static str, Reading)> {
     None
 }
 
+enum Gamepad {
+    Mojhon,
+    Named(&'static str, fn(&HidDeviceEntry) -> Option<Reading>),
+}
+
+fn profile(dev: &HidDeviceEntry) -> Option<Gamepad> {
+    use Gamepad::Named;
+    Some(match (dev.vid, dev.pid) {
+        (0xE2B7, 0x122C) => Gamepad::Mojhon,
+        (0x3537, 0x100B) => Named("GameSir Cyclone 2", read_cyclone2),
+        (0x3537, pid) => Named(gamesir_g7_pro_name(pid)?, read_g7_pro),
+        (0x2DC8, pid) if !dev.product.to_ascii_lowercase().contains("retro 87") => {
+            Named(eight_bit_do_name(pid)?, read_8bitdo)
+        }
+        (0x37D7, 0x2401) => Named("Flydigi Vader 5 Pro", read_flydigi),
+        (0x37D7, 0x2501) => Named("Flydigi Apex 5", read_flydigi),
+        (0x37D7, 0x2502) => Named("Flydigi Apex 6", read_flydigi),
+        _ => return None,
+    })
+}
+
+pub(super) fn supports(dev: &HidDeviceEntry) -> bool {
+    profile(dev).is_some()
+}
+
 pub(super) fn poll(entries: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut seen = HashSet::new();
     let mut devices = Vec::new();
@@ -358,59 +383,12 @@ pub(super) fn poll(entries: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         if seen.contains(dev.physical_key()) {
             continue;
         }
-        if (dev.vid, dev.pid) == (0xE2B7, 0x122C) {
-            let Some((name, (percent, status, connection))) = read_mojhon(dev) else {
-                continue;
-            };
-            seen.insert(dev.physical_key());
-            devices.push(DeviceBattery {
-                id: dev.stable_id(format!("controller:{:04x}:{:04x}", dev.vid, dev.pid)),
-                name: name.into(),
-                kind: DeviceKind::Gamepad,
-                connection,
-                percent,
-                status,
-                container_id: dev.container_id.clone(),
-                eta_minutes: None,
-                since_charge_mins: None,
-                battery_parts: None,
-                history_points: Vec::new(),
-                last_seen: Instant::now(),
-            });
-            continue;
-        }
-        let (name, read) = match (dev.vid, dev.pid) {
-            (0x3537, 0x100B) => (
-                "GameSir Cyclone 2",
-                read_cyclone2 as fn(&HidDeviceEntry) -> Option<Reading>,
-            ),
-            (0x3537, pid) => {
-                let Some(name) = gamesir_g7_pro_name(pid) else {
-                    continue;
-                };
-                (name, read_g7_pro as fn(&HidDeviceEntry) -> Option<Reading>)
-            }
-            (0x2DC8, pid) if !dev.product.to_ascii_lowercase().contains("retro 87") => {
-                let Some(name) = eight_bit_do_name(pid) else {
-                    continue;
-                };
-                (name, read_8bitdo as fn(&HidDeviceEntry) -> Option<Reading>)
-            }
-            (0x37D7, 0x2401) => (
-                "Flydigi Vader 5 Pro",
-                read_flydigi as fn(&HidDeviceEntry) -> Option<Reading>,
-            ),
-            (0x37D7, 0x2501) => (
-                "Flydigi Apex 5",
-                read_flydigi as fn(&HidDeviceEntry) -> Option<Reading>,
-            ),
-            (0x37D7, 0x2502) => (
-                "Flydigi Apex 6",
-                read_flydigi as fn(&HidDeviceEntry) -> Option<Reading>,
-            ),
-            _ => continue,
+        let reading = match profile(dev) {
+            Some(Gamepad::Mojhon) => read_mojhon(dev),
+            Some(Gamepad::Named(name, read)) => read(dev).map(|value| (name, value)),
+            None => continue,
         };
-        let Some((percent, status, connection)) = read(dev) else {
+        let Some((name, (percent, status, connection))) = reading else {
             continue;
         };
         seen.insert(dev.physical_key());

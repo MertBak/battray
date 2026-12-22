@@ -152,23 +152,29 @@ fn read_ds4(dev: &HidDeviceEntry, is_bt: bool) -> Option<(Option<u8>, ChargeStat
     None
 }
 
+pub(super) fn controller_name(dev: &HidDeviceEntry) -> Option<&'static str> {
+    if dev.vid != SONY_VID {
+        return None;
+    }
+    Some(match dev.pid {
+        PID_DUALSENSE => "DualSense Wireless Controller",
+        PID_DUALSENSE_EDGE => "DualSense Edge",
+        PID_DUALSHOCK4_V1 | PID_DUALSHOCK4_V2 => "DualShock 4",
+        _ => return None,
+    })
+}
+
 pub fn poll_sony(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut seen_paths = HashSet::new();
 
     for dev in hid_devices {
-        if dev.vid != SONY_VID {
-            continue;
-        }
         // Only target the primary Gamepad HID collection (UsagePage 0x0001, Usage 0x0005)
         if dev.usage_page != 0x0001 || dev.usage != 0x0005 {
             continue;
         }
-        let default_name = match dev.pid {
-            PID_DUALSENSE => "DualSense Wireless Controller",
-            PID_DUALSENSE_EDGE => "DualSense Edge",
-            PID_DUALSHOCK4_V1 | PID_DUALSHOCK4_V2 => "DualShock 4",
-            _ => continue,
+        let Some(default_name) = controller_name(dev) else {
+            continue;
         };
         if !seen_paths.insert(dev.path_str.clone()) {
             continue;

@@ -10,21 +10,23 @@ mod history;
 mod i18n;
 mod icon;
 mod model;
+mod polling;
 mod popup;
 mod providers;
 mod rename_dialog;
 mod rustyfiles_sync;
+mod status_export;
 mod taskbar_bar;
 mod tray;
+mod update_ui;
 mod updater;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -66,14 +68,15 @@ use config::{
 };
 use diagnostics::HidReport;
 use hid_util::{HidDeviceEntry, enumerate_hid_devices};
-use history::DeviceStats;
 use i18n::{LangPref, set_lang_pref, tr};
-use model::{BatteryEta, ChargeStatus, DeviceBattery};
+use model::{ChargeStatus, DeviceBattery};
+use polling::{PollControl, ReportTarget, SharedPoll};
 use popup::{
     PopupWindow, WM_APP_POPUP_COMMAND, WM_APP_POPUP_DEVICE_ACTION, WM_APP_POPUP_PIN_DEVICE,
     WM_APP_POPUP_REFRESH, WM_APP_POPUP_TOGGLE_BAR,
 };
 use providers::DevicePoller;
+use status_export::{StatusExport, devices_to_json};
 use taskbar_bar::{
     TaskbarWidget, WM_APP_BAR_LEFT_CLICK, WM_APP_BAR_MIDDLE_CLICK, WM_APP_BAR_RIGHT_CLICK,
 };
@@ -121,7 +124,6 @@ const NIN_KEYSELECT: u32 = 0x0401;
 const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 const WM_CONTEXTMENU: u32 = 0x007B;
 const UPDATE_CHECK_INTERVAL_SECS: u64 = 21_600;
-const QUIET_GAME_POLL_MIN_SECS: u64 = 300;
 const TIMER_DEVCHANGE_DEBOUNCE: usize = 1;
 const TIMER_BAR_ANCHOR: usize = 2;
 const TIMER_BAR_SETTLE: usize = 3;
@@ -167,37 +169,12 @@ fn unix_now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-enum ReportTarget {
-    All,
-    Device(Box<DeviceBattery>),
-}
-
-struct PollControl {
-    interval_secs: u64,
-    refresh_now: bool,
-    stop: bool,
-    history: Option<Arc<Mutex<history::BatteryHistory>>>,
-    show_system_battery: bool,
-    quiet_in_games: bool,
-    probe_unknown_devices: bool,
-    latest_devices: Vec<DeviceBattery>,
-    latest_stats: HashMap<String, DeviceStats>,
-    latest_time: String,
-    legacy_ids: Vec<(String, String)>,
-    report_requested: Option<ReportTarget>,
-    paused_devices: HashMap<String, String>,
-    disabled_providers: HashSet<String>,
-    last_wake_refresh: Option<Instant>,
-    wake_due: Option<Instant>,
-    report: Option<(Vec<DeviceBattery>, HidReport)>,
-}
-
 struct AppState {
     config: AppConfig,
     tray: TrayManager,
     popup: Option<PopupWindow>,
     bar: Option<TaskbarWidget>,
-    shared: Arc<(Mutex<PollControl>, Condvar)>,
+    shared: SharedPoll,
     update_slot: Arc<Mutex<Option<(bool, UpdateCheckResult)>>>,
     available_update: Option<UpdateInfo>,
     install_slot: Arc<Mutex<Option<InstallResult>>>,
@@ -212,47 +189,13 @@ struct AppState {
     last_balloon_release_url: Option<String>,
     last_poll_completed: Instant,
     bt_idle: providers::bluetooth::BtGamepadIdleTracker,
-    last_exported_json: Option<String>,
-    status_export_removed: bool,
+    status_export: StatusExport,
 }
 
 struct HostState {
     app: RefCell<AppState>,
     pending: RefCell<Vec<(u32, WPARAM, LPARAM)>>,
     taskbar_created: u32,
-}
-
-fn should_auto_install_update(
-    auto_check: bool,
-    auto_install: bool,
-    settings_open: bool,
-    game_active: bool,
-    busy: bool,
-    available_tag: Option<&str>,
-    failed_tag: Option<&str>,
-) -> bool {
-    let Some(tag) = available_tag else {
-        return false;
-    };
-    auto_check && auto_install && !settings_open && !game_active && !busy && failed_tag != Some(tag)
-}
-
-fn effective_poll_interval_secs(
-    interval_secs: u64,
-    quiet_in_games: bool,
-    game_active: bool,
-) -> u64 {
-    let base = interval_secs.max(10);
-    if quiet_in_games && game_active {
-        base.max(QUIET_GAME_POLL_MIN_SECS)
-    } else {
-        base
-    }
-}
-
-fn next_wake_deadline(last: Option<Instant>, pending: Option<Instant>, now: Instant) -> Instant {
-    let due = last.map_or(now, |last| now.max(last + Duration::from_secs(2)));
-    pending.map_or(due, |pending| pending.min(due))
 }
 
 fn should_hide_tray_icons(
@@ -285,160 +228,10 @@ fn bar_devices_for(visible: &[DeviceBattery], config: &AppConfig) -> Vec<DeviceB
 }
 
 impl AppState {
-    fn start_update_check(&mut self, hwnd: HWND, manual: bool, delay_secs: u64) {
-        if self.update_checking || self.update_installing {
-            return;
-        }
-        self.update_checking = true;
-        self.apply_latest_to_ui();
-        let slot = Arc::clone(&self.update_slot);
-        let hwnd_raw = hwnd as usize;
-        thread::spawn(move || {
-            if delay_secs > 0 {
-                thread::sleep(Duration::from_secs(delay_secs));
-            }
-            let result = check_for_update();
-            if let Ok(mut guard) = slot.lock() {
-                *guard = Some((manual, result));
-            }
-            unsafe {
-                PostMessageW(hwnd_raw as HWND, WM_APP_UPDATE_RESULT, 0, 0);
-            }
-        });
-    }
-
-    fn handle_update_result(&mut self, hwnd: HWND) {
-        self.update_checking = false;
-        let payload = self
-            .update_slot
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.take());
-        let Some((manual, result)) = payload else {
-            return;
-        };
-
-        let s = tr();
-        match result {
-            UpdateCheckResult::UpdateAvailable(info) => {
-                self.config.last_update_check_unix = unix_now_secs();
-                self.save_config();
-                let title = format!("{} ({})", s.update_avail_title, info.tag);
-                self.update_retry_at = None;
-                let will_auto_install = !manual && self.can_auto_install_tag(&info.tag);
-                if manual {
-                    if let Some(popup) = &mut self.popup {
-                        popup.show_settings();
-                    }
-                } else if !will_auto_install
-                    && !(self.config.quiet_in_games && taskbar_bar::is_fullscreen_game_active())
-                {
-                    self.last_balloon_release_url = Some(info.release_url.clone());
-                    self.tray.show_info_balloon(&title, s.update_avail_body);
-                }
-                self.available_update = Some(info);
-            }
-            UpdateCheckResult::UpToDate { current, .. } => {
-                self.config.last_update_check_unix = unix_now_secs();
-                self.save_config();
-                self.update_retry_at = None;
-                self.available_update = None;
-                if manual {
-                    self.last_balloon_release_url = None;
-                    let body = format!("{} (v{}).", s.update_uptodate_body, current);
-                    self.tray.show_info_balloon(s.update_uptodate_title, &body);
-                }
-            }
-            UpdateCheckResult::Failed => {
-                self.update_retry_at = Some(Instant::now() + Duration::from_secs(900));
-                if manual {
-                    self.last_balloon_release_url = None;
-                    self.tray
-                        .show_info_balloon(s.update_failed_title, s.update_failed_body);
-                }
-            }
-        }
-        self.apply_latest_to_ui();
-        if !manual {
-            self.maybe_auto_install_update(hwnd);
-        }
-    }
-
-    fn can_auto_install_tag(&self, tag: &str) -> bool {
-        let popup_open = self
-            .popup
-            .as_ref()
-            .is_some_and(PopupWindow::is_open_or_animating);
-        should_auto_install_update(
-            self.config.auto_check_updates,
-            self.config.auto_install_updates,
-            popup_open,
-            false,
-            self.update_checking || self.update_installing,
-            Some(tag),
-            self.auto_install_failed_tag.as_deref(),
-        ) && !taskbar_bar::is_fullscreen_game_active()
-    }
-
-    fn maybe_auto_install_update(&mut self, hwnd: HWND) {
-        let Some(tag) = self.available_update.as_ref().map(|u| u.tag.clone()) else {
-            return;
-        };
-        if self.can_auto_install_tag(&tag) {
-            self.start_install_update(hwnd);
-        }
-    }
-    fn start_install_update(&mut self, hwnd: HWND) {
-        if self.update_checking || self.update_installing {
-            return;
-        }
-        let Some(info) = self.available_update.clone() else {
-            return;
-        };
-        self.update_installing = true;
-        self.apply_latest_to_ui();
-        let slot = Arc::clone(&self.install_slot);
-        let hwnd_raw = hwnd as usize;
-        thread::spawn(move || {
-            let result = install_update(&info);
-            if let Ok(mut guard) = slot.lock() {
-                *guard = Some(result);
-            }
-            unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_SELF_UPDATE_DONE, 0, 0) };
-        });
-    }
-
-    fn finish_install_update(&mut self, hwnd: HWND) {
-        self.update_installing = false;
-        let result = self
-            .install_slot
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.take());
-        if let Some(InstallResult::Restarting(handoff)) = result
-            && handoff.commit()
-        {
-            self.handle_command(hwnd, CMD_EXIT, None);
-        } else {
-            self.auto_install_failed_tag = self.available_update.as_ref().map(|u| u.tag.clone());
-            let s = tr();
-            self.last_balloon_release_url = None;
-            self.tray
-                .show_info_balloon(s.update_install_failed_title, s.update_install_failed_body);
-            self.apply_latest_to_ui();
-        }
-    }
-
     fn sync_poll_control(&self, refresh_now: bool) {
         let (lock, cv) = &*self.shared;
         if let Ok(mut ctrl) = lock.lock() {
-            ctrl.interval_secs = self.config.poll_interval_secs;
-            ctrl.show_system_battery = self.config.show_system_battery;
-            ctrl.quiet_in_games = self.config.quiet_in_games;
-            ctrl.probe_unknown_devices = self.config.probe_unknown_devices;
-            ctrl.paused_devices.clone_from(&self.config.paused_devices);
-            ctrl.disabled_providers
-                .clone_from(&self.config.disabled_providers);
+            ctrl.apply_config(&self.config);
             if refresh_now {
                 ctrl.refresh_now = true;
             }
@@ -565,18 +358,6 @@ impl AppState {
         )
     }
 
-    fn acknowledge_update_ready(&mut self) {
-        let has_entry_point = self.tray.has_visible_icons()
-            || self.hotkey_registered
-            || self.bar.as_ref().is_some_and(TaskbarWidget::is_visible);
-        if self.popup.is_some()
-            && has_entry_point
-            && let Some(token) = self.update_ready_token.take()
-        {
-            signal_update_ready(&token);
-        }
-    }
-
     fn set_hotkey_registration(&mut self, hwnd: HWND, requested: bool) {
         self.hotkey_registered = sync_global_hotkey(hwnd, requested);
         if requested && !self.hotkey_registered {
@@ -660,13 +441,14 @@ impl AppState {
             .filter(|d| !self.config.hidden_devices.contains(&d.id))
             .collect();
 
-        update_status_export(
-            &visible,
-            &updated,
-            self.config.export_status_json && updated != "--:--:--",
-            &mut self.last_exported_json,
-            &mut self.status_export_removed,
-        );
+        if !self.config.export_status_json {
+            self.status_export.clear();
+        } else if updated != "--:--:--"
+            && let Some(path) = config::config_path()
+        {
+            self.status_export
+                .publish(path.with_file_name("status.json"), &visible, &updated);
+        }
         if let Some(ref mut bar) = self.bar {
             let bar_devs = bar_devices_for(&visible, &self.config);
             bar.update(&self.config, &bar_devs);
@@ -872,92 +654,6 @@ fn sync_global_hotkey(hwnd: HWND, enabled: bool) -> bool {
                 MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
                 VK_B,
             ) != 0
-    }
-}
-
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-pub(crate) fn devices_to_json(devices: &[DeviceBattery], updated: &str) -> String {
-    let mut out = String::from("{\n");
-    out.push_str(&format!(
-        "  \"version\": \"{}\",\n",
-        json_escape(updater::current_version())
-    ));
-    out.push_str(&format!("  \"updated\": \"{}\",\n", json_escape(updated)));
-    out.push_str("  \"devices\": [");
-    for (i, d) in devices.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push('\n');
-        let pct_str = d
-            .percent
-            .map(|p| p.to_string())
-            .unwrap_or_else(|| "null".to_string());
-        let (eta_str, eta_kind_str) = match d.eta_minutes {
-            Some(BatteryEta::Measured(m)) => (m.to_string(), "\"measured\""),
-            Some(BatteryEta::Estimated(m)) => (m.to_string(), "\"estimated\""),
-            None => ("null".to_string(), "null"),
-        };
-        let since_str = d
-            .since_charge_mins
-            .map(|m| m.to_string())
-            .unwrap_or_else(|| "null".to_string());
-        out.push_str(&format!(
-            "    {{\"id\": \"{}\", \"name\": \"{}\", \"kind\": \"{:?}\", \"connection\": \"{}\", \"percent\": {}, \"status\": \"{:?}\", \"eta_minutes\": {}, \"eta_type\": {}, \"since_charge_minutes\": {}}}",
-            json_escape(&d.id),
-            json_escape(&d.name),
-            d.kind,
-            json_escape(d.connection.label()),
-            pct_str,
-            d.status,
-            eta_str,
-            eta_kind_str,
-            since_str
-        ));
-    }
-    if !devices.is_empty() {
-        out.push('\n');
-    }
-    out.push_str("  ]\n}\n");
-    out
-}
-
-fn update_status_export(
-    devices: &[DeviceBattery],
-    updated: &str,
-    enabled: bool,
-    last_json: &mut Option<String>,
-    removed: &mut bool,
-) {
-    let Some(path) = config::config_path().map(|path| path.with_file_name("status.json")) else {
-        return;
-    };
-    if enabled {
-        let json = devices_to_json(devices, updated);
-        if last_json.as_deref() != Some(json.as_str())
-            && config::write_atomic(&path, json.as_bytes()).is_ok()
-        {
-            *last_json = Some(json);
-            *removed = false;
-        }
-    } else if last_json.take().is_some() || !*removed {
-        let _ = std::fs::remove_file(path);
-        *removed = true;
     }
 }
 
@@ -1172,28 +868,7 @@ fn main() {
     ensure_default_autostart(&mut config);
     set_lang_pref(config.language);
 
-    let shared = Arc::new((
-        Mutex::new(PollControl {
-            interval_secs: config.poll_interval_secs,
-            refresh_now: true,
-            stop: false,
-            history: None,
-            show_system_battery: config.show_system_battery,
-            quiet_in_games: config.quiet_in_games,
-            probe_unknown_devices: config.probe_unknown_devices,
-            latest_devices: Vec::new(),
-            latest_stats: HashMap::new(),
-            latest_time: String::from("--:--:--"),
-            legacy_ids: Vec::new(),
-            report_requested: None,
-            paused_devices: config.paused_devices.clone(),
-            disabled_providers: config.disabled_providers.clone(),
-            last_wake_refresh: None,
-            wake_due: None,
-            report: None,
-        }),
-        Condvar::new(),
-    ));
+    let shared = PollControl::new_shared(&config);
 
     unsafe {
         let hinst = GetModuleHandleW(null());
@@ -1302,8 +977,7 @@ fn main() {
             last_balloon_release_url: startup_release_url,
             last_poll_completed: Instant::now() - Duration::from_secs(60),
             bt_idle: providers::bluetooth::BtGamepadIdleTracker::new(),
-            last_exported_json: None,
-            status_export_removed: false,
+            status_export: StatusExport::default(),
         };
 
         if version_changed || app.config.autostart_initialized != was_initialized {
@@ -1344,158 +1018,8 @@ fn main() {
         // Lightweight anchor check timer (handles tray width shifts, DPI/theme updates, Explorer restarts)
         SetTimer(hwnd, TIMER_BAR_ANCHOR, 500, None);
 
-        // Wait on the condition variable between polls and wake deadlines
-        let worker_shared = Arc::clone(&shared);
         let poll_stop = Arc::new(AtomicBool::new(false));
-        let worker_stop = Arc::clone(&poll_stop);
-        let hwnd_raw = hwnd as usize;
-        let worker = thread::spawn(move || {
-            crate::hid_util::set_poll_stop(worker_stop);
-            let history = history::BatteryHistory::load();
-            let mut warn_history = history.is_ephemeral();
-            let mut poller = DevicePoller::new(history);
-            if let Ok(mut ctrl) = worker_shared.0.lock() {
-                ctrl.history = Some(poller.history_handle());
-            }
-            let mut watchers = providers::wake_events::Watchers::default();
-            let weak = Arc::downgrade(&worker_shared);
-            let wake: Arc<dyn Fn(&HidDeviceEntry) + Send + Sync> = Arc::new(move |hid| {
-                let Some(shared) = weak.upgrade() else {
-                    return;
-                };
-                let (lock, cv) = &*shared;
-                if let Ok(mut ctrl) = lock.lock() {
-                    let blocked = ctrl.paused_devices.keys().map(String::as_str).collect();
-                    if !ctrl.stop && !providers::paused_hid(&blocked, hid.physical_key()) {
-                        ctrl.wake_due = Some(next_wake_deadline(
-                            ctrl.last_wake_refresh,
-                            ctrl.wake_due,
-                            Instant::now(),
-                        ));
-                        cv.notify_all();
-                    }
-                }
-            });
-            loop {
-                let (include_sys, probe_unknown, paused, disabled, report_requested) = {
-                    let (lock, _) = &*worker_shared;
-                    let Ok(mut ctrl) = lock.lock() else { break };
-                    if ctrl.stop {
-                        break;
-                    }
-                    ctrl.refresh_now = false;
-                    if ctrl.wake_due.take().is_some() {
-                        ctrl.last_wake_refresh = Some(Instant::now());
-                    }
-                    (
-                        ctrl.show_system_battery,
-                        ctrl.probe_unknown_devices,
-                        ctrl.paused_devices.clone(),
-                        ctrl.disabled_providers.clone(),
-                        ctrl.report_requested.take(),
-                    )
-                };
-                let (mut devices, report) = if let Some(target) = report_requested {
-                    let (devices, mut report) = diagnostics::capture(|| {
-                        poller.poll_all_with_flags(include_sys, probe_unknown, &paused, &disabled)
-                    });
-                    let reported_devices = match target {
-                        ReportTarget::All => devices.clone(),
-                        ReportTarget::Device(target) => {
-                            report.scope_to(&target);
-                            vec![
-                                devices
-                                    .iter()
-                                    .find(|dev| dev.id == target.id)
-                                    .cloned()
-                                    .unwrap_or(*target),
-                            ]
-                        }
-                    };
-                    (devices, Some((reported_devices, report)))
-                } else {
-                    (
-                        poller.poll_all_with_flags(include_sys, probe_unknown, &paused, &disabled),
-                        None,
-                    )
-                };
-                if crate::hid_util::poll_stopped() {
-                    break;
-                }
-                watchers.reconcile(poller.take_wake_inventory(), Arc::clone(&wake));
-                let report_ready = report.is_some();
-                let stats = poller.latest_stats();
-                let legacy_ids = poller.latest_legacy_ids();
-                let ts = local_time_hms();
-                {
-                    let (lock, _) = &*worker_shared;
-                    if let Ok(mut ctrl) = lock.lock() {
-                        if ctrl.stop {
-                            break;
-                        }
-                        if let Some(report) = report {
-                            ctrl.report = Some(report);
-                        }
-                        for dev in &mut devices {
-                            if ctrl.paused_devices.contains_key(&dev.id) {
-                                dev.status = ChargeStatus::Paused;
-                            }
-                        }
-                        ctrl.latest_devices = devices;
-                        ctrl.latest_stats = stats;
-                        ctrl.latest_time = ts;
-                        ctrl.legacy_ids = legacy_ids;
-                    }
-                }
-                if PostMessageW(
-                    hwnd_raw as HWND,
-                    WM_APP_POLL_DONE,
-                    usize::from(warn_history),
-                    0,
-                ) != 0
-                {
-                    warn_history = false;
-                }
-                if report_ready {
-                    PostMessageW(hwnd_raw as HWND, WM_APP_DEVICE_REPORT, 0, 0);
-                }
-
-                let (lock, cv) = &*worker_shared;
-                let Ok(mut ctrl) = lock.lock() else { break };
-                let started_waiting = Instant::now();
-                while !ctrl.stop && !ctrl.refresh_now {
-                    let base_secs = ctrl.interval_secs.max(10);
-                    let game_active = ctrl.quiet_in_games
-                        && base_secs < QUIET_GAME_POLL_MIN_SECS
-                        && taskbar_bar::is_fullscreen_game_active();
-                    let eff_secs =
-                        effective_poll_interval_secs(base_secs, ctrl.quiet_in_games, game_active);
-                    let periodic = started_waiting + Duration::from_secs(eff_secs);
-                    let deadline = ctrl.wake_due.map_or(periodic, |wake| wake.min(periodic));
-                    let now = Instant::now();
-                    if now >= deadline {
-                        break;
-                    }
-                    let mut wait = deadline - now;
-                    if eff_secs > base_secs {
-                        wait = wait.min(Duration::from_secs(30));
-                    }
-                    let (next, _) = match cv.wait_timeout(ctrl, wait) {
-                        Ok(pair) => pair,
-                        Err(poisoned) => {
-                            ctrl = poisoned.into_inner().0;
-                            break;
-                        }
-                    };
-                    ctrl = next;
-                }
-                if ctrl.stop {
-                    break;
-                }
-            }
-            poller.flush_history();
-            drop(watchers);
-        });
+        let worker = polling::spawn(hwnd, Arc::clone(&shared), Arc::clone(&poll_stop));
 
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -1504,9 +1028,7 @@ fn main() {
         }
 
         poll_stop.store(true, Ordering::Relaxed);
-        let mut exit_json = None;
-        let mut exit_removed = false;
-        update_status_export(&[], "", false, &mut exit_json, &mut exit_removed);
+        host.app.borrow_mut().status_export.clear();
         sync_global_hotkey(hwnd, false);
         KillTimer(hwnd, TIMER_BAR_ANCHOR);
         KillTimer(hwnd, TIMER_BAR_SETTLE);
@@ -1515,29 +1037,7 @@ fn main() {
             UnhookWinEvent(win_hook);
         }
 
-        {
-            let (lock, cv) = &*shared;
-            if let Ok(mut ctrl) = lock.lock() {
-                ctrl.stop = true;
-                cv.notify_all();
-            }
-        }
-        // Driver calls can outlive cancellation. Give the worker time to flush
-        // normally, but don't let a stuck device keep the entire process alive.
-        let shutdown_deadline = Instant::now() + Duration::from_secs(2);
-        while !worker.is_finished() && Instant::now() < shutdown_deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
-        if worker.is_finished() {
-            let _ = worker.join();
-        } else {
-            let history = shared.0.lock().ok().and_then(|ctrl| ctrl.history.clone());
-            if let Some(history) = history
-                && let Ok(mut history) = history.try_lock()
-            {
-                history.save_if_needed(unix_now_secs(), true);
-            }
-        }
+        polling::shutdown(&shared, worker);
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         let mut app = host.app.borrow_mut();
@@ -1838,22 +1338,18 @@ fn dispatch_host_message(
                         .collect::<Vec<_>>();
                     app.tray.sync(&visible, &app.config, hide_icons, false);
                 }
-                if app.config.bt_idle_disconnect_mins > 0
+                let idle_mins = app.config.bt_idle_disconnect_mins;
+                let track_gamepad = idle_mins > 0
                     && !app.config.disabled_providers.contains("bluetooth")
-                {
-                    let has_bt_gamepad = app.has_active_bt_gamepad();
-                    if app
-                        .bt_idle
-                        .tick(app.config.bt_idle_disconnect_mins, has_bt_gamepad)
-                    {
-                        std::thread::spawn(|| {
-                            for (_name, addr) in
-                                providers::bluetooth::connected_bt_gamepad_addresses()
-                            {
-                                providers::bluetooth::disconnect_bt_device(addr);
-                            }
-                        });
-                    }
+                    && !app.config.disabled_providers.contains("controllers")
+                    && app.has_active_bt_gamepad();
+                if app.bt_idle.tick(idle_mins, track_gamepad) {
+                    std::thread::spawn(|| {
+                        for (_name, addr) in providers::bluetooth::connected_bt_gamepad_addresses()
+                        {
+                            providers::bluetooth::disconnect_bt_device(addr);
+                        }
+                    });
                 }
                 app.acknowledge_update_ready();
                 app.maybe_auto_install_update(hwnd);
@@ -1911,90 +1407,6 @@ mod tests {
     }
 
     #[test]
-    fn auto_install_update_respects_opt_in_guards_and_failed_tag() {
-        assert!(should_auto_install_update(
-            true,
-            true,
-            false,
-            false,
-            false,
-            Some("v2.21.0"),
-            None
-        ));
-        assert!(!should_auto_install_update(
-            false,
-            true,
-            false,
-            false,
-            false,
-            Some("v2.21.0"),
-            None
-        ));
-        assert!(!should_auto_install_update(
-            true,
-            false,
-            false,
-            false,
-            false,
-            Some("v2.21.0"),
-            None
-        ));
-        assert!(!should_auto_install_update(
-            true,
-            true,
-            true,
-            false,
-            false,
-            Some("v2.21.0"),
-            None
-        ));
-        assert!(!should_auto_install_update(
-            true,
-            true,
-            false,
-            true,
-            false,
-            Some("v2.21.0"),
-            None
-        ));
-        assert!(!should_auto_install_update(
-            true,
-            true,
-            false,
-            false,
-            true,
-            Some("v2.21.0"),
-            None
-        ));
-        assert!(!should_auto_install_update(
-            true,
-            true,
-            false,
-            false,
-            false,
-            Some("v2.21.0"),
-            Some("v2.21.0")
-        ));
-        assert!(should_auto_install_update(
-            true,
-            true,
-            false,
-            false,
-            false,
-            Some("v2.21.1"),
-            Some("v2.21.0")
-        ));
-    }
-
-    #[test]
-    fn quiet_game_polling_slows_only_while_fullscreen_game_is_active() {
-        assert_eq!(effective_poll_interval_secs(30, true, true), 300);
-        assert_eq!(effective_poll_interval_secs(30, true, false), 30);
-        assert_eq!(effective_poll_interval_secs(30, false, true), 30);
-        assert_eq!(effective_poll_interval_secs(600, true, true), 600);
-    }
-
-    #[test]
     fn widget_only_mode_keeps_an_accessible_entry_point() {
         let mut config = AppConfig {
             hide_tray_icons: true,
@@ -2005,18 +1417,6 @@ mod tests {
         assert!(should_hide_tray_icons(&config, false, true));
         config.hide_tray_icons = false;
         assert!(!should_hide_tray_icons(&config, true, true));
-    }
-
-    #[test]
-    fn wake_during_cooldown_schedules_a_followup_poll() {
-        let first = Instant::now();
-        let second = first + Duration::from_millis(500);
-        let due = next_wake_deadline(Some(first), None, second);
-        assert_eq!(due, first + Duration::from_secs(2));
-        assert_eq!(
-            next_wake_deadline(Some(first), Some(due), second + Duration::from_millis(500)),
-            due
-        );
     }
 
     #[test]
@@ -2114,29 +1514,5 @@ mod tests {
             .map(|d| d.id)
             .collect();
         assert_eq!(ids, vec!["low", "chg"]);
-    }
-
-    #[test]
-    fn serializes_devices_to_valid_json() {
-        let devs = vec![DeviceBattery {
-            id: "razer:00c1".into(),
-            name: "Razer \"Viper\" V3 Pro".into(),
-            kind: DeviceKind::Mouse,
-            connection: ConnectionType::Wireless24G,
-            percent: Some(54),
-            status: ChargeStatus::Discharging,
-            container_id: None,
-            eta_minutes: Some(BatteryEta::Measured(2400)),
-            since_charge_mins: Some(120),
-            battery_parts: None,
-            history_points: vec![56, 55, 54],
-            last_seen: Instant::now(),
-        }];
-        let json = devices_to_json(&devs, "16:25:00");
-        assert!(json.contains("\"version\":"));
-        assert!(json.contains("\"Razer \\\"Viper\\\" V3 Pro\""));
-        assert!(json.contains("\"eta_minutes\": 2400"));
-        assert!(json.contains("\"eta_type\": \"measured\""));
-        assert!(json.contains("\"since_charge_minutes\": 120"));
     }
 }

@@ -219,6 +219,9 @@ fn hid_entry_disabled(dev: &crate::hid_util::HidDeviceEntry, disabled: &HashSet<
             return true;
         }
     }
+    if disabled.contains("controllers") && controllers::is_gamepad(dev) {
+        return true;
+    }
     match dev.vid {
         0x1532 => disabled.contains("razer"),
         0x046D => disabled.contains("logitech"),
@@ -226,7 +229,6 @@ fn hid_entry_disabled(dev: &crate::hid_util::HidDeviceEntry, disabled: &HashSet<
         0x1038 => disabled.contains("steelseries"),
         0x1B1C => disabled.contains("corsair"),
         0x03F0 | 0x0951 => disabled.contains("hyperx"),
-        0x054C | 0x057E | 0x2DC8 | 0x3537 => disabled.contains("controllers"),
         _ => false,
     }
 }
@@ -434,10 +436,7 @@ impl DevicePoller {
         }
         if !disabled_providers.contains("bluetooth") {
             let skip_gamepads = disabled_providers.contains("controllers");
-            for bt in bluetooth::poll_bluetooth(blocked) {
-                if skip_gamepads && bt.kind == DeviceKind::Gamepad {
-                    continue;
-                }
+            for bt in bluetooth::poll_bluetooth(blocked, skip_gamepads) {
                 if bt.status == ChargeStatus::Disconnected
                     && bt.container_id.as_deref().is_none_or(|id| {
                         !self
@@ -981,5 +980,68 @@ mod tests {
             &HashSet::from([omni_kb_paused.as_str()]),
             "omni-cid"
         ));
+    }
+
+    fn hid_fixture(vid: u16, pid: u16, product: &str) -> crate::hid_util::HidDeviceEntry {
+        crate::hid_util::HidDeviceEntry {
+            path: vec![0],
+            path_str: "USB".into(),
+            vid,
+            pid,
+            usage_page: 0xFFA0,
+            usage: 1,
+            input_len: 64,
+            output_len: 64,
+            feature_len: 64,
+            product: product.into(),
+            container_id: None,
+        }
+    }
+
+    #[test]
+    fn gamepad_off_keeps_retro87_keyboard_on_usb_and_receiver() {
+        let disabled = HashSet::from(["controllers".to_string()]);
+        for pid in [0x2028, 0x202E] {
+            let keyboard = hid_fixture(0x2DC8, pid, "8BitDo Retro 87");
+            assert!(oem::claims_collection(&keyboard));
+            assert!(!hid_entry_disabled(&keyboard, &disabled));
+        }
+        let controller = hid_fixture(0x2DC8, 0x202E, "8BitDo Ultimate 3-mode");
+        assert!(hid_entry_disabled(&controller, &disabled));
+    }
+
+    #[test]
+    fn gamepad_off_keeps_sony_pulse_explore() {
+        let mut headset = hid_fixture(0x054C, 0x0ECC, "Sony PULSE Explore");
+        headset.usage_page = 0xFF01;
+        headset.usage = 0x20;
+        assert!(oem::claims_collection(&headset));
+        assert!(!hid_entry_disabled(
+            &headset,
+            &HashSet::from(["controllers".to_string()])
+        ));
+    }
+
+    #[test]
+    fn gamepad_off_filters_controller_models_before_hid_fallback() {
+        let disabled = HashSet::from(["controllers".to_string()]);
+        for (vid, pid) in [
+            (0x37D7, 0x2401),
+            (0x37D7, 0x2501),
+            (0x37D7, 0x2502),
+            (0xE2B7, 0x122C),
+            (0x3537, 0x103E),
+            (0x3537, 0x100B),
+            (0x057E, 0x2009),
+            (0x054C, 0x0CE6),
+        ] {
+            let dev = hid_fixture(vid, pid, "Receiver");
+            assert!(!hid_entry_disabled(&dev, &HashSet::new()));
+            assert!(hid_entry_disabled(&dev, &disabled), "{vid:04X}:{pid:04X}");
+        }
+        let mut generic = hid_fixture(0x1234, 0x0001, "Generic gamepad");
+        generic.usage_page = 1;
+        generic.usage = 5;
+        assert!(hid_entry_disabled(&generic, &disabled));
     }
 }

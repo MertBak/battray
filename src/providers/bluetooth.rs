@@ -480,6 +480,17 @@ struct BtContainerGroup {
     is_system_adapter: bool,
 }
 
+impl BtContainerGroup {
+    fn is_gamepad(&self) -> bool {
+        let name = self
+            .primary_name
+            .as_deref()
+            .or(self.fallback_name.as_deref())
+            .unwrap_or_default();
+        classify_bt_device(name, self.cod, self.has_audio_node) == DeviceKind::Gamepad
+    }
+}
+
 fn classic_address(instance: &str) -> Option<u64> {
     let token = instance.strip_prefix("BTHENUM\\DEV_")?.split('\\').next()?;
     if token.len() != 12 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -489,7 +500,10 @@ fn classic_address(instance: &str) -> Option<u64> {
     (address != 0).then_some(address)
 }
 
-pub fn poll_bluetooth(blocked: &std::collections::HashSet<&str>) -> Vec<DeviceBattery> {
+pub fn poll_bluetooth(
+    blocked: &std::collections::HashSet<&str>,
+    skip_gamepads: bool,
+) -> Vec<DeviceBattery> {
     let mut groups: HashMap<String, BtContainerGroup> = HashMap::new();
 
     unsafe {
@@ -608,6 +622,10 @@ pub fn poll_bluetooth(blocked: &std::collections::HashSet<&str>) -> Vec<DeviceBa
         SetupDiDestroyDeviceInfoList(dev_info);
     }
 
+    // Filter before opening GATT or RFCOMM handles.
+    if skip_gamepads {
+        groups.retain(|_, group| !group.is_gamepad());
+    }
     let need_gatt: std::collections::HashSet<String> = groups
         .values()
         .filter(|g| {
@@ -910,7 +928,7 @@ const GAMEPAD_IDLE_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::f
 
 /// Tracks gamepad input activity so idle Bluetooth controllers can be disconnected to save battery.
 pub struct BtGamepadIdleTracker {
-    last_fingerprint: u64,
+    last_fingerprint: Option<u64>,
     last_activity: Instant,
     last_sample: Option<Instant>,
     last_disconnect: Option<Instant>,
@@ -925,7 +943,7 @@ impl Default for BtGamepadIdleTracker {
 impl BtGamepadIdleTracker {
     pub fn new() -> Self {
         Self {
-            last_fingerprint: 0,
+            last_fingerprint: None,
             last_activity: Instant::now(),
             last_sample: None,
             last_disconnect: None,
@@ -933,10 +951,24 @@ impl BtGamepadIdleTracker {
     }
 
     pub fn tick(&mut self, idle_mins: u8, has_bt_gamepad: bool) -> bool {
-        let now = Instant::now();
+        self.tick_at(
+            idle_mins,
+            has_bt_gamepad,
+            sample_gamepad_fingerprint,
+            Instant::now(),
+        )
+    }
+
+    fn tick_at(
+        &mut self,
+        idle_mins: u8,
+        has_bt_gamepad: bool,
+        sample: impl FnOnce() -> u64,
+        now: Instant,
+    ) -> bool {
         if idle_mins == 0 || !has_bt_gamepad {
             self.last_sample = None;
-            self.last_activity = now;
+            self.last_fingerprint = None;
             return false;
         }
         if self
@@ -946,24 +978,9 @@ impl BtGamepadIdleTracker {
             return false;
         }
         self.last_sample = Some(now);
-        let fp = sample_gamepad_fingerprint();
-        self.tick_at(idle_mins, has_bt_gamepad, fp, now)
-    }
-
-    pub(crate) fn tick_at(
-        &mut self,
-        idle_mins: u8,
-        has_bt_gamepad: bool,
-        fingerprint: u64,
-        now: Instant,
-    ) -> bool {
-        if idle_mins == 0 || !has_bt_gamepad {
-            self.last_fingerprint = fingerprint;
-            self.last_activity = now;
-            return false;
-        }
-        if fingerprint != self.last_fingerprint {
-            self.last_fingerprint = fingerprint;
+        let fingerprint = sample();
+        if self.last_fingerprint != Some(fingerprint) {
+            self.last_fingerprint = Some(fingerprint);
             self.last_activity = now;
             return false;
         }
@@ -1044,14 +1061,28 @@ mod tests {
 
         let mut trk = BtGamepadIdleTracker::new();
         let t0 = Instant::now();
-        assert!(!trk.tick_at(15, false, 1, t0));
-        assert!(!trk.tick_at(15, true, 1, t0 + std::time::Duration::from_secs(600)));
+        assert!(!trk.tick_at(15, false, || 1, t0));
+        assert!(!trk.tick_at(15, true, || 1, t0 + std::time::Duration::from_secs(600)));
         // Input change resets idle timer
-        assert!(!trk.tick_at(15, true, 2, t0 + std::time::Duration::from_secs(890)));
-        assert!(!trk.tick_at(15, true, 2, t0 + std::time::Duration::from_secs(1500)));
+        assert!(!trk.tick_at(15, true, || 2, t0 + std::time::Duration::from_secs(890)));
+        assert!(!trk.tick_at(15, true, || 2, t0 + std::time::Duration::from_secs(1500)));
         // Triggers once 15 full minutes pass with unchanged input
-        assert!(trk.tick_at(15, true, 2, t0 + std::time::Duration::from_secs(1795)));
+        assert!(trk.tick_at(15, true, || 2, t0 + std::time::Duration::from_secs(1795)));
         // Cooldown prevents repeated fire
-        assert!(!trk.tick_at(15, true, 2, t0 + std::time::Duration::from_secs(1810)));
+        assert!(!trk.tick_at(15, true, || 2, t0 + std::time::Duration::from_secs(1810)));
+    }
+
+    #[test]
+    fn idle_timer_starts_fresh_after_reenabling_with_unchanged_input() {
+        let mut tracker = BtGamepadIdleTracker::new();
+        let start = Instant::now();
+        let at = |secs| start + std::time::Duration::from_secs(secs);
+        assert!(!tracker.tick_at(15, true, || 42, start));
+        assert!(!tracker.tick_at(0, true, || panic!("disabled"), at(2)));
+        assert!(!tracker.tick_at(15, true, || 42, at(1000)));
+        assert!(!tracker.tick_at(15, true, || 42, at(1895)));
+        assert!(tracker.tick_at(15, true, || 42, at(1900)));
+        assert!(!tracker.tick_at(15, false, || panic!("disconnected"), at(2000)));
+        assert!(!tracker.tick_at(15, true, || 42, at(3000)));
     }
 }
