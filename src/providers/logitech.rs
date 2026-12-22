@@ -154,6 +154,7 @@ fn classify_hidpp10_register_reply(resp: &[u8], n: usize, reg: u8, param0: u8) -
 
 fn hidpp10_read_long_register(
     handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
     report_id: u8,
     report_len: usize,
     reg: u8,
@@ -163,29 +164,44 @@ fn hidpp10_read_long_register(
     if report_id != 0x11 || report_len < 20 {
         return None;
     }
-    let mut req = vec![0u8; report_len];
-    req[0] = 0x11;
-    req[1] = 0xFF;
-    req[2] = HIDPP10_GET_LONG_REGISTER;
-    req[3] = reg;
-    req[4] = param0;
-    req[5] = param1;
-    handle.flush_queue();
-    if !handle.write_overlapped(&req, 150) {
-        return None;
-    }
+    // Prefer sending the 7-byte (0x10) request on the sibling short collection when
+    // available (HID++ 1.0 GET_LONG_REGISTER 0x83 is defined as a short request with
+    // a 20-byte reply), falling back to a padded 0x11 request on the long handle.
+    let candidates: Vec<(&HidHandle, u8, usize)> = if let Some(sh) = short_handle {
+        vec![(sh, 0x10, 7), (handle, 0x11, report_len)]
+    } else {
+        vec![(handle, 0x11, report_len)]
+    };
     let mut resp = vec![0u8; report_len.max(20)];
-    let deadline = Instant::now() + Duration::from_millis(200);
-    for _ in 0..8 {
-        let remaining = deadline.checked_duration_since(Instant::now())?;
-        let n = handle.read_overlapped(&mut resp, remaining.as_millis().max(1) as u32)?;
-        match classify_hidpp10_register_reply(&resp, n, reg, param0) {
-            ReplyMatch::Reply => {
-                resp.truncate(n);
-                return Some(resp);
+    for (tx_handle, req_id, req_len) in candidates {
+        let mut req = vec![0u8; req_len];
+        req[0] = req_id;
+        req[1] = 0xFF;
+        req[2] = HIDPP10_GET_LONG_REGISTER;
+        req[3] = reg;
+        req[4] = param0;
+        req[5] = param1;
+        handle.flush_queue();
+        if !tx_handle.write_overlapped(&req, 60) {
+            continue;
+        }
+        let deadline = Instant::now() + Duration::from_millis(60);
+        for _ in 0..8 {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let Some(n) = handle.read_overlapped(&mut resp, remaining.as_millis().max(1) as u32)
+            else {
+                break;
+            };
+            match classify_hidpp10_register_reply(&resp, n, reg, param0) {
+                ReplyMatch::Reply => {
+                    resp.truncate(n);
+                    return Some(resp);
+                }
+                ReplyMatch::Error(_) => return None,
+                ReplyMatch::Other => continue,
             }
-            ReplyMatch::Error(_) => return None,
-            ReplyMatch::Other => continue,
         }
     }
     None
@@ -234,21 +250,31 @@ fn parse_bolt_pairing_info(resp: &[u8]) -> Option<DeviceKind> {
     Some(decode_hidpp10_device_type(resp[5] & 0x0F).unwrap_or(DeviceKind::Mouse))
 }
 
-fn parse_bolt_device_name(resp: &[u8]) -> Option<String> {
+fn parse_bolt_name_chunk(resp: &[u8]) -> Option<(usize, &[u8])> {
     if resp.len() < 8 {
         return None;
     }
-    let len = (resp[6] as usize).min(resp.len().saturating_sub(7)).min(13);
-    let mut slice = &resp[7..7 + len];
-    if let Some(nul) = slice.iter().position(|&b| b == 0) {
-        slice = &slice[..nul];
-    }
-    let s = String::from_utf8_lossy(slice).trim().to_string();
+    let total_len = resp[6] as usize;
+    let max_chunk = resp.len().saturating_sub(7).min(13);
+    let slice = &resp[7..7 + max_chunk];
+    let slice = match slice.iter().position(|&b| b == 0) {
+        Some(nul) => &slice[..nul],
+        None => slice,
+    };
+    Some((total_len, slice))
+}
+
+#[cfg(test)]
+fn parse_bolt_device_name(resp: &[u8]) -> Option<String> {
+    let (total_len, chunk) = parse_bolt_name_chunk(resp)?;
+    let take = total_len.min(chunk.len());
+    let s = String::from_utf8_lossy(&chunk[..take]).trim().to_string();
     (!s.is_empty()).then_some(s)
 }
 
 fn read_receiver_paired_slot(
     handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
     pid: u16,
     report_id: u8,
     report_len: usize,
@@ -260,6 +286,7 @@ fn read_receiver_paired_slot(
     if pid == LOGI_BOLT_PID {
         let info = hidpp10_read_long_register(
             handle,
+            short_handle,
             report_id,
             report_len,
             HIDPP10_REG_PAIRING_INFO,
@@ -267,19 +294,43 @@ fn read_receiver_paired_slot(
             0,
         )?;
         let kind = parse_bolt_pairing_info(&info)?;
-        let name = hidpp10_read_long_register(
-            handle,
-            report_id,
-            report_len,
-            HIDPP10_REG_PAIRING_INFO,
-            0x60 + dev_idx,
-            0x01,
-        )
-        .and_then(|r| parse_bolt_device_name(&r));
-        Some((name, kind))
+        let mut name_bytes = Vec::new();
+        let mut offset = 1u8;
+        for _ in 0..4 {
+            let Some(resp) = hidpp10_read_long_register(
+                handle,
+                short_handle,
+                report_id,
+                report_len,
+                HIDPP10_REG_PAIRING_INFO,
+                0x60 + dev_idx,
+                offset,
+            ) else {
+                break;
+            };
+            let Some((total_len, chunk)) = parse_bolt_name_chunk(&resp) else {
+                break;
+            };
+            if chunk.is_empty() {
+                break;
+            }
+            let remaining = total_len.saturating_sub(name_bytes.len());
+            if remaining == 0 {
+                break;
+            }
+            let take = chunk.len().min(remaining);
+            name_bytes.extend_from_slice(&chunk[..take]);
+            if name_bytes.len() >= total_len || name_bytes.len() >= 52 {
+                break;
+            }
+            offset = (name_bytes.len() + 1) as u8;
+        }
+        let name = String::from_utf8_lossy(&name_bytes).trim().to_string();
+        Some(((!name.is_empty()).then_some(name), kind))
     } else {
         let info = hidpp10_read_long_register(
             handle,
+            short_handle,
             report_id,
             report_len,
             HIDPP10_REG_PAIRING_INFO,
@@ -289,6 +340,7 @@ fn read_receiver_paired_slot(
         let kind = parse_unifying_pairing_info(&info)?;
         let name = hidpp10_read_long_register(
             handle,
+            short_handle,
             report_id,
             report_len,
             HIDPP10_REG_PAIRING_INFO,
@@ -685,6 +737,10 @@ pub struct LogitechCache {
 }
 
 impl LogitechCache {
+    pub fn clear(&mut self) {
+        self.known.clear();
+    }
+
     pub fn retain_connected(&mut self, hid_devices: &[HidDeviceEntry]) {
         let active: HashSet<&str> = select_logitech_collections(hid_devices)
             .into_iter()
@@ -748,7 +804,9 @@ pub fn poll_logitech_cached(
     let mut emitted_slots: HashSet<(String, u8)> = HashSet::new();
     let mut probed_phys_keys: Vec<String> = Vec::new();
 
-    for (dev, report_id, report_len) in select_logitech_collections(hid_devices) {
+    let collections = select_logitech_collections(hid_devices);
+    for (dev, report_id, report_len) in &collections {
+        let (report_id, report_len) = (*report_id, *report_len);
         let key = (dev.pid, dev.physical_key());
         if seen.contains(&key) {
             continue;
@@ -762,6 +820,12 @@ pub fn poll_logitech_cached(
         let Some(handle) = HidHandle::open_rw_overlapped(&dev.path) else {
             continue;
         };
+        let short_handle = collections
+            .iter()
+            .find(|(other, rid, rlen)| {
+                *rid == 0x10 && *rlen == 7 && other.physical_key() == phys_key
+            })
+            .and_then(|(other, _, _)| HidHandle::open_rw_overlapped(&other.path));
 
         let base_name = if !dev.product.is_empty() {
             dev.product.clone()
@@ -769,6 +833,7 @@ pub fn poll_logitech_cached(
             format!("Logitech ({:04X})", dev.pid)
         };
         let mut found_any = false;
+        let mut saw_receiver_reply = false;
         let bluetooth = is_direct_bluetooth_device(dev);
         let connection = if bluetooth {
             ConnectionType::Bluetooth
@@ -837,6 +902,7 @@ pub fn poll_logitech_cached(
                     let id_idx = if bluetooth { 0xFF } else { dev_idx };
                     if let Some(cached) = cache.known.get(&(phys_key.clone(), id_idx)) {
                         found_any = true;
+                        saw_receiver_reply = true;
                         emitted_slots.insert((phys_key.clone(), id_idx));
                         out.push(DeviceBattery {
                             id: cached.id.clone(),
@@ -855,34 +921,53 @@ pub fn poll_logitech_cached(
                         if dev_idx == 0xFF || bluetooth {
                             break;
                         }
-                    } else if !bluetooth
-                        && let Some((paired_name, paired_kind)) = read_receiver_paired_slot(
-                            &handle, dev.pid, report_id, report_len, dev_idx,
-                        )
-                    {
-                        found_any = true;
-                        emitted_slots.insert((phys_key.clone(), id_idx));
-                        out.push(DeviceBattery {
-                            id: dev.stable_id(format!("logitech:{:04x}:{id_idx}", dev.pid)),
-                            kind: paired_kind,
-                            name: resolve_slot_name(&base_name, paired_name, id_idx),
-                            connection,
-                            percent: None,
-                            status: ChargeStatus::Sleeping,
-                            container_id: dev.container_id.clone(),
-                            eta_minutes: None,
-                            since_charge_mins: None,
-                            battery_parts: None,
-                            history_points: Vec::new(),
-                            last_seen: Instant::now(),
-                        });
+                    } else if !bluetooth {
+                        saw_receiver_reply = true;
+                        if let Some((paired_name, paired_kind)) = read_receiver_paired_slot(
+                            &handle,
+                            short_handle.as_ref(),
+                            dev.pid,
+                            report_id,
+                            report_len,
+                            dev_idx,
+                        ) {
+                            found_any = true;
+                            let stable_id =
+                                dev.stable_id(format!("logitech:{:04x}:{id_idx}", dev.pid));
+                            let slot_name = resolve_slot_name(&base_name, paired_name, id_idx);
+                            cache.known.insert(
+                                (phys_key.clone(), id_idx),
+                                CachedLogiSlot {
+                                    id: stable_id.clone(),
+                                    name: slot_name.clone(),
+                                    kind: paired_kind,
+                                    connection,
+                                    container_id: dev.container_id.clone(),
+                                },
+                            );
+                            emitted_slots.insert((phys_key.clone(), id_idx));
+                            out.push(DeviceBattery {
+                                id: stable_id,
+                                kind: paired_kind,
+                                name: slot_name,
+                                connection,
+                                percent: None,
+                                status: ChargeStatus::Sleeping,
+                                container_id: dev.container_id.clone(),
+                                eta_minutes: None,
+                                since_charge_mins: None,
+                                battery_parts: None,
+                                history_points: Vec::new(),
+                                last_seen: Instant::now(),
+                            });
+                        }
                     }
                 }
                 HidppBatteryProbe::Absent => {}
             }
         }
 
-        if found_any {
+        if found_any || saw_receiver_reply {
             seen.insert(key);
         } else if report_len == 20
             && let Some((pct, status)) = read_legacy_headset_battery(&handle, dev.pid)
@@ -1266,6 +1351,32 @@ mod tests {
             parse_bolt_device_name(&bolt_name).as_deref(),
             Some("MX Master")
         );
+
+        let chunk1 = reply(&[
+            0x11, 0xFF, 0x83, 0xB5, 0x61, 0x01, 14, b'M', b'X', b' ', b'A', b'n', b'y', b'w', b'h',
+            b'e', b'r', b'e', b' ', b'3',
+        ]);
+        let chunk2 = reply(&[0x11, 0xFF, 0x83, 0xB5, 0x61, 0x0E, 14, b'S', 0]);
+        let mut assembled = Vec::new();
+        for resp in [&chunk1, &chunk2] {
+            let (total, bytes) = parse_bolt_name_chunk(resp).unwrap();
+            let take = bytes.len().min(total.saturating_sub(assembled.len()));
+            assembled.extend_from_slice(&bytes[..take]);
+        }
+        assert_eq!(String::from_utf8(assembled).unwrap(), "MX Anywhere 3S");
+
+        let chunk1 = reply(&[
+            0x11, 0xFF, 0x83, 0xB5, 0x62, 0x01, 16, b'S', b'i', b'g', b'n', b'a', b't', b'u', b'r',
+            b'e', b' ', b'M', b'6', b'5',
+        ]);
+        let chunk2 = reply(&[0x11, 0xFF, 0x83, 0xB5, 0x62, 0x0E, 16, b'0', b' ', b'L', 0]);
+        let mut assembled = Vec::new();
+        for resp in [&chunk1, &chunk2] {
+            let (total, bytes) = parse_bolt_name_chunk(resp).unwrap();
+            let take = bytes.len().min(total.saturating_sub(assembled.len()));
+            assembled.extend_from_slice(&bytes[..take]);
+        }
+        assert_eq!(String::from_utf8(assembled).unwrap(), "Signature M650 L");
     }
 
     #[test]

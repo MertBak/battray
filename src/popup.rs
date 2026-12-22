@@ -33,12 +33,13 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     GWL_EXSTYLE, GWLP_USERDATA, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowLongW,
-    IDC_ARROW, IDC_HAND, IsWindow, LWA_ALPHA, LoadCursorW, MoveWindow, PostMessageW,
+    IDC_ARROW, IDC_HAND, IsWindow, KillTimer, LWA_ALPHA, LoadCursorW, MoveWindow, PostMessageW,
     RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetCursor,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowLongW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowLongW,
     SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WNDCLASSW,
     WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -86,6 +87,7 @@ const VK_ESCAPE: usize = 0x1B;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_TIMER: u32 = 0x0113;
 const POPUP_MOTION_TIMER: usize = 103;
+const POPUP_PIN_TIMER: usize = 104;
 
 pub const WM_APP_POPUP_REFRESH: u32 = 0x8000 + 20;
 pub const WM_APP_POPUP_TOGGLE_BAR: u32 = 0x8000 + 21;
@@ -512,6 +514,7 @@ struct PopupState {
     anchor_top: Option<bool>,
     setting_hits: Vec<HitBox>,
     clicked_pin_ids: VecDeque<String>,
+    pending_pin_id: Option<String>,
     device_actions: VecDeque<(u32, String)>,
     scroll_y: i32,
     max_scroll_y: i32,
@@ -692,10 +695,19 @@ fn charge_progress(start: Option<Instant>) -> Option<f32> {
     start.map(|start| (start.elapsed().as_secs_f32() / 1.25).fract())
 }
 
+fn cancel_pending_pin(hwnd: HWND, state: &mut PopupState) {
+    if state.pending_pin_id.take().is_some() {
+        unsafe {
+            KillTimer(hwnd, POPUP_PIN_TIMER);
+        }
+    }
+}
+
 fn begin_close(hwnd: HWND, state: &mut PopupState) {
     if !state.visible {
         return;
     }
+    cancel_pending_pin(hwnd, state);
     state.visible = false;
     state.last_hidden_at = Instant::now();
     state.motion_started = None;
@@ -917,6 +929,7 @@ impl PopupWindow {
                 anchor_top: None,
                 setting_hits: Vec::new(),
                 clicked_pin_ids: VecDeque::new(),
+                pending_pin_id: None,
                 device_actions: VecDeque::new(),
                 scroll_y: 0,
                 max_scroll_y: 0,
@@ -1025,9 +1038,9 @@ impl PopupWindow {
         self.show();
     }
 
-    pub fn is_settings_open(&self) -> bool {
+    pub fn is_open_or_animating(&self) -> bool {
         let st = self.inner.state.borrow();
-        st.visible && st.view == PopupView::Settings
+        st.visible || st.slide.is_some()
     }
 
     fn show(&mut self) {
@@ -1403,6 +1416,19 @@ unsafe extern "system" fn popup_wnd_proc(
         tick_popup_motion(hwnd, state_cell);
         return 0;
     }
+    if msg == WM_TIMER && wparam == POPUP_PIN_TIMER {
+        if let Ok(mut state) = state_cell.try_borrow_mut() {
+            unsafe {
+                KillTimer(hwnd, POPUP_PIN_TIMER);
+            }
+            if let Some(id) = state.pending_pin_id.take()
+                && unsafe { PostMessageW(state.owner_hwnd, WM_APP_POPUP_PIN_DEVICE, 0, 0) } != 0
+            {
+                state.clicked_pin_ids.push_back(id);
+            }
+        }
+        return 0;
+    }
     if msg == WM_APP_POPUP_MOTION {
         // Always clear pending even if state is temporarily borrowed so animations never wedge.
         inner.pacer_pending.store(false, Ordering::Release);
@@ -1487,6 +1513,7 @@ unsafe extern "system" fn popup_wnd_proc(
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             if let HoverTarget::Card(idx) = hit_test(state, x, y) {
+                cancel_pending_pin(hwnd, state);
                 post_device_action(state, idx, CMD_DEV_RENAME_BASE);
                 hide_immediately(hwnd, state);
             }
@@ -1539,11 +1566,17 @@ unsafe extern "system" fn popup_wnd_proc(
                     }
                 }
                 HoverTarget::Card(idx) => {
-                    if let Some(id) = state.card_hits.get(idx).map(|c| c.device_id.clone())
-                        && unsafe { PostMessageW(state.owner_hwnd, WM_APP_POPUP_PIN_DEVICE, 0, 0) }
-                            != 0
-                    {
-                        state.clicked_pin_ids.push_back(id);
+                    if let Some(id) = state.card_hits.get(idx).map(|c| c.device_id.clone()) {
+                        cancel_pending_pin(hwnd, state);
+                        let delay_ms = unsafe { GetDoubleClickTime() }.clamp(150, 500);
+                        if unsafe { SetTimer(hwnd, POPUP_PIN_TIMER, delay_ms, None) } != 0 {
+                            state.pending_pin_id = Some(id);
+                        } else if unsafe {
+                            PostMessageW(state.owner_hwnd, WM_APP_POPUP_PIN_DEVICE, 0, 0)
+                        } != 0
+                        {
+                            state.clicked_pin_ids.push_back(id);
+                        }
                     }
                 }
                 HoverTarget::SettingItem(idx) => {
@@ -1599,6 +1632,7 @@ fn switch_view(hwnd: HWND, state: &mut PopupState, view: PopupView) {
 }
 
 fn hide_immediately(hwnd: HWND, state: &mut PopupState) {
+    cancel_pending_pin(hwnd, state);
     state.visible = false;
     state.last_hidden_at = Instant::now();
     state.slide = None;
@@ -2346,6 +2380,7 @@ mod tests {
             anchor_top: None,
             setting_hits: Vec::new(),
             clicked_pin_ids: VecDeque::new(),
+            pending_pin_id: None,
             device_actions: VecDeque::new(),
             scroll_y: 0,
             max_scroll_y: 0,
@@ -2935,6 +2970,19 @@ mod tests {
                 assert!(
                     width <= 56,
                     "tone label {label:?} needs {width}px (> 56px inside 64px pill)"
+                );
+            }
+            for (kind, label, max_w) in [
+                ("btn_browse", s.btn_browse, 56),
+                ("monitor_primary", s.monitor_primary, 48),
+                ("monitor_all", s.monitor_all, 48),
+                ("lang_auto_short", s.lang_auto_short, 48),
+            ] {
+                let width =
+                    gdi_text_width(crate::font::DEFAULT_FACE, 11, FW_SEMIBOLD as i32, label);
+                assert!(
+                    width <= max_w,
+                    "{kind} label {label:?} needs {width}px (> {max_w}px)"
                 );
             }
         }

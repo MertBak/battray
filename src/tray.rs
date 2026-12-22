@@ -1031,4 +1031,148 @@ mod tests {
         let tpl_arg = format_cmd_c_template_arg("notify.exe --dev \"{device}\"", &dev, 15);
         assert_eq!(tpl_arg, "\"notify.exe --dev \"Mouse  calcwhoamioutPATH\"\"");
     }
+
+    #[test]
+    fn all_command_ids_and_ranges_are_strictly_disjoint() {
+        let singles: &[(&str, u32)] = &[
+            ("CMD_REFRESH", CMD_REFRESH),
+            ("CMD_TOGGLE_BAR", CMD_TOGGLE_BAR),
+            ("CMD_TOGGLE_MULTI", CMD_TOGGLE_MULTI),
+            ("CMD_TOGGLE_NOTIFY", CMD_TOGGLE_NOTIFY),
+            ("CMD_OPEN_SETTINGS", CMD_OPEN_SETTINGS),
+            ("CMD_TOGGLE_FULL_NOTIFY", CMD_TOGGLE_FULL_NOTIFY),
+            ("CMD_TOGGLE_QUIET_GAMES", CMD_TOGGLE_QUIET_GAMES),
+            ("CMD_OPEN_UPDATE", CMD_OPEN_UPDATE),
+            ("CMD_LOW_THRESH_10", CMD_LOW_THRESH_10),
+            ("CMD_LOW_THRESH_15", CMD_LOW_THRESH_15),
+            ("CMD_LOW_THRESH_20", CMD_LOW_THRESH_20),
+            ("CMD_LOW_THRESH_30", CMD_LOW_THRESH_30),
+            ("CMD_POS_RIGHT", CMD_POS_RIGHT),
+            ("CMD_POS_LEFT", CMD_POS_LEFT),
+            ("CMD_STYLE_FULL", CMD_STYLE_FULL),
+            ("CMD_STYLE_COMPACT", CMD_STYLE_COMPACT),
+            ("CMD_STYLE_PERCENT", CMD_STYLE_PERCENT),
+            ("CMD_STYLE_RING", CMD_STYLE_RING),
+            ("CMD_TOGGLE_AUTOSTART", CMD_TOGGLE_AUTOSTART),
+            ("CMD_CHECK_UPDATES", CMD_CHECK_UPDATES),
+            ("CMD_UNPIN", CMD_UNPIN),
+            ("CMD_INTERVAL_30", CMD_INTERVAL_30),
+            ("CMD_INTERVAL_60", CMD_INTERVAL_60),
+            ("CMD_INTERVAL_180", CMD_INTERVAL_180),
+            ("CMD_INTERVAL_300", CMD_INTERVAL_300),
+            ("CMD_TOGGLE_GLASS", CMD_TOGGLE_GLASS),
+            ("CMD_REPORT_DEVICE", CMD_REPORT_DEVICE),
+            ("CMD_TOGGLE_MONOCHROME", CMD_TOGGLE_MONOCHROME),
+            ("CMD_TOGGLE_SOUND", CMD_TOGGLE_SOUND),
+            ("CMD_TOGGLE_HOTKEY", CMD_TOGGLE_HOTKEY),
+            ("CMD_TOGGLE_EXPORT_JSON", CMD_TOGGLE_EXPORT_JSON),
+            ("CMD_TOGGLE_HIDE_SLEEPING", CMD_TOGGLE_HIDE_SLEEPING),
+            ("CMD_LANG_AUTO", CMD_LANG_AUTO),
+            ("CMD_LANG_TR", CMD_LANG_TR),
+            ("CMD_LANG_EN", CMD_LANG_EN),
+            ("CMD_LANG_DE", CMD_LANG_DE),
+            ("CMD_LANG_ES", CMD_LANG_ES),
+            ("CMD_LANG_RU", CMD_LANG_RU),
+            ("CMD_LANG_JA", CMD_LANG_JA),
+            ("CMD_LANG_ZH", CMD_LANG_ZH),
+            ("CMD_LANG_FR", CMD_LANG_FR),
+            ("CMD_LANG_KO", CMD_LANG_KO),
+            ("CMD_LANG_PT", CMD_LANG_PT),
+            ("CMD_LANG_PL", CMD_LANG_PL),
+            ("CMD_THEME_AUTO", CMD_THEME_AUTO),
+            ("CMD_THEME_DARK", CMD_THEME_DARK),
+            ("CMD_THEME_LIGHT", CMD_THEME_LIGHT),
+            ("CMD_THEME_OLED", CMD_THEME_OLED),
+            ("CMD_ACCENT_AUTO", CMD_ACCENT_AUTO),
+            ("CMD_ACCENT_CYAN", CMD_ACCENT_CYAN),
+            ("CMD_ACCENT_PURPLE", CMD_ACCENT_PURPLE),
+            ("CMD_ACCENT_GREEN", CMD_ACCENT_GREEN),
+            ("CMD_ACCENT_ORANGE", CMD_ACCENT_ORANGE),
+            ("CMD_ACCENT_ROSE", CMD_ACCENT_ROSE),
+            ("CMD_SCALE_SMALL", CMD_SCALE_SMALL),
+            ("CMD_SCALE_NORMAL", CMD_SCALE_NORMAL),
+            ("CMD_SCALE_LARGE", CMD_SCALE_LARGE),
+            ("CMD_TOGGLE_BAR_PILL", CMD_TOGGLE_BAR_PILL),
+            ("CMD_TOGGLE_CONNECT_NOTIFY", CMD_TOGGLE_CONNECT_NOTIFY),
+            ("CMD_TOGGLE_REPEAT_CRITICAL", CMD_TOGGLE_REPEAT_CRITICAL),
+            ("CMD_PICK_SOUND", CMD_PICK_SOUND),
+            ("CMD_CLEAR_SOUND", CMD_CLEAR_SOUND),
+            ("CMD_EXIT", CMD_EXIT),
+            ("CMD_EXPORT_CONFIG", CMD_EXPORT_CONFIG),
+            ("CMD_IMPORT_CONFIG", CMD_IMPORT_CONFIG),
+            ("CMD_TOGGLE_SYS_BATTERY", CMD_TOGGLE_SYS_BATTERY),
+            ("CMD_TOGGLE_AUTO_UPDATE", CMD_TOGGLE_AUTO_UPDATE),
+            ("CMD_OFFSET_M50", CMD_OFFSET_M50),
+            ("CMD_OFFSET_M10", CMD_OFFSET_M10),
+            ("CMD_OFFSET_0", CMD_OFFSET_0),
+            ("CMD_OFFSET_P10", CMD_OFFSET_P10),
+            ("CMD_OFFSET_P50", CMD_OFFSET_P50),
+            ("CMD_TEST_NOTIFY", CMD_TEST_NOTIFY),
+            ("CMD_UNHIDE_ALL_DEVICES", CMD_UNHIDE_ALL_DEVICES),
+            ("CMD_FONT_CHOOSE", CMD_FONT_CHOOSE),
+            ("CMD_TOGGLE_HIDE_DISCONNECTED", CMD_TOGGLE_HIDE_DISCONNECTED),
+            ("CMD_TOGGLE_HIDE_TRAY", CMD_TOGGLE_HIDE_TRAY),
+            ("CMD_ANIM_SYSTEM", CMD_ANIM_SYSTEM),
+            ("CMD_ANIM_ON", CMD_ANIM_ON),
+            ("CMD_ANIM_OFF", CMD_ANIM_OFF),
+            ("CMD_FULL_TARGET_80", CMD_FULL_TARGET_80),
+            ("CMD_FULL_TARGET_90", CMD_FULL_TARGET_90),
+            ("CMD_FULL_TARGET_100", CMD_FULL_TARGET_100),
+            (
+                "CMD_TOGGLE_ONLY_LOW_CHARGING_BAR",
+                CMD_TOGGLE_ONLY_LOW_CHARGING_BAR,
+            ),
+            ("CMD_PICK_LOW_CMD", CMD_PICK_LOW_CMD),
+            ("CMD_CLEAR_LOW_CMD", CMD_CLEAR_LOW_CMD),
+            ("CMD_TOGGLE_BRAND_COLORS", CMD_TOGGLE_BRAND_COLORS),
+            ("CMD_MONITOR_ALL", CMD_MONITOR_ALL),
+            ("CMD_TOGGLE_PROBE_UNKNOWN", CMD_TOGGLE_PROBE_UNKNOWN),
+            ("CMD_BT_IDLE_0", CMD_BT_IDLE_0),
+            ("CMD_BT_IDLE_15", CMD_BT_IDLE_15),
+            ("CMD_BT_IDLE_30", CMD_BT_IDLE_30),
+            ("CMD_BT_IDLE_60", CMD_BT_IDLE_60),
+            ("CMD_TONE_AUTO", CMD_TONE_AUTO),
+            ("CMD_TONE_WHITE", CMD_TONE_WHITE),
+            ("CMD_TONE_BLACK", CMD_TONE_BLACK),
+            ("CMD_TOGGLE_THIN_RING", CMD_TOGGLE_THIN_RING),
+            ("CMD_TOGGLE_AUTO_INSTALL", CMD_TOGGLE_AUTO_INSTALL),
+            ("CMD_REPORT_SELECTED_DEVICE", CMD_REPORT_SELECTED_DEVICE),
+            ("CMD_PAUSE_DEVICE_POLL", CMD_PAUSE_DEVICE_POLL),
+        ];
+        let ranges: &[(&str, u32, u32)] = &[
+            ("CMD_MONITOR", CMD_MONITOR_BASE, CMD_MONITOR_MAX),
+            ("CMD_FONT_PRESET", CMD_FONT_PRESET_BASE, CMD_FONT_PRESET_MAX),
+            (
+                "CMD_TOGGLE_PROVIDER",
+                CMD_TOGGLE_PROVIDER_BASE,
+                CMD_TOGGLE_PROVIDER_MAX,
+            ),
+            (
+                "CMD_TOGGLE_DEVICE",
+                CMD_TOGGLE_DEVICE_BASE,
+                CMD_TOGGLE_DEVICE_MAX,
+            ),
+            ("CMD_DEV_UP", CMD_DEV_UP_BASE, CMD_DEV_UP_MAX),
+            ("CMD_DEV_DOWN", CMD_DEV_DOWN_BASE, CMD_DEV_DOWN_MAX),
+            ("CMD_DEV_RENAME", CMD_DEV_RENAME_BASE, CMD_DEV_RENAME_MAX),
+            ("CMD_DEV_THRESH", CMD_DEV_THRESH_BASE, CMD_DEV_THRESH_MAX),
+            ("CMD_DEV_ICON", CMD_DEV_ICON_BASE, CMD_DEV_ICON_MAX),
+            ("CMD_DEV_HIDE", CMD_DEV_HIDE_BASE, CMD_DEV_HIDE_MAX),
+        ];
+        let mut seen: HashMap<u32, String> = HashMap::new();
+        for &(name, id) in singles {
+            assert_ne!(id, 0, "{name} must be non-zero");
+            if let Some(prev) = seen.insert(id, name.to_string()) {
+                panic!("command ID collision: {id} used by both {prev} and {name}");
+            }
+        }
+        for &(name, base, max) in ranges {
+            assert!(base <= max, "{name} base > max");
+            for id in base..=max {
+                if let Some(prev) = seen.insert(id, format!("{name}({id})")) {
+                    panic!("command ID collision: {id} used by both {prev} and {name}");
+                }
+            }
+        }
+    }
 }

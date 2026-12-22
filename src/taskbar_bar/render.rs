@@ -1114,7 +1114,7 @@ fn paint_vertical_chips(canvas: &mut Canvas, state: &mut BarState, layout: &BarL
             let rcy = r.top as f32 + avail_h as f32 * 0.5;
             let rad = (avail_w.min(avail_h) as f32 * 0.40).max(8.0);
             let thick = if state.thin_ring {
-                (1.25 * sf).max(1.25)
+                (1.25 * (layout.dpi as f32 / 96.0) * sf).max(1.25)
             } else {
                 (s(2) as f32 * sf).max(2.0)
             };
@@ -1304,7 +1304,7 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
             };
             let rad = (avail_h as f32 * 0.39).max(8.0);
             let thick = if state.thin_ring {
-                (1.25 * sf).max(1.25)
+                (1.25 * (layout.dpi as f32 / 96.0) * sf).max(1.25)
             } else {
                 (s(2) as f32 * sf).max(2.0)
             };

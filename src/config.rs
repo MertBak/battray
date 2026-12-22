@@ -399,7 +399,13 @@ pub fn apply_user_device_prefs(devices: &mut [DeviceBattery], cfg: &AppConfig) {
 }
 
 fn dir_is_writable(dir: &std::path::Path) -> bool {
-    let probe = dir.join(format!(".battray-write-probe-{}.tmp", std::process::id()));
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static PROBE_SEQ: AtomicU32 = AtomicU32::new(0);
+    let seq = PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(
+        ".battray-write-probe-{}-{seq}.tmp",
+        std::process::id()
+    ));
     let created = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1272,6 +1278,9 @@ pub fn is_dev_build_path(path: &str) -> bool {
 /// executable path up to date if the user moves `battray.exe` while autostart is enabled.
 /// Once initialized, manually disabling autostart from the menu is always respected.
 pub fn ensure_default_autostart(cfg: &mut AppConfig) {
+    if is_portable_mode() {
+        return;
+    }
     if let Ok(exe) = std::env::current_exe()
         && is_dev_build_path(&exe.to_string_lossy())
     {
@@ -1958,5 +1967,18 @@ mod tests {
         assert!(parsed.disabled_providers.contains("corsair"));
         assert!(!parsed.disabled_providers.contains("unknown_brand"));
         assert_eq!(parsed.disabled_providers.len(), 2);
+    }
+
+    #[test]
+    fn dir_is_writable_repeated_calls_succeed_without_leftovers() {
+        let dir =
+            std::env::temp_dir().join(format!("battray-writable-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(dir_is_writable(&dir));
+        assert!(dir_is_writable(&dir));
+        let leftovers = fs::read_dir(&dir).unwrap().count();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(leftovers, 0);
     }
 }

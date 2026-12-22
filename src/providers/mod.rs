@@ -124,7 +124,7 @@ fn deduplicate_physical_devices(devices: Vec<DeviceBattery>) -> Vec<DeviceBatter
 /// Hide an asleep 2.4 GHz receiver slot (no live reading) when the same physical
 /// multi-host device (e.g. Easy-Switch MX Keys S) is actively connected over Bluetooth.
 fn drop_sleeping_dongle_duplicates_of_active_bt(devices: &mut Vec<DeviceBattery>) {
-    let active_bt: HashSet<(DeviceKind, String)> = devices
+    let active_bt: Vec<(DeviceKind, String)> = devices
         .iter()
         .filter(|d| d.connection == ConnectionType::Bluetooth && !d.is_inactive())
         .map(|d| (d.kind, normalize_device_name(&d.name)))
@@ -134,10 +134,22 @@ fn drop_sleeping_dongle_duplicates_of_active_bt(devices: &mut Vec<DeviceBattery>
         return;
     }
     devices.retain(|d| {
-        !(d.connection == ConnectionType::Wireless24G
+        if !(d.connection == ConnectionType::Wireless24G
             && d.status == ChargeStatus::Sleeping
-            && d.percent.is_none()
-            && active_bt.contains(&(d.kind, normalize_device_name(&d.name))))
+            && d.percent.is_none())
+        {
+            return true;
+        }
+        let dongle_name = normalize_device_name(&d.name);
+        if dongle_name.is_empty() {
+            return true;
+        }
+        !active_bt.iter().any(|(bt_kind, bt_name)| {
+            let kind_ok = *bt_kind == d.kind || *bt_kind == DeviceKind::Bluetooth;
+            let exact = *bt_name == dongle_name;
+            let truncated = dongle_name.len() >= 10 && bt_name.starts_with(dongle_name.as_str());
+            kind_ok && (exact || truncated)
+        })
     });
 }
 
@@ -194,11 +206,20 @@ fn assign_physical_ids(devices: &mut [DeviceBattery]) -> Vec<(String, String)> {
     legacy_ids
 }
 
-fn provider_disabled_for_wake(vid: u16, disabled: &HashSet<String>) -> bool {
+fn hid_entry_disabled(dev: &crate::hid_util::HidDeviceEntry, disabled: &HashSet<String>) -> bool {
     if disabled.is_empty() {
         return false;
     }
-    match vid {
+    if disabled.contains("bluetooth") {
+        let lower = dev.path_str.to_ascii_lowercase();
+        if lower.contains("bthenum")
+            || lower.contains("bthle")
+            || crate::diagnostics::interface_name(&dev.path_str).ends_with("bt")
+        {
+            return true;
+        }
+    }
+    match dev.vid {
         0x1532 => disabled.contains("razer"),
         0x046D => disabled.contains("logitech"),
         0x0B05 => disabled.contains("asus"),
@@ -328,7 +349,13 @@ impl DevicePoller {
             .collect();
         let blocked = &paused_canonical;
         self.viper_v3_pro.retain_connected(&hid_devices);
+        if disabled_providers.contains("logitech") {
+            self.logitech.clear();
+        }
         hid_devices.retain(|device| {
+            if hid_entry_disabled(device, disabled_providers) {
+                return false;
+            }
             let is_omni = device.vid == 0x0B05 && device.pid == 0x1ACE;
             let blocked_dev = if is_omni {
                 let id = format!("hid:{:016x}", physical_id_hash(device.physical_key()));
@@ -340,10 +367,7 @@ impl DevicePoller {
         });
         self.wake_inventory = hid_devices
             .iter()
-            .filter(|dev| {
-                wake_events::supported(dev)
-                    && !provider_disabled_for_wake(dev.vid, disabled_providers)
-            })
+            .filter(|dev| wake_events::supported(dev))
             .cloned()
             .collect();
         let mut devices = Vec::new();
@@ -409,7 +433,11 @@ impl DevicePoller {
             return Vec::new();
         }
         if !disabled_providers.contains("bluetooth") {
+            let skip_gamepads = disabled_providers.contains("controllers");
             for bt in bluetooth::poll_bluetooth(blocked) {
+                if skip_gamepads && bt.kind == DeviceKind::Gamepad {
+                    continue;
+                }
                 if bt.status == ChargeStatus::Disconnected
                     && bt.container_id.as_deref().is_none_or(|id| {
                         !self
@@ -604,10 +632,65 @@ mod tests {
                 None,
                 ChargeStatus::Sleeping,
             ),
+            // Truncated Bolt name (13 bytes) matches full active BT name.
+            make(
+                "hid:bolt:trunc",
+                "MX Anywhere 3",
+                DeviceKind::Mouse,
+                ConnectionType::Wireless24G,
+                None,
+                ChargeStatus::Sleeping,
+            ),
+            make(
+                "bt:anywhere",
+                "MX Anywhere 3S",
+                DeviceKind::Bluetooth,
+                ConnectionType::Bluetooth,
+                Some(70),
+                ChargeStatus::Discharging,
+            ),
         ];
         drop_sleeping_dongle_duplicates_of_active_bt(&mut devices);
         let ids: Vec<&str> = devices.iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(ids, vec!["bt:mxkeys", "hid:rx:2", "hid:m1", "hid:m2"]);
+        assert_eq!(
+            ids,
+            vec!["bt:mxkeys", "hid:rx:2", "hid:m1", "hid:m2", "bt:anywhere"]
+        );
+    }
+
+    #[test]
+    fn hid_entry_disabled_blocks_disabled_vendors_and_bt_paths() {
+        let logi = crate::hid_util::HidDeviceEntry {
+            path: vec![0],
+            path_str: r"\\?\hid#vid_046d&pid_c548&mi_02#7&123#0".into(),
+            vid: 0x046D,
+            pid: 0xC548,
+            usage_page: 0xFF00,
+            usage: 1,
+            input_len: 20,
+            output_len: 20,
+            feature_len: 0,
+            product: "Logi".into(),
+            container_id: None,
+        };
+        let bt_mouse = crate::hid_util::HidDeviceEntry {
+            path_str: r"\\?\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&02046d_pid&b034\8&1"
+                .into(),
+            pid: 0xB034,
+            ..logi.clone()
+        };
+        let bt_enum = crate::hid_util::HidDeviceEntry {
+            path_str: r"\\?\hid#bthenum&dev_aabbccddeeff#1".into(),
+            vid: 0x1234,
+            pid: 0x5678,
+            ..logi.clone()
+        };
+        let disabled_logi = HashSet::from([String::from("logitech")]);
+        assert!(hid_entry_disabled(&logi, &disabled_logi));
+        let disabled_bt = HashSet::from([String::from("bluetooth")]);
+        assert!(hid_entry_disabled(&bt_mouse, &disabled_bt));
+        assert!(hid_entry_disabled(&bt_enum, &disabled_bt));
+        assert!(!hid_entry_disabled(&logi, &disabled_bt));
     }
 
     #[test]

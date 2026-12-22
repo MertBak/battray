@@ -220,13 +220,7 @@ impl AppState {
             }
             CMD_TOGGLE_QUIET_GAMES => {
                 self.config.quiet_in_games = !self.config.quiet_in_games;
-                {
-                    let (lock, cv) = &*self.shared;
-                    if let Ok(mut ctrl) = lock.lock() {
-                        ctrl.quiet_in_games = self.config.quiet_in_games;
-                        cv.notify_all();
-                    }
-                }
+                self.sync_poll_control(false);
                 self.save_and_refresh();
             }
             CMD_TOGGLE_CONNECT_NOTIFY => {
@@ -493,13 +487,7 @@ impl AppState {
             CMD_TOGGLE_PROBE_UNKNOWN => {
                 self.config.probe_unknown_devices = !self.config.probe_unknown_devices;
                 self.save_config();
-                {
-                    let (lock, _) = &*self.shared;
-                    if let Ok(mut ctrl) = lock.lock() {
-                        ctrl.probe_unknown_devices = self.config.probe_unknown_devices;
-                    }
-                }
-                self.trigger_refresh();
+                self.sync_poll_control(true);
                 self.apply_latest_to_ui();
             }
             CMD_BT_IDLE_0 | CMD_BT_IDLE_15 | CMD_BT_IDLE_30 | CMD_BT_IDLE_60 => {
@@ -525,13 +513,7 @@ impl AppState {
             CMD_TOGGLE_SYS_BATTERY => {
                 self.config.show_system_battery = !self.config.show_system_battery;
                 self.save_config();
-                {
-                    let (lock, _) = &*self.shared;
-                    if let Ok(mut ctrl) = lock.lock() {
-                        ctrl.show_system_battery = self.config.show_system_battery;
-                    }
-                }
-                self.trigger_refresh();
+                self.sync_poll_control(true);
                 self.apply_latest_to_ui();
             }
             CMD_TOGGLE_AUTO_UPDATE => {
@@ -552,14 +534,7 @@ impl AppState {
                         self.config.disabled_providers.insert(key.to_owned());
                     }
                     self.save_config();
-                    {
-                        let (lock, _) = &*self.shared;
-                        if let Ok(mut ctrl) = lock.lock() {
-                            ctrl.disabled_providers
-                                .clone_from(&self.config.disabled_providers);
-                        }
-                    }
-                    self.trigger_refresh();
+                    self.sync_poll_control(true);
                     self.apply_latest_to_ui();
                 }
             }
@@ -676,20 +651,7 @@ impl AppState {
         self.config = imported;
         set_lang_pref(self.config.language);
         self.set_hotkey_registration(hwnd, self.config.global_hotkey_enabled);
-        {
-            let (lock, cv) = &*self.shared;
-            if let Ok(mut ctrl) = lock.lock() {
-                ctrl.interval_secs = self.config.poll_interval_secs;
-                ctrl.show_system_battery = self.config.show_system_battery;
-                ctrl.quiet_in_games = self.config.quiet_in_games;
-                ctrl.probe_unknown_devices = self.config.probe_unknown_devices;
-                ctrl.paused_devices.clone_from(&self.config.paused_devices);
-                ctrl.disabled_providers
-                    .clone_from(&self.config.disabled_providers);
-                ctrl.refresh_now = true;
-                cv.notify_all();
-            }
-        }
+        self.sync_poll_control(true);
         self.apply_latest_to_ui();
         let s = tr();
         self.tray.show_info_balloon(s.backup_label, s.import_done);

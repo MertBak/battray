@@ -636,7 +636,7 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             let mut l_rc = RECT {
                 left: row_rc.left + s(10),
                 top: row_rc.top,
-                right: row_rc.left + s(112),
+                right: row_rc.right - s(212),
                 bottom: row_rc.bottom,
             };
             draw_text(
@@ -1623,7 +1623,7 @@ unsafe fn paint_system_core_rows<S: Fn(i32) -> i32>(
             y += s(34);
         }
 
-        // Language pills (2x5 grid: Auto + 9 languages)
+        // Language pills (2x6 grid: Auto + 11 languages)
         {
             let row_rc = RECT {
                 left: pad_x,
@@ -1951,10 +1951,15 @@ unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
                 let cmd = CMD_TOGGLE_PROVIDER_BASE + i as u32;
                 let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
                 let enabled = !state.config.disabled_providers.contains(*key);
+                let chip_label = if *key == "controllers" {
+                    device_kind_label(DeviceKind::Gamepad)
+                } else {
+                    *label
+                };
                 draw_pill_btn(
                     mem_dc,
                     &pr,
-                    label,
+                    chip_label,
                     enabled,
                     hover_blend.amount(HoverTarget::SettingItem(idx)),
                     theme,

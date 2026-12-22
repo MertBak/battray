@@ -201,7 +201,7 @@ pub fn device_issue_url(devices: &[DeviceBattery]) -> String {
         title.push_str("Hardware support request");
     }
     // Keep diagnostics local until the user decides to paste or attach them.
-    body.push_str("### BatTray diagnostics\n\n<!-- BatTray copied your diagnostics report to your clipboard (and saved battray-diagnostics.txt in %APPDATA%\\BatTray). Press Ctrl+V below to paste it after reviewing. -->\n\n### Additional notes\n");
+    body.push_str("### BatTray diagnostics\n\n<!-- BatTray copied your diagnostics report to your clipboard (and saved battray-diagnostics.txt locally). Press Ctrl+V below to paste it after reviewing. -->\n\n### Additional notes\n");
 
     let mut url = String::from("https://github.com/MertBak/battray/issues/new?title=");
     append_query_value(&mut url, &title);

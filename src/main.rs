@@ -325,11 +325,13 @@ impl AppState {
                 self.save_config();
                 let title = format!("{} ({})", s.update_avail_title, info.tag);
                 self.update_retry_at = None;
+                let will_auto_install = !manual && self.can_auto_install_tag(&info.tag);
                 if manual {
                     if let Some(popup) = &mut self.popup {
                         popup.show_settings();
                     }
-                } else if !(self.config.quiet_in_games && taskbar_bar::is_fullscreen_game_active())
+                } else if !will_auto_install
+                    && !(self.config.quiet_in_games && taskbar_bar::is_fullscreen_game_active())
                 {
                     self.last_balloon_release_url = Some(info.release_url.clone());
                     self.tray.show_info_balloon(&title, s.update_avail_body);
@@ -362,22 +364,27 @@ impl AppState {
         }
     }
 
-    fn maybe_auto_install_update(&mut self, hwnd: HWND) {
-        let settings_open = self
+    fn can_auto_install_tag(&self, tag: &str) -> bool {
+        let popup_open = self
             .popup
             .as_ref()
-            .is_some_and(PopupWindow::is_settings_open);
-        let game_active = taskbar_bar::is_fullscreen_game_active();
-        let avail_tag = self.available_update.as_ref().map(|u| u.tag.as_str());
-        if should_auto_install_update(
+            .is_some_and(PopupWindow::is_open_or_animating);
+        should_auto_install_update(
             self.config.auto_check_updates,
             self.config.auto_install_updates,
-            settings_open,
-            game_active,
+            popup_open,
+            false,
             self.update_checking || self.update_installing,
-            avail_tag,
+            Some(tag),
             self.auto_install_failed_tag.as_deref(),
-        ) {
+        ) && !taskbar_bar::is_fullscreen_game_active()
+    }
+
+    fn maybe_auto_install_update(&mut self, hwnd: HWND) {
+        let Some(tag) = self.available_update.as_ref().map(|u| u.tag.clone()) else {
+            return;
+        };
+        if self.can_auto_install_tag(&tag) {
             self.start_install_update(hwnd);
         }
     }
@@ -422,6 +429,23 @@ impl AppState {
         }
     }
 
+    fn sync_poll_control(&self, refresh_now: bool) {
+        let (lock, cv) = &*self.shared;
+        if let Ok(mut ctrl) = lock.lock() {
+            ctrl.interval_secs = self.config.poll_interval_secs;
+            ctrl.show_system_battery = self.config.show_system_battery;
+            ctrl.quiet_in_games = self.config.quiet_in_games;
+            ctrl.probe_unknown_devices = self.config.probe_unknown_devices;
+            ctrl.paused_devices.clone_from(&self.config.paused_devices);
+            ctrl.disabled_providers
+                .clone_from(&self.config.disabled_providers);
+            if refresh_now {
+                ctrl.refresh_now = true;
+            }
+            cv.notify_all();
+        }
+    }
+
     fn trigger_refresh(&self) {
         let (lock, cv) = &*self.shared;
         if let Ok(mut ctrl) = lock.lock() {
@@ -433,11 +457,7 @@ impl AppState {
     fn update_poll_interval(&mut self, secs: u64) {
         self.config.poll_interval_secs = secs;
         self.save_config();
-        let (lock, cv) = &*self.shared;
-        if let Ok(mut ctrl) = lock.lock() {
-            ctrl.interval_secs = secs;
-            cv.notify_all();
-        }
+        self.sync_poll_control(false);
     }
 
     fn request_report(&mut self, target: ReportTarget) {
@@ -513,14 +533,22 @@ impl AppState {
             saved_path = Some(path);
         }
         if !copied && saved_path.is_none() {
+            self.last_balloon_release_url = None;
+            self.tray
+                .show_info_balloon(s.btn_report_device, s.backup_io_failed);
             return;
         }
         let body = format_report_dialog_body(copied, saved_path.as_deref(), s);
+        let title = if copied {
+            s.report_copied_title
+        } else {
+            s.btn_report_device
+        };
         let open_github = unsafe {
             MessageBoxW(
                 null_mut(),
                 to_wide(&body).as_ptr(),
-                to_wide(s.report_copied_title).as_ptr(),
+                to_wide(title).as_ptr(),
                 MB_OKCANCEL | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
             ) == IDOK
         };
@@ -718,7 +746,9 @@ fn run_cli_help() {
     );
     println!("  battray.exe --diagnostics    Print version, config summary, probe & HID dump");
     println!("  battray.exe --check-update   Check GitHub Releases for a newer BatTray version");
-    println!("  battray.exe --reset-config   Reset %APPDATA%\\BatTray\\config.ini to defaults");
+    println!(
+        "  battray.exe --reset-config   Reset config.ini to defaults (portable or %APPDATA%\\BatTray)"
+    );
     println!("  battray.exe --version, -V    Print version information");
     println!("  battray.exe --help, -h       Show this help message");
 }
@@ -1119,8 +1149,11 @@ fn main() {
     let mut config = match AppConfig::load() {
         Ok(config) => config,
         Err(err) => {
+            let path_display = config::config_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| String::from("%APPDATA%\\BatTray\\config.ini"));
             let message = to_wide(&format!(
-                "{}\n\n%APPDATA%\\BatTray\\config.ini\n{err}",
+                "{}\n\n{path_display}\n{err}",
                 tr().backup_io_failed
             ));
             unsafe {
@@ -1432,11 +1465,11 @@ fn main() {
                 let started_waiting = Instant::now();
                 while !ctrl.stop && !ctrl.refresh_now {
                     let base_secs = ctrl.interval_secs.max(10);
-                    let eff_secs = effective_poll_interval_secs(
-                        base_secs,
-                        ctrl.quiet_in_games,
-                        taskbar_bar::is_fullscreen_game_active(),
-                    );
+                    let game_active = ctrl.quiet_in_games
+                        && base_secs < QUIET_GAME_POLL_MIN_SECS
+                        && taskbar_bar::is_fullscreen_game_active();
+                    let eff_secs =
+                        effective_poll_interval_secs(base_secs, ctrl.quiet_in_games, game_active);
                     let periodic = started_waiting + Duration::from_secs(eff_secs);
                     let deadline = ctrl.wake_due.map_or(periodic, |wake| wake.min(periodic));
                     let now = Instant::now();
@@ -1805,7 +1838,9 @@ fn dispatch_host_message(
                         .collect::<Vec<_>>();
                     app.tray.sync(&visible, &app.config, hide_icons, false);
                 }
-                if app.config.bt_idle_disconnect_mins > 0 {
+                if app.config.bt_idle_disconnect_mins > 0
+                    && !app.config.disabled_providers.contains("bluetooth")
+                {
                     let has_bt_gamepad = app.has_active_bt_gamepad();
                     if app
                         .bt_idle
