@@ -1,6 +1,6 @@
 # Code Signing Policy
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+> **Status:** Authenticode code signing via [SignPath Foundation](https://signpath.org/) is wired into CI and planned once the project meets community visibility requirements for free OSS signing. Until then, releases are verified using **GitHub Build Provenance Attestations**, `SHA256SUMS.txt`, and maintainer RSA-signed `SHA256SUMS.txt.sig`.
 
 ## Signed Artifacts & Scope
 
@@ -27,22 +27,23 @@ Every release also publishes `SHA256SUMS.txt` containing SHA-256 digests for all
 ## Privacy & Security Guarantees
 
 - **100% Open Source:** BatTray is released under the [MIT License](LICENSE) using pure Rust and `windows-sys` with zero proprietary or closed-source blobs.
-- **No Telemetry or Tracking:** BatTray collects no analytics, telemetry, crash reports, or user data. All settings and battery history remain local under `%APPDATA%\BatTray`.
-- **Network Usage:** Network requests are strictly limited to optional GitHub Releases update checks and explicitly requested in-app updates (`api.github.com` / `github.com` via Windows `winhttp.dll`).
+- **No Telemetry or Tracking:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. All settings and battery history remain local under `%APPDATA%\BatTray` (or alongside `battray.exe` in portable mode when `portable.txt` is present).
+- **Network Usage:** Network requests are strictly limited to optional GitHub Releases update checks (`auto_check_updates`, which can be disabled in Settings) and opt-in automatic update installs (`auto_install_updates`, disabled by default) over HTTPS to `api.github.com` / `github.com` via Windows `winhttp.dll`.
 
 ## Signing a release manifest
 
 After the tag workflow succeeds, download the draft assets and verify their checksums. Run the following on the maintainer machine with the non-exportable Windows CNG signing key. Attach SHA256SUMS.txt.sig to the draft, verify it with the pinned public key, then publish the release. Publication triggers manifest synchronization.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\sign-update.ps1 -Tag v2.12.0 -ManifestPath .\SHA256SUMS.txt
+powershell -ExecutionPolicy Bypass -File .\scripts\sign-update.ps1 -Tag v2.21.1 -ManifestPath .\SHA256SUMS.txt
 ```
 
 ## Verification
 
-Users can verify the Authenticode signature and SHA-256 checksum in PowerShell:
+Users can verify the GitHub build provenance attestation, Authenticode signature (when active), and SHA-256 checksum:
 
 ```powershell
+gh attestation verify .\battray.exe --owner MertBak
 Get-AuthenticodeSignature .\battray.exe
 Get-FileHash .\battray.exe -Algorithm SHA256
 ```

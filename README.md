@@ -167,9 +167,13 @@ The size-optimized binary is written to `target\release\battray.exe`.
 Because BatTray is a free, open-source project without a commercial code-signing certificate, Windows SmartScreen may display **"Windows protected your PC"** the first time you run a freshly downloaded `battray.exe` (click **More info → Run anyway**).
 
 - **100% Open Source & Reproducible:** Every GitHub Release binary is compiled directly from this repository on GitHub Actions (`windows-latest`), and you can always inspect or build the code yourself with `cargo build --release`.
-- **SHA-256 Verification:** Every release includes an automatically generated `SHA256SUMS.txt`. You can verify your downloaded binary in PowerShell:
+- **SHA-256 & Signed Manifest Verification:** Every release includes `SHA256SUMS.txt` and a maintainer RSA-signed `SHA256SUMS.txt.sig` (verified automatically by the in-app updater). You can verify your downloaded binary in PowerShell:
   ```powershell
   Get-FileHash .\battray.exe -Algorithm SHA256
+  ```
+- **GitHub Build Provenance Attestations:** Starting with releases built after `v2.21.1`, tagged artifacts include cryptographic build provenance attestations generated on GitHub Actions. Verify with the GitHub CLI:
+  ```powershell
+  gh attestation verify .\battray.exe --owner MertBak
   ```
 
 ---
@@ -190,7 +194,7 @@ Contributions — especially new wireless HID battery protocols (Glorious, Wooti
 
 ## Code Signing
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for signing roles, build provenance, and privacy guarantees.
+Authenticode code signing via SignPath Foundation is planned once the project meets its community visibility requirements (the CI integration is already prepared). Until then, releases are verified via **GitHub Build Provenance Attestations**, `SHA256SUMS.txt`, and RSA-signed `SHA256SUMS.txt.sig`. See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) and [SECURITY.md](SECURITY.md) for signing roles, build provenance, vulnerability reporting, and privacy guarantees.
 
 ## License
 
