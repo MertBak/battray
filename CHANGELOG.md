@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.21.8] - 2026-12-24
+
+### Added
+- HyperX Cloud Stinger 2 Wireless (`03F0:0D93`) battery percentage over its 2.4 GHz USB receiver, using the 20-byte `FF90:0303` HID collection. Queries are limited to once a minute in the running app. Charging status remains unknown pending protocol confirmation (#49).
+
 ## [2.21.7] - 2026-12-24
 
 ### Fixed

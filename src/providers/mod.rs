@@ -295,6 +295,7 @@ pub struct DevicePoller {
     last_observed: HashMap<String, DeviceBattery>,
     viper_v3_pro: razer::ViperV3ProIdentity,
     logitech: logitech::LogitechCache,
+    stinger2: hyperx::Stinger2Cache,
     watchers: wake_events::Watchers,
     notify: Option<Arc<wake_events::Notify>>,
     last_stats: HashMap<String, DeviceStats>,
@@ -319,6 +320,7 @@ impl DevicePoller {
             last_observed: HashMap::new(),
             viper_v3_pro: razer::ViperV3ProIdentity::default(),
             logitech: logitech::LogitechCache::default(),
+            stinger2: hyperx::Stinger2Cache::default(),
             watchers: wake_events::Watchers::default(),
             notify: None,
             last_stats: HashMap::new(),
@@ -366,6 +368,7 @@ impl DevicePoller {
     ) -> Vec<DeviceBattery> {
         let scan_start = std::time::Instant::now();
         let mut hid_devices = enumerate_hid_devices();
+        self.stinger2.retain_connected(&hid_devices);
         diagnostics::inventory(&hid_devices);
         let bluetooth_migrations = if disabled_providers.contains("logitech") {
             Vec::new()
@@ -435,7 +438,7 @@ impl DevicePoller {
         }
         if !disabled_providers.contains("hyperx") {
             devices.extend(poll_provider("HyperX", || {
-                hyperx::poll_hyperx(&hid_devices)
+                hyperx::poll_hyperx(&hid_devices, &mut self.stinger2)
             }));
         }
         if !disabled_providers.contains("controllers") {

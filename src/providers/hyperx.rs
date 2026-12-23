@@ -12,6 +12,7 @@ const KINGSTON_HYPERX_VID: u16 = 0x0951;
 enum HyperXProto {
     /// HyperX Cloud II Wireless (HP 03F0:0696, 03F0:018B; Kingston 0951:1718)
     Cloud2Wireless,
+    CloudStinger2Wireless,
     /// HyperX Cloud Alpha Wireless (HP 03F0:098D)
     CloudAlphaWireless,
     /// HyperX Cloud III Wireless (HP 03F0:05B7, usage_page 0xFF13/0xFF90, cmd [0x66, 0x89])
@@ -32,6 +33,12 @@ struct HyperXSpec {
 }
 
 const KNOWN_HYPERX: &[HyperXSpec] = &[
+    HyperXSpec {
+        vid: HP_HYPERX_VID,
+        pid: 0x0D93,
+        name: "HyperX Cloud Stinger 2 Wireless",
+        proto: HyperXProto::CloudStinger2Wireless,
+    },
     HyperXSpec {
         vid: HP_HYPERX_VID,
         pid: 0x0696,
@@ -168,6 +175,73 @@ fn poll_cloud2(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
         ChargeStatus::Discharging
     };
     Some((Some(pct), status))
+}
+
+// Issue #49: the Stinger 2 uses the Cloud II battery command on a 20-byte
+// FF90 collection. The reported FF00 collection is a different interface.
+fn stinger2_collection(dev: &HidDeviceEntry) -> bool {
+    (dev.vid, dev.pid, dev.usage_page, dev.usage) == (HP_HYPERX_VID, 0x0D93, 0xFF90, 0x0303)
+        && (dev.input_len, dev.output_len, dev.feature_len) == (20, 20, 0)
+}
+
+fn stinger2_request() -> [u8; 20] {
+    let mut request = [0; 20];
+    request[..4].copy_from_slice(&[0x06, 0xFF, 0xBB, 0x02]);
+    request
+}
+
+fn stinger2_level(report: &[u8]) -> Option<u8> {
+    if report.len() != 20 || report[7] > 100 {
+        return None;
+    }
+    parse_cloud2_level(report).filter(|&level| level != 0)
+}
+
+fn poll_stinger2(dev: &HidDeviceEntry) -> Option<u8> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    let level = super::oem::interrupt_query(
+        &handle,
+        &stinger2_request(),
+        &mut [0; 20],
+        1000,
+        stinger2_level,
+    );
+    crate::diagnostics::protocol_result(&dev.path, || match level {
+        Some(level) => format!("Stinger 2 battery={level}%"),
+        None => "Stinger 2 no valid battery reply".into(),
+    });
+    level
+}
+
+// Rapid polling has caused audio/link interruptions on this model. Cache both
+// successful and failed attempts for one minute, even during manual refreshes.
+#[derive(Default)]
+pub struct Stinger2Cache(HashMap<Vec<u16>, (Instant, Option<u8>)>);
+
+impl Stinger2Cache {
+    pub fn retain_connected(&mut self, devices: &[HidDeviceEntry]) {
+        self.0.retain(|path, _| {
+            devices
+                .iter()
+                .any(|dev| stinger2_collection(dev) && dev.path == *path)
+        });
+    }
+
+    fn poll(
+        &mut self,
+        dev: &HidDeviceEntry,
+        now: Instant,
+        query: impl FnOnce() -> Option<u8>,
+    ) -> Option<u8> {
+        if let Some(&(last, level)) = self.0.get(&dev.path)
+            && now.saturating_duration_since(last) < Duration::from_secs(60)
+        {
+            return level;
+        }
+        let level = query();
+        self.0.insert(dev.path.clone(), (now, level));
+        level
+    }
 }
 
 fn cloud_alpha_exchange(
@@ -654,7 +728,10 @@ fn poll_cloud_flight(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)>
     parse_cloud_flight_packet(&resp[..n])
 }
 
-pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+pub fn poll_hyperx(
+    hid_devices: &[HidDeviceEntry],
+    stinger2: &mut Stinger2Cache,
+) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut cloud3s_pending = HashMap::<&str, DeviceBattery>::new();
     let mut seen = HashSet::new();
@@ -670,6 +747,11 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         match spec.proto {
             HyperXProto::Cloud2Wireless => {
                 if dev.usage_page != 0xFF90 || dev.usage != 0x0303 {
+                    continue;
+                }
+            }
+            HyperXProto::CloudStinger2Wireless => {
+                if !stinger2_collection(dev) {
                     continue;
                 }
             }
@@ -706,6 +788,9 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 
         let res = match spec.proto {
             HyperXProto::Cloud2Wireless => poll_cloud2(dev),
+            HyperXProto::CloudStinger2Wireless => stinger2
+                .poll(dev, Instant::now(), || poll_stinger2(dev))
+                .map(|level| (Some(level), ChargeStatus::Unknown)),
             HyperXProto::CloudAlphaWireless => poll_cloud_alpha(dev),
             HyperXProto::Cloud3Wireless => poll_cloud3(dev),
             HyperXProto::Cloud3SWireless => poll_cloud3s(dev),
@@ -757,6 +842,96 @@ pub fn poll_hyperx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stinger2_entry() -> HidDeviceEntry {
+        HidDeviceEntry {
+            path: vec![1, 0],
+            path_str: "mi_03&col03".into(),
+            vid: 0x03F0,
+            pid: 0x0D93,
+            usage_page: 0xFF90,
+            usage: 0x0303,
+            input_len: 20,
+            output_len: 20,
+            feature_len: 0,
+            product: "HyperX Cloud Stinger 2 Wireless".into(),
+            container_id: None,
+        }
+    }
+
+    #[test]
+    fn stinger2_matches_only_reported_20_byte_collection() {
+        let entry = stinger2_entry();
+        assert!(KNOWN_HYPERX.iter().any(|s| s.pid == entry.pid
+            && s.vid == entry.vid
+            && matches!(s.proto, HyperXProto::CloudStinger2Wireless)));
+        assert!(stinger2_collection(&entry));
+        assert!(!stinger2_collection(&HidDeviceEntry {
+            usage_page: 0xFF00,
+            usage: 1,
+            input_len: 64,
+            output_len: 64,
+            feature_len: 64,
+            ..entry.clone()
+        }));
+        assert!(!stinger2_collection(&HidDeviceEntry {
+            output_len: 52,
+            ..entry
+        }));
+        let request = stinger2_request();
+        assert_eq!(&request[..4], &[6, 255, 187, 2]);
+        assert!(request[4..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn stinger2_rejects_unrelated_and_invalid_battery_reports() {
+        let mut report = [0; 20];
+        report[..8].copy_from_slice(&[0x0B, 0xFF, 0xBB, 2, 0, 0, 0, 73]);
+        assert_eq!(stinger2_level(&report), Some(73));
+        report[7] = 255;
+        assert_eq!(stinger2_level(&report), None);
+        report[7] = 0;
+        assert_eq!(stinger2_level(&report), None);
+        report[7] = 73;
+        report[3] = 3;
+        assert_eq!(stinger2_level(&report), None);
+        assert_eq!(stinger2_level(&report[..7]), None);
+    }
+
+    #[test]
+    fn stinger2_cooldown_caches_success_and_failure_and_clears_on_unplug() {
+        let entry = stinger2_entry();
+        let mut cache = Stinger2Cache::default();
+        let start = Instant::now();
+        assert_eq!(cache.poll(&entry, start, || Some(73)), Some(73));
+        let devices = poll_hyperx(std::slice::from_ref(&entry), &mut cache);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].kind, DeviceKind::Headset);
+        assert_eq!(devices[0].connection, ConnectionType::Wireless24G);
+        assert_eq!(devices[0].percent, Some(73));
+        assert_eq!(devices[0].status, ChargeStatus::Unknown);
+        assert_eq!(
+            cache.poll(&entry, start + Duration::from_secs(59), || panic!(
+                "early query"
+            )),
+            Some(73)
+        );
+        assert_eq!(
+            cache.poll(&entry, start + Duration::from_secs(60), || None),
+            None
+        );
+        assert_eq!(
+            cache.poll(&entry, start + Duration::from_secs(61), || panic!(
+                "early retry"
+            )),
+            None
+        );
+        cache.retain_connected(&[]);
+        assert_eq!(
+            cache.poll(&entry, start + Duration::from_secs(62), || Some(72)),
+            Some(72)
+        );
+    }
 
     #[test]
     fn parse_cloud2_wireless_reports() {

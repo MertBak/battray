@@ -35,7 +35,7 @@ For a confirmation, include the BatTray version, connection mode, VID:PID if app
 | **Logitech** | G Pro X Superlight / 2, G305, G502 X, G915 / G915 X (sleep/wake & `0xB5` paired-slot check), G733 / G Pro X 2, MX Master / MX Keys (Bolt/Unifying/Lightspeed) | Logitech HID++ 2.0 (`0x046D`) |
 | **SteelSeries** | Aerox 3/5/9 Wireless, Rival Wireless, Arctis Nova 7 / Nova 7 Gen 2 / Nova 5 / Pro Wireless | SteelSeries HID (`0x1038`) |
 | **Corsair** | Void Pro/Elite, HS70/HS80, Virtuoso, Dark Core / Sabre / Katar / M75 Wireless | Corsair Bragi & Void HID (`0x1B1C`) |
-| **HyperX** | Cloud II Wireless, Cloud III / III S, Cloud Alpha 2, Cloud Flight, Pulsefire Haste Wireless | HyperX HID (`0x03F0` / `0x0951`) |
+| **HyperX** | Cloud II Wireless, Cloud III / III S, Cloud Alpha 2, Cloud Flight, Cloud Stinger 2 Wireless, Pulsefire Haste Wireless | HyperX HID (`0x03F0` / `0x0951`) |
 | **Sony PlayStation** | DualSense, DualSense Edge, DualShock 4 (USB & Bluetooth) | Sony HID Input/Feature (`0x054C`) |
 | **Microsoft & Nintendo** | Xbox Series / One Wireless Controllers, Nintendo Switch Pro Controller | XInput & Switch HID (`0x057E`) |
 | **CompX / Nordic / Telink OEM** | Lamzu, Pulsar (X2/X3/Xlite), WLMouse (`0x36A7`), MCHOSE (`0x352D`), ATK / VXE / VGN, Ajazz, AULA (F75/F87), Attack Shark, Darmoshark, Zaopin, Scyrox, Ninjutso, Incott, Hitscan, Glorious Model O/D Wireless | CompX (`0xFF02`), Aurora (`0xFFFF`), Glorious & Telink (`0x248A`) |
@@ -59,6 +59,7 @@ The BatTray test suite uses protocol examples to exercise report decoding and de
 
 | Device or family | USB receiver, cable or protocol |
 | :--- | :--- |
+| HyperX Cloud Stinger 2 Wireless | `03F0:0D93` receiver, `FF90:0303` collection with 20-byte reports. Battery-only query. [Device report](https://github.com/MertBak/battray/issues/49) · [Protocol reference](https://github.com/auto94/HyperX-Cloud-2-Battery-Monitor/blob/main/Cloud2BatteryMonitorUI/MainForm.cpp) |
 | Waizowl OGM Pro V2 | `OGM 8K` receiver `1915:0728` and `OGM V2` USB cable `1915:07A0`. Checksummed status query on `mi_03`, `FF0A:0001`, 65-byte Windows reports. Charging below 100% needs confirmation. [Device report](https://github.com/MertBak/battray/issues/48) · [Owlnest](https://owlnest.waizowl.com/) · [Hardware observations](https://github.com/ferloom/Wireless-Device-Battery-Monitor/pull/1092) |
 | AULA SC900 Pro | `SC900PRO` on the `093A:522C` receiver or matching `093A:622C` USB interface. Read-only `FF05:0001` input report `09` (33 bytes). The tray listens continuously on 2.4 GHz and retains the latest sample for up to 15 minutes. Bluetooth uses the level reported by Windows. [Verified reports](https://github.com/MertBak/battray/issues/47#issuecomment-7995937080) · [Report layout](https://github.com/wushuai0802/myfinder-device-battery/blob/main/docs/compatibility.md) · [Connection modes](https://github.com/livvaa/AulaToolkit) |
 | Audeze Maxwell and Maxwell 2 | `3329:4B18/4B19/4B28/4B29` receivers and `4B1A/4B1E` cables. [RACE frames][maxwell] |
