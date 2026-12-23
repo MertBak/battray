@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 use crate::hid_util::{HidDeviceEntry, HidHandle};
 use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 
+mod waizowl;
+
 type Reading = (Option<u8>, ChargeStatus);
 
 #[derive(Clone, Copy)]
@@ -16,6 +18,7 @@ enum Protocol {
     MchoseAx5,
     Aula,
     Sc900Pro,
+    OgmProV2,
     DarkProject,
     Maxwell,
     Vaxee,
@@ -68,6 +71,12 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
     use Protocol::*;
 
     let (name, kind, connection, protocol) = match (dev.vid, dev.pid) {
+        (0x1915, 0x0728) if dev.product.trim().eq_ignore_ascii_case("OGM 8K") => {
+            ("Waizowl OGM Pro V2", Mouse, Wireless24G, OgmProV2)
+        }
+        (0x1915, 0x07A0) if dev.product.trim().eq_ignore_ascii_case("OGM V2") => {
+            ("Waizowl OGM Pro V2", Mouse, Usb, OgmProV2)
+        }
         (0x3837, 0x6009..=0x600A | 0x600D) => ("MCHOSE V9 Turbo", Headset, Wireless24G, Blk),
         (0x291D, 0x385D) => ("MCHOSE Wireless Headset", Headset, Wireless24G, Blk),
         (0x36F9, 0xC001)
@@ -249,6 +258,11 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         Maxwell => interrupt_collection(dev, 0xFF13, 1, 62),
         Vaxee => (dev.usage_page, dev.usage, dev.feature_len) == (0xFF05, 1, 64),
         Sc900Pro => interrupt_collection(dev, 0xFF05, 1, 33) && dev.feature_len == 9,
+        OgmProV2 => {
+            interrupt_collection(dev, 0xFF0A, 1, 65)
+                && dev.feature_len == 0
+                && crate::diagnostics::interface_name(&dev.path_str) == "mi_03"
+        }
         MousePix(_) => (dev.usage_page, dev.usage, dev.feature_len) == (0xFF00, 1, 64),
         Retro87 => interrupt_collection(dev, 0xFFA0, 1, 64),
         Darkrim => interrupt_collection(dev, 0xFF02, 2, 65),
@@ -1284,6 +1298,7 @@ fn read_device(
         protocol => {
             let handle = HidHandle::open_rw_overlapped(&dev.path)?;
             match protocol {
+                OgmProV2 => waizowl::read(dev, &handle, receiver),
                 Blk | Xiberia | XiberiaK05S | Aula | DarkProject => read_blk(&handle, protocol),
                 Rainy75 => read_rainy75(&handle),
                 Maxwell => read_maxwell(&handle, !receiver),
@@ -1327,6 +1342,17 @@ fn display_name<'a>(entry: &'a HidDeviceEntry, spec: &Profile, fallback: &'a str
 }
 
 pub fn poll(hid: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
+    poll_with(hid, read_device)
+}
+
+fn poll_with(
+    hid: &[HidDeviceEntry],
+    mut read: impl FnMut(
+        &HidDeviceEntry,
+        &Profile,
+        &[HidDeviceEntry],
+    ) -> Option<(&'static str, Reading)>,
+) -> Vec<DeviceBattery> {
     let mut seen = HashSet::new();
     let mut devices = Vec::new();
     for entry in hid {
@@ -1334,7 +1360,7 @@ pub fn poll(hid: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         if seen.contains(entry.physical_key()) {
             continue;
         }
-        let Some((name, (percent, status))) = read_device(entry, &spec, hid) else {
+        let Some((name, (percent, status))) = read(entry, &spec, hid) else {
             continue;
         };
         seen.insert(entry.physical_key());

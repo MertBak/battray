@@ -59,6 +59,7 @@ The BatTray test suite uses protocol examples to exercise report decoding and de
 
 | Device or family | USB receiver, cable or protocol |
 | :--- | :--- |
+| Waizowl OGM Pro V2 | `OGM 8K` receiver `1915:0728` and `OGM V2` USB cable `1915:07A0`. Checksummed status query on `mi_03`, `FF0A:0001`, 65-byte Windows reports. Charging below 100% needs confirmation. [Device report](https://github.com/MertBak/battray/issues/48) · [Owlnest](https://owlnest.waizowl.com/) · [Hardware observations](https://github.com/ferloom/Wireless-Device-Battery-Monitor/pull/1092) |
 | AULA SC900 Pro | `SC900PRO` on the `093A:522C` receiver or matching `093A:622C` USB interface. Read-only `FF05:0001` input report `09` (33 bytes). Bluetooth uses the level reported by Windows. [Device report](https://github.com/MertBak/battray/issues/47) · [Report layout](https://github.com/wushuai0802/myfinder-device-battery/blob/main/docs/compatibility.md) · [Connection modes](https://github.com/livvaa/AulaToolkit) |
 | Audeze Maxwell and Maxwell 2 | `3329:4B18/4B19/4B28/4B29` receivers and `4B1A/4B1E` cables. [RACE frames][maxwell] |
 | AKG N9 Hybrid | `0ECB:20D9` receiver, shared RACE battery query. [Receiver coverage][batteryhub] |

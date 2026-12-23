@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.21.6] - 2026-12-23
+
+### Added
+- Waizowl OGM Pro V2 battery readings over the 8K receiver (`1915:0728`) and USB cable (`1915:07A0`). Device reports now include the response status, power flag and battery level for these interfaces. Hardware confirmation is pending (#48).
+
 ## [2.21.5] - 2026-12-23
 
 ### Added
