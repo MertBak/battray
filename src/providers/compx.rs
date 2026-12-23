@@ -636,10 +636,15 @@ fn poll_compx_with(
         if is_aula_f75(dev, &prod_lower) {
             let (percent, status) =
                 query(dev, ReceiverProtocol::Aula).unwrap_or((None, ChargeStatus::Sleeping));
-            let name = if !dev.product.is_empty() {
-                dev.product.clone()
-            } else {
+            let name = if dev.pid == AULA_F75_24G_PID
+                && (is_generic_product_name(&prod_lower)
+                    || prod_lower.trim() == "2.4g wireless receiver")
+            {
+                "CompX Wireless Keyboard (FA09)".to_string()
+            } else if dev.product.is_empty() {
                 "AULA F75 Wireless".to_string()
+            } else {
+                dev.product.clone()
             };
             let connection = if dev.pid == AULA_F75_BT_PID {
                 ConnectionType::Bluetooth
@@ -828,6 +833,20 @@ mod tests {
         let devices = poll_compx_with(&entries, |_, _| None);
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].status, ChargeStatus::Sleeping);
+    }
+
+    #[test]
+    fn generic_fa09_receiver_keeps_its_keyboard_identity_on_timeout() {
+        let mut entry = receiver("mi_01&col01", AULA_F75_24G_PID, 20);
+        entry.usage = 2;
+        entry.product = "2.4G Wireless Receiver".into();
+        let asleep = poll_compx_with(std::slice::from_ref(&entry), |_, _| None);
+        assert_eq!(asleep[0].name, "CompX Wireless Keyboard (FA09)");
+        assert_eq!(asleep[0].status, ChargeStatus::Sleeping);
+        entry.product = "AULA F75".into();
+        let awake = poll_compx_with(&[entry], |_, _| Some((Some(72), ChargeStatus::Discharging)));
+        assert_eq!(awake[0].name, "AULA F75");
+        assert_eq!(awake[0].id, asleep[0].id);
     }
 
     #[test]

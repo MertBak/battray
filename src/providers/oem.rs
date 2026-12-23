@@ -15,6 +15,7 @@ enum Protocol {
     Rainy75,
     MchoseAx5,
     Aula,
+    Sc900Pro,
     DarkProject,
     Maxwell,
     Vaxee,
@@ -109,6 +110,13 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         }
         (0x3329, 0x4B1A | 0x4B1E) => ("Audeze Maxwell", Headset, Usb, Maxwell),
         (0x0ECB, 0x20D9) => ("AKG N9 Hybrid", Headset, Wireless24G, Maxwell),
+        // Several unrelated PixArt mice share these IDs. Only claim the named mouse.
+        (0x093A, 0x522C | 0x622C) if dev.product.trim().eq_ignore_ascii_case("SC900PRO") => (
+            "AULA SC900 Pro",
+            Mouse,
+            if dev.pid == 0x522C { Wireless24G } else { Usb },
+            Sc900Pro,
+        ),
         (0x3057, 0x1002 | 0x2001 | 0x2002) => ("VAXEE Wireless Mouse", Mouse, Wireless24G, Vaxee),
         (0x3057, 0x1011 | 0x1013..=0x1015) => ("VAXEE Mouse", Mouse, Usb, Vaxee),
         (0x372E, 0x1026 | 0x1033 | 0x103D | 0x1055) => {
@@ -240,6 +248,7 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         MchoseAx5 => interrupt_collection(dev, 0xFF01, 1, 65) && dev.feature_len == 65,
         Maxwell => interrupt_collection(dev, 0xFF13, 1, 62),
         Vaxee => (dev.usage_page, dev.usage, dev.feature_len) == (0xFF05, 1, 64),
+        Sc900Pro => interrupt_collection(dev, 0xFF05, 1, 33) && dev.feature_len == 9,
         MousePix(_) => (dev.usage_page, dev.usage, dev.feature_len) == (0xFF00, 1, 64),
         Retro87 => interrupt_collection(dev, 0xFFA0, 1, 64),
         Darkrim => interrupt_collection(dev, 0xFF02, 2, 65),
@@ -525,6 +534,38 @@ fn decode_packed_percent(value: u8) -> Option<Reading> {
         ChargeStatus::Discharging
     };
     Some((Some(level), status))
+}
+
+// SC900 Pro status input (#47). Byte 2 carries DPI/rate settings, not the level.
+fn parse_sc900_pro(report: &[u8]) -> Option<Reading> {
+    let [0x09, packed, ..] = report else {
+        return None;
+    };
+    if report.len() != 33 || packed & 0x7F == 0 {
+        return None;
+    }
+    decode_packed_percent(*packed)
+}
+
+fn read_sc900_pro(dev: &HidDeviceEntry) -> Option<Reading> {
+    let handle = HidHandle::open_read(&dev.path, true)?;
+    let mut sample = None;
+    let reading = read_interrupt(
+        &handle,
+        &mut [0; 33],
+        Instant::now() + Duration::from_millis(2200),
+        |report| {
+            if let [0x09, level, settings, ..] = report {
+                sample = Some((*level, *settings));
+            }
+            parse_sc900_pro(report)
+        },
+    );
+    crate::diagnostics::protocol_result(&dev.path, || match sample {
+        Some((a, b)) => format!("SC900 Pro input=09 {a:02X} {b:02X}"),
+        None => "SC900 Pro no status input".into(),
+    });
+    reading
 }
 
 fn retro_value(report: &[u8], command: u8, len: u8) -> Option<u8> {
@@ -1230,6 +1271,7 @@ fn read_device(
     }
     let receiver = spec.connection == ConnectionType::Wireless24G;
     let reading = match spec.protocol {
+        Sc900Pro => read_sc900_pro(dev),
         Areson => read_areson(dev, entries),
         Rapoo => read_rapoo(dev, receiver),
         Machenike => read_machenike(&HidHandle::open_feature(&dev.path)?, receiver),
@@ -1317,6 +1359,69 @@ pub fn poll(hid: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sc900_pro_matches_the_reported_receiver_and_excludes_shared_ids() {
+        let mut entry = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: "mi_03".into(),
+            vid: 0x093A,
+            pid: 0x522C,
+            usage_page: 0xFF05,
+            usage: 1,
+            input_len: 33,
+            output_len: 33,
+            feature_len: 9,
+            product: "SC900PRO".into(),
+            container_id: None,
+        };
+        let spec = profile(&entry).unwrap();
+        assert_eq!(spec.kind, DeviceKind::Mouse);
+        assert_eq!(spec.connection, ConnectionType::Wireless24G);
+        entry.product = "Other mouse".into();
+        assert!(!claims_collection(&entry));
+        entry.product = "sc900pro".into();
+        entry.pid = 0x622C;
+        assert_eq!(profile(&entry).unwrap().connection, ConnectionType::Usb);
+        entry.feature_len = 64;
+        assert!(!claims_collection(&entry));
+        entry.feature_len = 9;
+        for page in [0xFF00, 0xFF01, 1] {
+            entry.usage_page = page;
+            assert!(!claims_collection(&entry));
+        }
+    }
+
+    #[test]
+    fn sc900_pro_validates_input_and_ignores_dpi_changes() {
+        let mut report = [0; 33];
+        report[0] = 9;
+        for level in 1..=100 {
+            for settings in [0x00, 0x12, 0x43] {
+                report[2] = settings;
+                report[1] = level;
+                assert_eq!(
+                    parse_sc900_pro(&report),
+                    Some((Some(level), ChargeStatus::Discharging))
+                );
+                report[1] |= 0x80;
+                let status = if level == 100 {
+                    ChargeStatus::Full
+                } else {
+                    ChargeStatus::Charging
+                };
+                assert_eq!(parse_sc900_pro(&report), Some((Some(level), status)));
+            }
+        }
+        for invalid in [0, 101, 127, 128, 229, 255] {
+            report[1] = invalid;
+            assert_eq!(parse_sc900_pro(&report), None);
+        }
+        report[1] = 57;
+        assert_eq!(parse_sc900_pro(&report[..32]), None);
+        report[0] = 8;
+        assert_eq!(parse_sc900_pro(&report), None);
+    }
 
     #[test]
     fn blk_decoding_uses_model_specific_states() {

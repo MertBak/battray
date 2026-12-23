@@ -199,7 +199,9 @@ pub fn device_issue_url(devices: &[DeviceBattery]) -> String {
     }
     if title == "[Device]: " {
         title.push_str("Hardware support request");
+        body.push_str("### Device model and connection\n\nWhich device needs support? Include the brand, model and connection mode (2.4 GHz, Bluetooth or USB).\n\n");
     }
+    body.push_str("### What went wrong?\n\nWhat did you expect to see, and what did BatTray show instead?\n\n");
     // Keep diagnostics local until the user decides to paste or attach them.
     body.push_str("### BatTray diagnostics\n\n<!-- BatTray copied your diagnostics report to your clipboard (and saved battray-diagnostics.txt locally). Press Ctrl+V below to paste it after reviewing. -->\n\n### Additional notes\n");
 
@@ -336,6 +338,10 @@ mod tests {
         assert_eq!(url.matches('&').count(), 1);
         assert!(!url.contains(&id));
         let all = device_issue_url(&[]);
+        assert!(all.contains("Device+model+and+connection"));
+        assert!(all.contains("What+went+wrong"));
+        assert!(url.contains("What+went+wrong"));
+        assert!(!all.contains(&id));
         assert!(!all.contains(&name));
         assert!(!all.contains("Connection"));
     }

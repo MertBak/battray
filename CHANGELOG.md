@@ -3,6 +3,15 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.21.5] - 2026-12-23
+
+### Added
+- AULA SC900 Pro battery and charging readings from the 2.4 GHz receiver and matching USB interfaces. BatTray listens for status reports without sending configuration commands. Hardware confirmation is pending (#47).
+
+### Fixed
+- Bluetooth names containing SC900PRO or SC900 Pro now identify a mouse when Windows omits the device class (#47).
+- Generic Corsair VOID ELITE and CompX FA09 receiver names now identify the headset or keyboard. Device reports include the Corsair battery state byte and ask which device and symptom to investigate (#46).
+
 ## [2.21.4] - 2026-12-23
 
 ### Fixed

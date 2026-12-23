@@ -181,6 +181,8 @@ fn classify_bt_device(name: &str, cod: Option<u32>, has_audio_node: bool) -> Dev
     // 2. Name heuristics (check specific headphone/earbud lines before generic speaker brands)
     let l = name.to_ascii_lowercase();
     if l.contains("mouse")
+        || l.contains("sc900pro")
+        || l.contains("sc900 pro")
         || l.contains("mx master")
         || l.contains("mx anywhere")
         || l.contains("viper")
@@ -1047,6 +1049,13 @@ mod tests {
             classify_bt_device("AULA F75", None, false),
             DeviceKind::Keyboard
         );
+    }
+
+    #[test]
+    fn aula_sc900_pro_is_a_mouse_even_without_bluetooth_class() {
+        for name in ["SC900PRO", "AULA SC900 Pro"] {
+            assert_eq!(classify_bt_device(name, None, false), DeviceKind::Mouse);
+        }
     }
 
     #[test]

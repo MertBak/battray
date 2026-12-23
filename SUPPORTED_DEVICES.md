@@ -59,6 +59,7 @@ The BatTray test suite uses protocol examples to exercise report decoding and de
 
 | Device or family | USB receiver, cable or protocol |
 | :--- | :--- |
+| AULA SC900 Pro | `SC900PRO` on the `093A:522C` receiver or matching `093A:622C` USB interface. Read-only `FF05:0001` input report `09` (33 bytes). Bluetooth uses the level reported by Windows. [Device report](https://github.com/MertBak/battray/issues/47) · [Report layout](https://github.com/wushuai0802/myfinder-device-battery/blob/main/docs/compatibility.md) · [Connection modes](https://github.com/livvaa/AulaToolkit) |
 | Audeze Maxwell and Maxwell 2 | `3329:4B18/4B19/4B28/4B29` receivers and `4B1A/4B1E` cables. [RACE frames][maxwell] |
 | AKG N9 Hybrid | `0ECB:20D9` receiver, shared RACE battery query. [Receiver coverage][batteryhub] |
 | MCHOSE V9 Turbo, first-generation V9/S9/G9/X9, XIBERIA K03S, AULA A7Pro, Dark Project HS5 V2 | `3837:6009/600A/600D`, `291D:385D`, product-gated `36F9:C001`, `38A6:0001`, and `10D6:B011`. Each reply uses that model's state mapping. [Model table][batteryhub] · [K03S captures][xiberia] |

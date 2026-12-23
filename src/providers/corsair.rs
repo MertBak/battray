@@ -137,6 +137,17 @@ fn parse_corsair_void_packet(resp: &[u8]) -> Option<(Option<u8>, ChargeStatus)> 
     Some((Some(level), status))
 }
 
+fn headset_name(pid: u16, product: &str) -> String {
+    let product = product.trim();
+    if !product.is_empty() && !product.eq_ignore_ascii_case("Hid Interface") {
+        product.to_owned()
+    } else if pid == 0x0A55 {
+        "Corsair VOID RGB ELITE Wireless".into()
+    } else {
+        format!("Corsair Wireless Headset ({pid:04X})")
+    }
+}
+
 fn poll_corsair_void(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
     let handle = HidHandle::open_rw_overlapped(&dev.path)?;
     handle.flush_queue();
@@ -155,6 +166,13 @@ fn poll_corsair_void(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)>
     for _ in 0..4 {
         let n = handle.read_overlapped(&mut resp, 350)?;
         if n >= 5 && resp[0] == 0x64 {
+            crate::diagnostics::protocol_result(&dev.path, || {
+                format!(
+                    "Corsair headset level={} state=0x{:02X}",
+                    resp[2] & 0x7F,
+                    resp[4]
+                )
+            });
             return parse_corsair_void_packet(&resp[..n]);
         }
     }
@@ -310,11 +328,7 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             }
             if let Some((percent, status)) = poll_corsair_void(dev) {
                 seen_pids.insert(dev.physical_key());
-                let name = if !dev.product.is_empty() {
-                    dev.product.clone()
-                } else {
-                    format!("Corsair Wireless Headset ({:04X})", dev.pid)
-                };
+                let name = headset_name(dev.pid, &dev.product);
                 out.push(DeviceBattery {
                     id: dev.stable_id(format!("corsair:{:04x}", dev.pid)),
                     name,
@@ -412,6 +426,19 @@ pub fn poll_corsair(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headset_names_replace_placeholder_products_only() {
+        assert_eq!(
+            headset_name(0x0A55, "Hid Interface"),
+            "Corsair VOID RGB ELITE Wireless"
+        );
+        assert_eq!(headset_name(0x0A55, "Custom Headset"), "Custom Headset");
+        assert_eq!(
+            headset_name(0x0A14, "HID interface"),
+            "Corsair Wireless Headset (0A14)"
+        );
+    }
 
     #[test]
     fn parse_corsair_void_discharging_with_mic_flag() {
