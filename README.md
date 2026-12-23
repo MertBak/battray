@@ -85,7 +85,7 @@ When several visible devices share an icon type, the taskbar adds short labels b
 > Check **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)** for the full brand & protocol matrix or open **Settings (`⚙`) → Report Device** in BatTray to prepare a support request.
 
 ### Download & Run
-1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.21.6-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
+1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.21.7-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
    - **Scoop:** `scoop bucket add battray https://github.com/MertBak/battray` then `scoop install battray`
    - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.

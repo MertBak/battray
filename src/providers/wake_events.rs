@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::oem;
 use crate::hid_util::{HidDeviceEntry, HidHandle};
 
 pub fn supported(entry: &HidDeviceEntry) -> bool {
@@ -14,6 +15,7 @@ pub fn supported(entry: &HidDeviceEntry) -> bool {
         entry.usage,
         entry.input_len,
     ) {
+        (0x093A, 0x522C, ..) => oem::sc900_receiver(entry),
         (0x1EA7, 0x0064 | 0x0066, 0xFFB5, 1, 8) => entry.output_len == 8,
         (0x24AE, 0x1414 | 0x1417, 0xFF00, 2, 13 | 16 | 19) => entry.output_len == entry.input_len,
         (0x046D, _, 0xFF00 | 0xFF43, _, 7 | 20) => entry.output_len == entry.input_len,
@@ -47,6 +49,41 @@ fn status_event(entry: &HidDeviceEntry, data: &[u8]) -> Option<(u8, u8)> {
 struct Reader {
     stop: Arc<AtomicBool>,
     finished: JoinHandle<()>,
+    sc900: Option<Arc<Sc900Stream>>,
+}
+
+// The status frame is the measurement. A new handle opened by the worker
+// after a wake notification would miss it.
+#[derive(Default)]
+pub(super) struct Sc900Stream(Mutex<Option<(Instant, u8, u8)>>);
+
+pub(super) const SC900_MAX_AGE: Duration = Duration::from_secs(15 * 60);
+
+impl Sc900Stream {
+    fn receive(&self, data: &[u8], now: Instant) -> bool {
+        let Ok(mut latest) = self.0.lock() else {
+            return false;
+        };
+        // An empty read is a normal listener timeout. Expire exactly once,
+        // even when the user's polling interval is longer than the cache TTL.
+        if oem::parse_sc900_pro(data).is_none() {
+            return latest
+                .take_if(|(at, _, _)| now.saturating_duration_since(*at) >= SC900_MAX_AGE)
+                .is_some();
+        }
+        let changed = latest.is_none_or(|(at, level, _)| {
+            level != data[1] || now.saturating_duration_since(at) >= SC900_MAX_AGE
+        });
+        *latest = Some((now, data[1], data[2]));
+        changed
+    }
+
+    pub(super) fn latest(&self, now: Instant) -> Option<(Instant, u8, u8)> {
+        self.0
+            .lock()
+            .ok()?
+            .filter(|(at, _, _)| now.saturating_duration_since(*at) < SC900_MAX_AGE)
+    }
 }
 
 impl Drop for Reader {
@@ -61,9 +98,17 @@ pub struct Watchers {
     open_failed: Arc<Mutex<HashSet<Vec<u16>>>>,
 }
 
-type Notify = dyn Fn(&HidDeviceEntry) + Send + Sync;
+pub type Notify = dyn Fn(&HidDeviceEntry) + Send + Sync;
 
 impl Watchers {
+    pub(super) fn sc900_stream(&self, device: &HidDeviceEntry) -> Option<&Sc900Stream> {
+        let reader = self.readers.get(&device.path)?;
+        if reader.finished.is_finished() {
+            return None;
+        }
+        reader.sc900.as_deref()
+    }
+
     pub fn reconcile(&mut self, inventory: Vec<HidDeviceEntry>, notify: Arc<Notify>) {
         self.readers.retain(|path, reader| {
             !reader.finished.is_finished() && inventory.iter().any(|dev| &dev.path == path)
@@ -85,21 +130,42 @@ impl Watchers {
             let running = Arc::clone(&stop);
             let notify = Arc::clone(&notify);
             let failed_set = Arc::clone(&self.open_failed);
+            let sc900 = oem::sc900_receiver(&device).then(|| Arc::new(Sc900Stream::default()));
+            let stream = sc900.clone();
             let Ok(finished) = thread::Builder::new()
                 .name("battray-hid-events".into())
                 .spawn(move || {
                     let Some(handle) = HidHandle::open_read(&device.path, true) else {
-                        if let Ok(mut failed) = failed_set.lock() {
+                        if stream.is_none()
+                            && let Ok(mut failed) = failed_set.lock()
+                        {
                             failed.insert(device.path);
                         }
                         return;
                     };
                     let mut report = vec![0; usize::from(device.input_len)];
+                    if let Some(receiver) = &stream {
+                        report[0] = 9;
+                        if handle.get_input_report(&mut report)
+                            && receiver.receive(&report, Instant::now())
+                            && !running.load(Ordering::Relaxed)
+                        {
+                            notify(&device);
+                        }
+                    }
                     let mut last_event = None;
                     while !running.load(Ordering::Relaxed) {
                         let Some(len) = handle.read_event(&mut report, 1250) else {
                             break;
                         };
+                        if let Some(receiver) = &stream {
+                            if receiver.receive(&report[..len], Instant::now())
+                                && !running.load(Ordering::Relaxed)
+                            {
+                                notify(&device);
+                            }
+                            continue;
+                        }
                         let Some(status) = status_event(&device, &report[..len]) else {
                             continue;
                         };
@@ -116,7 +182,14 @@ impl Watchers {
             else {
                 continue;
             };
-            self.readers.insert(path, Reader { stop, finished });
+            self.readers.insert(
+                path,
+                Reader {
+                    stop,
+                    finished,
+                    sc900,
+                },
+            );
         }
     }
 }
@@ -124,6 +197,92 @@ impl Watchers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sc900_silent_scans_keep_a_reading_without_renewing_it() {
+        let stream = Sc900Stream::default();
+        let now = Instant::now();
+        let mut frame = [0; 33];
+        frame[..3].copy_from_slice(&[9, 0x4D, 0x30]);
+        assert!(stream.receive(&frame, now));
+        for secs in [3, 6, 9, 180, 540, 899] {
+            let t = now + Duration::from_secs(secs);
+            assert!(!stream.receive(&[], t));
+            assert!(!stream.receive(&[9, 0xC8, 0x36], t));
+            assert_eq!(stream.latest(t), Some((now, 77, 0x30)));
+        }
+        let expired = now + SC900_MAX_AGE;
+        assert_eq!(stream.latest(expired), None);
+        assert!(stream.receive(&[], expired));
+        assert!(!stream.receive(&[], expired));
+        assert!(stream.receive(&frame, expired));
+        frame[2] = 0x36;
+        assert!(!stream.receive(&frame, expired + Duration::from_secs(1)));
+        frame[1] = 76;
+        assert!(stream.receive(&frame, expired + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn sc900_listener_feeds_refresh_and_is_dropped_on_removal() {
+        let mut entry = HidDeviceEntry {
+            path: vec![9, 0],
+            path_str: "mi_03".into(),
+            vid: 0x093A,
+            pid: 0x522C,
+            usage_page: 0xFF05,
+            usage: 1,
+            input_len: 33,
+            output_len: 33,
+            feature_len: 9,
+            product: "SC900PRO".into(),
+            container_id: Some("receiver".into()),
+        };
+        assert!(supported(&entry));
+        entry.pid = 0x622C;
+        assert!(!supported(&entry));
+        entry.pid = 0x522C;
+        entry.product = "other".into();
+        assert!(!supported(&entry));
+        entry.product = "SC900PRO".into();
+        let mut watchers = Watchers::default();
+        let stream = Arc::new(Sc900Stream::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let finished = thread::spawn(move || {
+            let _ = rx.recv();
+        });
+        watchers.readers.insert(
+            entry.path.clone(),
+            Reader {
+                stop: Arc::clone(&stop),
+                finished,
+                sc900: Some(Arc::clone(&stream)),
+            },
+        );
+        let hid = std::slice::from_ref(&entry);
+        assert!(oem::poll(hid, &watchers, false).is_empty());
+        let mut frame = [0; 33];
+        frame[..3].copy_from_slice(&[9, 0x4D, 0x30]);
+        let at = Instant::now();
+        assert!(stream.receive(&frame, at));
+        for _ in 0..3 {
+            let (devices, report) = crate::diagnostics::capture(|| {
+                crate::diagnostics::inventory(hid);
+                crate::diagnostics::probe("OEM", || oem::poll(hid, &watchers, false))
+            });
+            assert_eq!(devices.len(), 1);
+            assert_eq!(devices[0].last_seen, at);
+            assert_eq!(devices[0].percent, Some(77));
+            let summary = report.summary();
+            assert!(summary.contains("background listener"));
+            assert!(summary.contains("SC900 Pro input=09 4D 30 age="));
+            assert!(summary.contains("writes=0"));
+        }
+        watchers.reconcile(vec![], Arc::new(|_| {}));
+        assert!(stop.load(Ordering::Relaxed));
+        assert!(watchers.sc900_stream(&entry).is_none());
+        drop(tx);
+    }
 
     #[test]
     fn raigor_only_signals_on_radio_events() {

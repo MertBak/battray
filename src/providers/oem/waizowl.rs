@@ -184,7 +184,11 @@ mod tests {
                 }
                 let mut reply = [0; 65];
                 reply[..8].copy_from_slice(&[0, 1, 0, 0x8C, 1, 0, 1, 85]);
-                Some((spec.name, parse(&reply, query[1])?))
+                Some((
+                    spec.name,
+                    parse(&reply, query[1])?,
+                    std::time::Instant::now(),
+                ))
             });
             assert_eq!(devices.len(), 1);
             assert_eq!(devices[0].connection, ConnectionType::Usb);

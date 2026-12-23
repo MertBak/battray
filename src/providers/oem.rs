@@ -121,7 +121,7 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         (0x0ECB, 0x20D9) => ("AKG N9 Hybrid", Headset, Wireless24G, Maxwell),
         // Several unrelated PixArt mice share these IDs. Only claim the named mouse.
         (0x093A, 0x522C | 0x622C) if dev.product.trim().eq_ignore_ascii_case("SC900PRO") => (
-            "AULA SC900 Pro",
+            SC900_NAME,
             Mouse,
             if dev.pid == 0x522C { Wireless24G } else { Usb },
             Sc900Pro,
@@ -550,8 +550,16 @@ fn decode_packed_percent(value: u8) -> Option<Reading> {
     Some((Some(level), status))
 }
 
+pub(super) const SC900_NAME: &str = "AULA SC900 Pro";
+
+pub(super) fn sc900_receiver(dev: &HidDeviceEntry) -> bool {
+    dev.vid == 0x093A
+        && dev.pid == 0x522C
+        && matches!(profile(dev).map(|s| s.protocol), Some(Protocol::Sc900Pro))
+}
+
 // SC900 Pro status input (#47). Byte 2 carries DPI/rate settings, not the level.
-fn parse_sc900_pro(report: &[u8]) -> Option<Reading> {
+pub(super) fn parse_sc900_pro(report: &[u8]) -> Option<Reading> {
     let [0x09, packed, ..] = report else {
         return None;
     };
@@ -563,11 +571,26 @@ fn parse_sc900_pro(report: &[u8]) -> Option<Reading> {
 
 fn read_sc900_pro(dev: &HidDeviceEntry) -> Option<Reading> {
     let handle = HidHandle::open_read(&dev.path, true)?;
+    let receiver = sc900_receiver(dev);
+    // One-shot probes have no background listener. Ask for the same input
+    // report using standard HID GET_REPORT before waiting for a passive push.
+    if receiver {
+        let mut report = [0; 33];
+        report[0] = 9;
+        if handle.get_input_report(&mut report)
+            && let Some(reading) = parse_sc900_pro(&report)
+        {
+            crate::diagnostics::protocol_result(&dev.path, || {
+                format!("SC900 Pro snapshot=09 {:02X} {:02X}", report[1], report[2])
+            });
+            return Some(reading);
+        }
+    }
     let mut sample = None;
     let reading = read_interrupt(
         &handle,
         &mut [0; 33],
-        Instant::now() + Duration::from_millis(2200),
+        Instant::now() + Duration::from_millis(if receiver { 5000 } else { 2200 }),
         |report| {
             if let [0x09, level, settings, ..] = report {
                 sample = Some((*level, *settings));
@@ -1341,8 +1364,64 @@ fn display_name<'a>(entry: &'a HidDeviceEntry, spec: &Profile, fallback: &'a str
     fallback
 }
 
-pub fn poll(hid: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
-    poll_with(hid, read_device)
+fn recent_sc900_level(
+    entry: &HidDeviceEntry,
+    history: &crate::history::BatteryHistory,
+    now: u64,
+) -> Option<u8> {
+    let key = format!(
+        "device:hid:{:016x}",
+        crate::hid_util::physical_id_hash(entry.physical_key())
+    );
+    history.last_known_percent(&key, now, super::wake_events::SC900_MAX_AGE.as_secs())
+}
+
+pub fn poll(
+    hid: &[HidDeviceEntry],
+    watchers: &super::wake_events::Watchers,
+    one_shot: bool,
+) -> Vec<DeviceBattery> {
+    poll_with(hid, |entry, spec, entries| {
+        if sc900_receiver(entry)
+            && let Some(stream) = watchers.sc900_stream(entry)
+        {
+            let now = Instant::now();
+            let sample = stream.latest(now);
+            crate::diagnostics::listener_result(&entry.path, || match sample {
+                Some((at, value, settings)) => format!(
+                    "SC900 Pro input=09 {value:02X} {settings:02X} age={}s",
+                    now.saturating_duration_since(at).as_secs()
+                ),
+                None => "SC900 Pro waiting for input 09".into(),
+            });
+            let (at, value, _) = sample?;
+            return Some((spec.name, decode_packed_percent(value)?, at));
+        }
+        let result = read_device(entry, spec, entries);
+        // CLI probes have no in-memory listener. Never write the tray's history
+        // or pass a previous sample off as a live discharging measurement.
+        if result.is_none()
+            && one_shot
+            && sc900_receiver(entry)
+            && !crate::hid_util::poll_stopped()
+            && let Some(pct) = recent_sc900_level(
+                entry,
+                &crate::history::BatteryHistory::load(),
+                crate::unix_now_secs(),
+            )
+        {
+            crate::diagnostics::protocol_result(&entry.path, || {
+                "SC900 Pro last known (history, <=15 min)".into()
+            });
+            return Some((
+                spec.name,
+                (Some(pct), ChargeStatus::Sleeping),
+                Instant::now(),
+            ));
+        }
+        let (name, reading) = result?;
+        Some((name, reading, Instant::now()))
+    })
 }
 
 fn poll_with(
@@ -1351,7 +1430,7 @@ fn poll_with(
         &HidDeviceEntry,
         &Profile,
         &[HidDeviceEntry],
-    ) -> Option<(&'static str, Reading)>,
+    ) -> Option<(&'static str, Reading, Instant)>,
 ) -> Vec<DeviceBattery> {
     let mut seen = HashSet::new();
     let mut devices = Vec::new();
@@ -1360,7 +1439,7 @@ fn poll_with(
         if seen.contains(entry.physical_key()) {
             continue;
         }
-        let Some((name, (percent, status))) = read(entry, &spec, hid) else {
+        let Some((name, (percent, status), last_seen)) = read(entry, &spec, hid) else {
             continue;
         };
         seen.insert(entry.physical_key());
@@ -1376,7 +1455,7 @@ fn poll_with(
             since_charge_mins: None,
             battery_parts: None,
             history_points: Vec::new(),
-            last_seen: Instant::now(),
+            last_seen,
         });
     }
     devices
@@ -1386,9 +1465,8 @@ fn poll_with(
 mod tests {
     use super::*;
 
-    #[test]
-    fn sc900_pro_matches_the_reported_receiver_and_excludes_shared_ids() {
-        let mut entry = HidDeviceEntry {
+    fn sc900_entry() -> HidDeviceEntry {
+        HidDeviceEntry {
             path: Vec::new(),
             path_str: "mi_03".into(),
             vid: 0x093A,
@@ -1400,7 +1478,35 @@ mod tests {
             feature_len: 9,
             product: "SC900PRO".into(),
             container_id: None,
-        };
+        }
+    }
+
+    #[test]
+    fn sc900_cli_history_is_time_bounded_and_receiver_specific() {
+        let mut entry = sc900_entry();
+        let mut history = crate::history::BatteryHistory::ephemeral();
+        let key = format!(
+            "device:hid:{:016x}",
+            crate::hid_util::physical_id_hash("mi_03")
+        );
+        history.record_and_compute(
+            &key,
+            DeviceKind::Mouse,
+            SC900_NAME,
+            10_000,
+            Some(77),
+            ChargeStatus::Discharging,
+        );
+        assert_eq!(recent_sc900_level(&entry, &history, 10_180), Some(77));
+        assert_eq!(recent_sc900_level(&entry, &history, 10_901), None);
+        assert_eq!(recent_sc900_level(&entry, &history, 9_999), None);
+        entry.container_id = Some("unrelated".into());
+        assert_eq!(recent_sc900_level(&entry, &history, 10_180), None);
+    }
+
+    #[test]
+    fn sc900_pro_matches_the_reported_receiver_and_excludes_shared_ids() {
+        let mut entry = sc900_entry();
         let spec = profile(&entry).unwrap();
         assert_eq!(spec.kind, DeviceKind::Mouse);
         assert_eq!(spec.connection, ConnectionType::Wireless24G);
@@ -1416,6 +1522,21 @@ mod tests {
             entry.usage_page = page;
             assert!(!claims_collection(&entry));
         }
+    }
+
+    #[test]
+    fn sc900_hardware_samples_from_issue_47() {
+        let mut input = [0; 33];
+        input[..3].copy_from_slice(&[9, 0x4D, 0x30]);
+        assert_eq!(
+            parse_sc900_pro(&input),
+            Some((Some(77), ChargeStatus::Discharging))
+        );
+        input[..3].copy_from_slice(&[9, 0xC8, 0x36]);
+        assert_eq!(
+            parse_sc900_pro(&input),
+            Some((Some(72), ChargeStatus::Charging))
+        );
     }
 
     #[test]

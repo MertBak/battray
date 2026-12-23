@@ -153,6 +153,34 @@ fn drop_sleeping_dongle_duplicates_of_active_bt(devices: &mut Vec<DeviceBattery>
     });
 }
 
+fn prefer_live_sc900_connection(devices: &mut Vec<DeviceBattery>, scan_start: std::time::Instant) {
+    if !devices
+        .iter()
+        .any(|dev| dev.name == oem::SC900_NAME && dev.connection == ConnectionType::Wireless24G)
+    {
+        return;
+    }
+    let alternate = devices.iter().any(|dev| {
+        matches!(
+            dev.connection,
+            ConnectionType::Usb | ConnectionType::Bluetooth
+        ) && dev.percent.is_some()
+            && !dev.is_inactive()
+            && dev
+                .name
+                .to_ascii_lowercase()
+                .replace(' ', "")
+                .contains("sc900pro")
+    });
+    if alternate {
+        devices.retain(|dev| {
+            !(dev.name == oem::SC900_NAME
+                && dev.connection == ConnectionType::Wireless24G
+                && (dev.last_seen < scan_start || dev.status == ChargeStatus::Sleeping))
+        });
+    }
+}
+
 fn apply_sleep_cache(
     dev: &mut DeviceBattery,
     last_known: &mut HashMap<String, DeviceBattery>,
@@ -267,7 +295,8 @@ pub struct DevicePoller {
     last_observed: HashMap<String, DeviceBattery>,
     viper_v3_pro: razer::ViperV3ProIdentity,
     logitech: logitech::LogitechCache,
-    wake_inventory: Vec<crate::hid_util::HidDeviceEntry>,
+    watchers: wake_events::Watchers,
+    notify: Option<Arc<wake_events::Notify>>,
     last_stats: HashMap<String, DeviceStats>,
     legacy_ids: Vec<(String, String)>,
     history: Arc<Mutex<BatteryHistory>>,
@@ -290,7 +319,8 @@ impl DevicePoller {
             last_observed: HashMap::new(),
             viper_v3_pro: razer::ViperV3ProIdentity::default(),
             logitech: logitech::LogitechCache::default(),
-            wake_inventory: Vec::new(),
+            watchers: wake_events::Watchers::default(),
+            notify: None,
             last_stats: HashMap::new(),
             legacy_ids: Vec::new(),
             history: Arc::new(Mutex::new(history)),
@@ -323,8 +353,8 @@ impl DevicePoller {
         }
     }
 
-    pub fn take_wake_inventory(&mut self) -> Vec<crate::hid_util::HidDeviceEntry> {
-        std::mem::take(&mut self.wake_inventory)
+    pub fn watch_events(&mut self, notify: Arc<wake_events::Notify>) {
+        self.notify = Some(notify);
     }
 
     pub fn poll_all_with_flags(
@@ -334,6 +364,7 @@ impl DevicePoller {
         paused: &HashMap<String, String>,
         disabled_providers: &HashSet<String>,
     ) -> Vec<DeviceBattery> {
+        let scan_start = std::time::Instant::now();
         let mut hid_devices = enumerate_hid_devices();
         diagnostics::inventory(&hid_devices);
         let bluetooth_migrations = if disabled_providers.contains("logitech") {
@@ -367,11 +398,14 @@ impl DevicePoller {
             };
             !blocked_dev && !self.viper_v3_pro.paused_usb(device, blocked)
         });
-        self.wake_inventory = hid_devices
-            .iter()
-            .filter(|dev| wake_events::supported(dev))
-            .cloned()
-            .collect();
+        if let Some(notify) = &self.notify {
+            let inventory = hid_devices
+                .iter()
+                .filter(|d| wake_events::supported(d))
+                .cloned()
+                .collect();
+            self.watchers.reconcile(inventory, Arc::clone(notify));
+        }
         let mut devices = Vec::new();
         // Specific HID hardware providers first (richer telemetry: charging state, DualSense BT report, etc.)
         if !disabled_providers.contains("razer") {
@@ -384,7 +418,9 @@ impl DevicePoller {
                 asus::poll_asus(&hid_devices, blocked)
             }));
         }
-        devices.extend(poll_provider("OEM", || oem::poll(&hid_devices)));
+        devices.extend(poll_provider("OEM", || {
+            oem::poll(&hid_devices, &self.watchers, self.notify.is_none())
+        }));
         devices.extend(poll_provider("SONiX", || sonix::poll(&hid_devices)));
         devices.extend(poll_provider("CompX", || compx::poll_compx(&hid_devices)));
         if !disabled_providers.contains("steelseries") {
@@ -482,6 +518,7 @@ impl DevicePoller {
         self.legacy_ids.extend(bluetooth_migrations.iter().cloned());
         self.legacy_ids.extend(viper_migrations);
         devices = deduplicate_physical_devices(devices);
+        prefer_live_sc900_connection(&mut devices, scan_start);
         drop_sleeping_dongle_duplicates_of_active_bt(&mut devices);
 
         devices.retain(|dev| {
@@ -525,6 +562,22 @@ impl DevicePoller {
             if model_counts.get(&key) == Some(&1) {
                 let old_key = format!("{:?}:{}", key.0, key.1);
                 history.migrate_device_key(&old_key, &history_key);
+            }
+            // Repainting the same receiver sample must not advance history or
+            // reset its age. Other providers timestamp each new measurement.
+            if dev.name == oem::SC900_NAME
+                && dev.connection == ConnectionType::Wireless24G
+                && let Some(previous) = self.last_observed.get(&dev.id)
+                && previous.last_seen == dev.last_seen
+            {
+                dev.eta_minutes = previous.eta_minutes;
+                dev.since_charge_mins = previous.since_charge_mins;
+                dev.history_points.clone_from(&previous.history_points);
+                self.last_stats.insert(
+                    dev.id.clone(),
+                    history.stats_for(&history_key, dev.kind, &dev.name, now_unix),
+                );
+                continue;
             }
             let fresh_percent = dev.percent;
             apply_sleep_cache(dev, &mut self.last_known, &history, &history_key, now_unix);
@@ -767,6 +820,33 @@ mod tests {
             battery_parts: None,
             history_points: vec![],
             last_seen: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn sc900_cached_receiver_yields_to_live_usb_and_bluetooth() {
+        let mut radio = test_device(
+            "radio",
+            "rx",
+            ConnectionType::Wireless24G,
+            ChargeStatus::Discharging,
+        );
+        radio.name = oem::SC900_NAME.into();
+        let next = radio.last_seen + Duration::from_secs(180);
+        for (connection, name) in [
+            (ConnectionType::Usb, oem::SC900_NAME),
+            (ConnectionType::Bluetooth, "SC900PRO"),
+        ] {
+            let mut alt = test_device("alt", "alternate", connection, ChargeStatus::Charging);
+            alt.name = name.into();
+            let mut devices = vec![radio.clone(), alt.clone()];
+            prefer_live_sc900_connection(&mut devices, next);
+            assert_eq!(devices.len(), 1);
+            assert_eq!(devices[0].id, "alt");
+            alt.name = "Different mouse".into();
+            let mut devices = vec![radio.clone(), alt];
+            prefer_live_sc900_connection(&mut devices, next);
+            assert_eq!(devices.len(), 2);
         }
     }
 

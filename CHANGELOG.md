@@ -3,6 +3,12 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.21.7] - 2026-12-24
+
+### Fixed
+- AULA SC900 Pro on the 2.4 GHz receiver now listens between scans. A silent scan no longer drops the last reading or repeats a connection notification. The reading expires after 15 minutes without a valid report (#47).
+- One-shot probes request input report `09`, then wait up to five seconds for an unsolicited report if needed. A recent saved percentage for the same receiver can appear as `Sleeping` when no live reading arrives.
+
 ## [2.21.6] - 2026-12-23
 
 ### Added

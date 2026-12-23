@@ -133,7 +133,6 @@ pub(super) fn spawn(
         if let Ok(mut ctrl) = worker_shared.0.lock() {
             ctrl.history = Some(poller.history_handle());
         }
-        let mut watchers = providers::wake_events::Watchers::default();
         let weak = Arc::downgrade(&worker_shared);
         let wake: Arc<dyn Fn(&HidDeviceEntry) + Send + Sync> = Arc::new(move |hid| {
             let Some(shared) = weak.upgrade() else {
@@ -152,6 +151,7 @@ pub(super) fn spawn(
                 }
             }
         });
+        poller.watch_events(wake);
         loop {
             let (include_sys, probe_unknown, paused, disabled, report_requested) = {
                 let (lock, _) = &*worker_shared;
@@ -198,7 +198,6 @@ pub(super) fn spawn(
             if crate::hid_util::poll_stopped() {
                 break;
             }
-            watchers.reconcile(poller.take_wake_inventory(), Arc::clone(&wake));
             let report_ready = report.is_some();
             let stats = poller.latest_stats();
             let legacy_ids = poller.latest_legacy_ids();
@@ -243,7 +242,6 @@ pub(super) fn spawn(
             }
         }
         poller.flush_history();
-        drop(watchers);
     })
 }
 

@@ -19,6 +19,7 @@ pub struct HidReport {
 
 #[derive(Default)]
 struct Observation {
+    listener: bool,
     opened: u32,
     open_errors: u32,
     reads: u32,
@@ -132,6 +133,20 @@ pub fn io(key: Option<ProbeKey>, outcome: IoOutcome) {
             }
         });
     }
+}
+
+// The listener owns the handle on another thread. Don't count a cached
+// report as an open or read performed by this diagnostics scan.
+pub fn listener_result(path: &[u16], describe: impl FnOnce() -> String) {
+    ACTIVE.with_borrow_mut(|active| {
+        if let Some(report) = active.as_mut()
+            && let (Some(provider), Some(index)) = (report.provider, report.by_path.get(path))
+        {
+            let obs = report.observations.entry((provider, *index)).or_default();
+            obs.listener = true;
+            obs.protocol_results.push(describe());
+        }
+    });
 }
 
 /// Record protocol-level results for a specific collection only during diagnostics.
@@ -272,7 +287,9 @@ impl HidReport {
         for ((provider, index), obs) in &self.observations {
             visited.insert(*index);
             let collection = hid_collection(&self.interfaces[*index]);
-            let result = if obs.opened == 0 {
+            let result = if obs.listener {
+                "background listener"
+            } else if obs.opened == 0 {
                 "open failed"
             } else if obs.reads == 0 && obs.timeouts > 0 {
                 "timed out"
