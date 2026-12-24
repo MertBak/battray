@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.21.9] - 2026-12-25
+
+### Fixed
+- SteelSeries Arctis Nova 3X Wireless (`1038:226D`) now reads battery percentage and charging state from the correct fields on the 2.4 GHz receiver. A full battery could previously appear as 3% (#50).
+
 ## [2.21.8] - 2026-12-24
 
 ### Added

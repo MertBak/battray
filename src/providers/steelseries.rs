@@ -8,8 +8,8 @@ const STEELSERIES_VID: u16 = 0x1038;
 
 #[derive(Clone, Copy)]
 enum SsProtocol {
-    /// Nova 5 / 5X reports have an extra state byte before the percentage.
-    Nova5,
+    /// Nova 3X / 5 / 5X reports have an extra state byte before the percentage.
+    Nova5Layout,
     /// Nova 7 Gen 2 / Jan 2026+ firmware: MI_03 (UP 0xFFC0), cmd [0x00, 0xB0], direct 0..=100% at r[3], status at r[4]
     NovaPercentage,
     /// Original Nova 7 / 7X / 7P: MI_03 (UP 0xFFC0), cmd [0x00, 0xB0], discrete 0..=4 at r[3], status at r[4]
@@ -93,16 +93,23 @@ const KNOWN_STEELSERIES: &[SsSpec] = &[
         name: "Arctis Nova Pro Omni",
         proto: SsProtocol::NovaProOmni,
     },
+    // #50: the Nova 3X shares the Nova 5 status layout. The online state
+    // and the next device field precede the percentage (Windows byte 4).
+    SsSpec {
+        pid: 0x226D,
+        name: "Arctis Nova 3X Wireless",
+        proto: SsProtocol::Nova5Layout,
+    },
     // Arctis Nova 5 series
     SsSpec {
         pid: 0x2232,
         name: "Arctis Nova 5",
-        proto: SsProtocol::Nova5,
+        proto: SsProtocol::Nova5Layout,
     },
     SsSpec {
         pid: 0x2253,
         name: "Arctis Nova 5X",
-        proto: SsProtocol::Nova5,
+        proto: SsProtocol::Nova5Layout,
     },
     SsSpec {
         pid: 0x22A3,
@@ -275,6 +282,15 @@ fn poll_nova_pro_omni(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)
     None
 }
 
+fn parse_nova_reply(packet: &[u8], proto: SsProtocol) -> Option<(Option<u8>, ChargeStatus)> {
+    match proto {
+        SsProtocol::Nova5Layout => parse_nova5_status_packet(packet),
+        SsProtocol::NovaPercentage => parse_nova_status_packet(packet, false),
+        SsProtocol::NovaDiscrete => parse_nova_status_packet(packet, true),
+        _ => None,
+    }
+}
+
 fn poll_nova(dev: &HidDeviceEntry, proto: SsProtocol) -> Option<(Option<u8>, ChargeStatus)> {
     let handle = HidHandle::open_rw_overlapped(&dev.path)?;
     let out_len = (dev.output_len as usize).max(65);
@@ -301,11 +317,7 @@ fn poll_nova(dev: &HidDeviceEntry, proto: SsProtocol) -> Option<(Option<u8>, Cha
             break;
         };
         let packet = &resp[..n];
-        let parsed = match proto {
-            SsProtocol::Nova5 => parse_nova5_status_packet(packet),
-            _ => parse_nova_status_packet(packet, matches!(proto, SsProtocol::NovaDiscrete)),
-        };
-        if let Some(parsed) = parsed {
+        if let Some(parsed) = parse_nova_reply(packet, proto) {
             return Some(parsed);
         }
     }
@@ -693,41 +705,8 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             continue;
         }
 
-        let spec = KNOWN_STEELSERIES.iter().find(|s| s.pid == dev.pid);
-
-        // Match interface by usage page
-        let proto = match spec {
-            Some(s) => match s.proto {
-                SsProtocol::Nova5
-                | SsProtocol::NovaPercentage
-                | SsProtocol::NovaDiscrete
-                | SsProtocol::NovaProOmni => {
-                    if dev.usage_page != 0xFFC0
-                        || (matches!(s.proto, SsProtocol::Nova5 | SsProtocol::NovaProOmni)
-                            && !crate::diagnostics::interface_name(&dev.path_str)
-                                .split('&')
-                                .any(|component| component == "mi_03"))
-                        || (!matches!(s.proto, SsProtocol::NovaProOmni) && dev.usage != 0x0001)
-                    {
-                        continue;
-                    }
-                    s.proto
-                }
-                SsProtocol::LegacyArctis => {
-                    if dev.usage_page != 0xFF43 {
-                        continue;
-                    }
-                    s.proto
-                }
-            },
-            None => {
-                // Fallback for unknown future Nova wireless headsets on UP 0xFFC0
-                if dev.usage_page == 0xFFC0 && dev.usage == 0x0001 && dev.input_len >= 64 {
-                    SsProtocol::NovaPercentage
-                } else {
-                    continue;
-                }
-            }
+        let Some((proto, spec)) = headset_protocol(dev) else {
+            continue;
         };
 
         if seen_pids.contains(dev.physical_key()) {
@@ -743,7 +722,7 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         };
 
         let result = match proto {
-            SsProtocol::Nova5 | SsProtocol::NovaPercentage | SsProtocol::NovaDiscrete => {
+            SsProtocol::Nova5Layout | SsProtocol::NovaPercentage | SsProtocol::NovaDiscrete => {
                 poll_nova(dev, proto)
             }
             SsProtocol::NovaProOmni => poll_nova_pro_omni(dev),
@@ -778,9 +757,95 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     out
 }
 
+fn headset_protocol(dev: &HidDeviceEntry) -> Option<(SsProtocol, Option<&'static SsSpec>)> {
+    if dev.vid != STEELSERIES_VID {
+        return None;
+    }
+    let spec = KNOWN_STEELSERIES.iter().find(|s| s.pid == dev.pid);
+    let Some(model) = spec else {
+        return (dev.usage_page == 0xFFC0 && dev.usage == 1 && dev.input_len >= 64)
+            .then_some((SsProtocol::NovaPercentage, None));
+    };
+    let matches = match model.proto {
+        SsProtocol::LegacyArctis => dev.usage_page == 0xFF43,
+        SsProtocol::Nova5Layout | SsProtocol::NovaProOmni => {
+            dev.usage_page == 0xFFC0
+                && (dev.usage == 1 || matches!(model.proto, SsProtocol::NovaProOmni))
+                && crate::diagnostics::interface_name(&dev.path_str)
+                    .split('&')
+                    .any(|part| part == "mi_03")
+        }
+        SsProtocol::NovaPercentage | SsProtocol::NovaDiscrete => {
+            dev.usage_page == 0xFFC0 && dev.usage == 1
+        }
+    };
+    matches.then_some((model.proto, spec))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nova3x_receiver() -> HidDeviceEntry {
+        HidDeviceEntry {
+            path: vec![],
+            path_str: "mi_03".into(),
+            vid: 0x1038,
+            pid: 0x226D,
+            usage_page: 0xFFC0,
+            usage: 1,
+            input_len: 65,
+            output_len: 65,
+            feature_len: 1025,
+            product: "Arctis Nova 3X Wireless".into(),
+            container_id: None,
+        }
+    }
+
+    #[test]
+    fn nova3x_level_is_independent_of_the_status_byte_issue_50() {
+        let (proto, _) = headset_protocol(&nova3x_receiver()).unwrap();
+        let mut packet = [0; 65];
+        packet[..6].copy_from_slice(&[0, 0xB0, 3, 3, 100, 3]);
+        for (level, power, status) in [
+            (100, 3, ChargeStatus::Discharging),
+            (100, 1, ChargeStatus::Full),
+            (73, 1, ChargeStatus::Charging),
+            (3, 3, ChargeStatus::Discharging),
+            (0, 3, ChargeStatus::Discharging),
+        ] {
+            packet[4] = level;
+            packet[5] = power;
+            assert_eq!(
+                parse_nova_reply(&packet, proto),
+                Some((Some(level), status))
+            );
+            assert_eq!(
+                parse_nova_reply(&packet[1..], proto),
+                Some((Some(level), status))
+            );
+        }
+        packet[4] = 101;
+        assert_eq!(parse_nova_reply(&packet, proto), None);
+        packet[2] = 2;
+        assert_eq!(
+            parse_nova_reply(&packet, proto),
+            Some((None, ChargeStatus::Disconnected))
+        );
+    }
+
+    #[test]
+    fn nova3x_only_uses_the_receiver_status_interface() {
+        let mut dev = nova3x_receiver();
+        assert!(headset_protocol(&dev).is_some());
+        dev.path_str = "mi_05".into();
+        assert!(headset_protocol(&dev).is_none());
+        dev.usage_page = 0xFF00;
+        assert!(headset_protocol(&dev).is_none());
+        dev.usage_page = 0x000C;
+        dev.path_str = "mi_04".into();
+        assert!(headset_protocol(&dev).is_none());
+    }
 
     #[test]
     fn nova5_reads_the_percent_after_the_raw_report_prefix() {
