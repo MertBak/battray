@@ -447,6 +447,7 @@ impl TaskbarWidget {
 
     pub fn tick_anchor(&mut self) {
         if !unsafe { (*self.state).borrow() }.enabled {
+            self.dock_hook = None;
             if let Some(ref protocol) = self.protocol {
                 protocol.sync_monitors(HashMap::new());
             }
@@ -525,6 +526,9 @@ impl TaskbarWidget {
                 }
                 let moved = {
                     let mut st = unsafe { (*self.state).borrow_mut() };
+                    if st.tip_visible {
+                        hide_hover_tooltip(self.hwnd, &mut st);
+                    }
                     st.follow = glass.map(|glass| DockFollow { glass, ..follow });
                     st.last_geom.as_mut().map(|geom| {
                         geom.x += dx;
@@ -692,10 +696,11 @@ impl TaskbarWidget {
         for extra in &mut self.extra_bars {
             extra.hide_single();
         }
-        if self.is_root
-            && let Some(ref protocol) = self.protocol
-        {
-            protocol.sync_monitors(HashMap::new());
+        if self.is_root {
+            self.dock_hook = None;
+            if let Some(ref protocol) = self.protocol {
+                protocol.sync_monitors(HashMap::new());
+            }
         }
     }
 

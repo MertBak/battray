@@ -3,6 +3,15 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.22.2] - 2026-12-26
+
+### Added
+- **Smooth `rustyfiles` dock auto-hide slide tracking (#55):** Event-driven `SetWinEventHook` tracking in `src/taskbar_bar/follow.rs` (scoped to the dock process) moves, shows, and hides the widget in lockstep with the sliding `rustyfiles` island instead of waiting on the 500 ms timer. Thanks to `@tarikyzco` for the PR and side-by-side measurements!
+
+### Fixed
+- Clear the dock `WinEvent` hook when the widget is disabled or hidden and dismiss any visible hover tooltip while the dock slides.
+- Made `charge_target_80_notifies_when_charging_reaches_target_and_rearms_below_75` locale-safe using `format_percent(80)` (fixes failure on Turkish Windows where it formats as `%80`).
+
 ## [2.22.1] - 2026-12-25
 
 ### Fixed

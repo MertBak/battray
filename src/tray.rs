@@ -864,7 +864,7 @@ mod tests {
                 })
         );
         assert_eq!(titles.len(), 1);
-        assert!(titles[0].contains("80%"));
+        assert!(titles[0].contains(&format_percent(80)));
 
         // Staying at 85% while still charging should not re-fire
         dev.percent = Some(85);
