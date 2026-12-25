@@ -5,6 +5,9 @@ use animation::FillTransition;
 use anchor::*;
 pub use anchor::{is_fullscreen_game_active, taskbar_monitor_count};
 
+mod follow;
+use follow::{DockFollow, DockHook, FollowStep, follow_step};
+
 mod render;
 mod widgets_protocol;
 
@@ -17,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
@@ -73,6 +76,10 @@ pub const WM_APP_BAR_LEFT_CLICK: u32 = 0x8000 + 30;
 pub const WM_APP_BAR_RIGHT_CLICK: u32 = 0x8000 + 31;
 pub const WM_APP_BAR_MIDDLE_CLICK: u32 = 0x8000 + 32;
 pub const WM_APP_BAR_PROTOCOL: u32 = 0x8000 + 33;
+pub const WM_APP_BAR_FOLLOW: u32 = 0x8000 + 34;
+
+/// Longer than a dock slide: islands enter and leave the screen at slightly different times.
+const ISLAND_SWITCH_DELAY: Duration = Duration::from_millis(600);
 
 const BAR_CLASS_NAME: &str = "BatTrayTaskbarWidgetClass";
 const TIP_CLASS_NAME: &str = "BatTrayHoverTipClass";
@@ -140,6 +147,8 @@ struct BarState {
     tracking_mouse: bool,
     chip_rects: Vec<RECT>,
     last_geom: Option<BarGeometry>,
+    follow: Option<DockFollow>,
+    island_missing_since: Option<Instant>,
     last_appearance: Option<BarAppearance>,
     tip_hwnd: HWND,
     tip_visible: bool,
@@ -151,6 +160,7 @@ pub struct TaskbarWidget {
     extra_bars: Vec<TaskbarWidget>,
     protocol: Option<Arc<widgets_protocol::WidgetsCoordinator>>,
     is_root: bool,
+    dock_hook: Option<DockHook>,
 }
 
 impl TaskbarWidget {
@@ -277,6 +287,8 @@ impl TaskbarWidget {
                 tracking_mouse: false,
                 chip_rects: Vec::new(),
                 last_geom: None,
+                follow: None,
+                island_missing_since: None,
                 last_appearance: None,
                 tip_hwnd,
                 tip_visible: false,
@@ -290,6 +302,7 @@ impl TaskbarWidget {
                 extra_bars: Vec::new(),
                 protocol,
                 is_root,
+                dock_hook: None,
             })
         }
     }
@@ -348,6 +361,7 @@ impl TaskbarWidget {
                 &mut desired,
             );
         }
+        self.sync_dock_hook();
         if let Some(ref protocol) = self.protocol {
             if config.show_taskbar_bar {
                 protocol.sync_monitors(desired);
@@ -390,6 +404,9 @@ impl TaskbarWidget {
                 -crate::config::TASKBAR_OFFSET_MAX_PX,
                 crate::config::TASKBAR_OFFSET_MAX_PX,
             );
+            if st.monitor_idx != monitor_idx {
+                st.follow = None;
+            }
             st.monitor_idx = monitor_idx;
             update_fill_transitions(&mut st, devices);
             st.device_captions = device_captions(&devices[..devices.len().min(5)]);
@@ -441,8 +458,98 @@ impl TaskbarWidget {
         for extra in &mut self.extra_bars {
             extra.tick_anchor_with(&snapshot, true, &mut desired);
         }
+        self.sync_dock_hook();
         if let Some(ref protocol) = self.protocol {
             protocol.sync_monitors(desired);
+        }
+    }
+
+    fn sync_dock_hook(&mut self) {
+        let follow_of = |bar: &Self| unsafe { (*bar.state).borrow() }.follow.map(|f| f.hwnd);
+        let target = follow_of(self).or_else(|| self.extra_bars.iter().find_map(follow_of));
+        let owner = unsafe { (*self.state).borrow() }.owner_hwnd;
+        DockHook::sync(&mut self.dock_hook, owner, target);
+    }
+
+    /// Move with the dock island that just moved, appeared or disappeared.
+    pub fn follow_dock(&mut self, island: HWND) {
+        let mut reanchor = self.follow_dock_single(island);
+        for extra in &mut self.extra_bars {
+            reanchor |= extra.follow_dock_single(island);
+        }
+        if reanchor {
+            self.tick_anchor();
+        }
+    }
+
+    /// A sliding island is not recognized as a dock until it is almost at rest, and its
+    /// neighbours arrive at other times. Returns whether our island is on screen while the
+    /// anchor scan must not override it; gives up after `ISLAND_SWITCH_DELAY`.
+    fn hold_for_island(&self, anchor: Option<HWND>) -> Option<bool> {
+        let mut st = unsafe { (*self.state).borrow_mut() };
+        let missing = st
+            .follow
+            .filter(|f| Some(f.hwnd) != anchor && unsafe { IsWindow(f.hwnd) != 0 })
+            .map(|f| f.shown_glass().is_some())
+            .filter(|&shown| shown || anchor.is_some());
+        if missing.is_none() {
+            st.island_missing_since = None;
+            return None;
+        }
+        let since = *st.island_missing_since.get_or_insert_with(Instant::now);
+        missing.filter(|_| since.elapsed() < ISLAND_SWITCH_DELAY)
+    }
+
+    fn follow_dock_single(&mut self, island: HWND) -> bool {
+        let (follow, visible) = {
+            let st = unsafe { (*self.state).borrow() };
+            match st.follow {
+                Some(follow) if st.enabled && follow.hwnd == island => (follow, st.visible),
+                _ => return false,
+            }
+        };
+        let glass = follow.shown_glass();
+        match follow_step(follow.glass, glass, visible) {
+            FollowStep::Stay => false,
+            FollowStep::Reanchor => true,
+            FollowStep::Hide => {
+                self.hide_single();
+                false
+            }
+            FollowStep::MoveBy(dx, dy) | FollowStep::ShowAt(dx, dy) => {
+                if !visible {
+                    let monitor = unsafe { MonitorFromWindow(island, MONITOR_DEFAULTTONEAREST) };
+                    if is_fullscreen_active(island, monitor) {
+                        return false;
+                    }
+                }
+                let moved = {
+                    let mut st = unsafe { (*self.state).borrow_mut() };
+                    st.follow = glass.map(|glass| DockFollow { glass, ..follow });
+                    st.last_geom.as_mut().map(|geom| {
+                        geom.x += dx;
+                        geom.y += dy;
+                        *geom
+                    })
+                };
+                let Some(geom) = moved else {
+                    return true;
+                };
+                let mut flags = SWP_NOACTIVATE | SWP_NOSIZE;
+                if visible {
+                    flags |= SWP_NOZORDER;
+                } else {
+                    flags |= SWP_SHOWWINDOW;
+                    let mut st = unsafe { (*self.state).borrow_mut() };
+                    st.visible = true;
+                    // Readings may have changed while hidden; the next anchor tick repaints.
+                    st.last_appearance = None;
+                }
+                unsafe {
+                    SetWindowPos(self.hwnd, HWND_TOPMOST, geom.x, geom.y, 0, 0, flags);
+                }
+                false
+            }
         }
     }
 
@@ -517,7 +624,14 @@ impl TaskbarWidget {
             }
             return;
         }
-        let Some(anchor) = snapshot.and_then(|s| s.for_monitor(monitor_idx, exact_monitor)) else {
+        let anchor = snapshot.and_then(|s| s.for_monitor(monitor_idx, exact_monitor));
+        if let Some(shown) = self.hold_for_island(anchor.map(|a| a.hwnd)) {
+            if !shown {
+                self.hide_single();
+            }
+            return;
+        }
+        let Some(anchor) = anchor else {
             self.hide_single();
             return;
         };
@@ -610,7 +724,16 @@ impl TaskbarWidget {
             return;
         }
 
-        let Some(anchor) = snapshot.for_monitor(monitor_idx, exact_monitor) else {
+        let anchor = snapshot.for_monitor(monitor_idx, exact_monitor);
+        if let Some(shown) = self.hold_for_island(anchor.map(|a| a.hwnd)) {
+            if !shown {
+                self.hide_single();
+            } else if force_redraw {
+                unsafe { (*self.state).borrow_mut() }.last_appearance = None;
+            }
+            return;
+        }
+        let Some(anchor) = anchor else {
             self.hide_single();
             return;
         };
@@ -969,6 +1092,7 @@ impl TaskbarWidget {
             force_redraw || count_changed || geom_changed || !was_visible || appearance_changed;
         let mut st = unsafe { (*self.state).borrow_mut() };
         st.visible = true;
+        st.follow = DockFollow::for_anchor(&anchor);
         if need_paint {
             let light = appearance.light;
             st.last_geom = Some(geom);

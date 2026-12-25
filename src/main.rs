@@ -78,8 +78,8 @@ use popup::{
 use providers::DevicePoller;
 use status_export::{StatusExport, devices_to_json};
 use taskbar_bar::{
-    TaskbarWidget, WM_APP_BAR_LEFT_CLICK, WM_APP_BAR_MIDDLE_CLICK, WM_APP_BAR_PROTOCOL,
-    WM_APP_BAR_RIGHT_CLICK,
+    TaskbarWidget, WM_APP_BAR_FOLLOW, WM_APP_BAR_LEFT_CLICK, WM_APP_BAR_MIDDLE_CLICK,
+    WM_APP_BAR_PROTOCOL, WM_APP_BAR_RIGHT_CLICK,
 };
 use tray::{
     CMD_ACCENT_AUTO, CMD_ACCENT_CYAN, CMD_ACCENT_GREEN, CMD_ACCENT_ORANGE, CMD_ACCENT_PURPLE,
@@ -1193,6 +1193,12 @@ fn dispatch_host_message(
             }
             unsafe {
                 SetTimer(hwnd, TIMER_BAR_SETTLE, 45, None);
+            }
+            0
+        }
+        WM_APP_BAR_FOLLOW => {
+            if let Some(ref mut bar) = app.bar {
+                bar.follow_dock(wparam as HWND);
             }
             0
         }

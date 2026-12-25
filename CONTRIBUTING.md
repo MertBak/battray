@@ -34,6 +34,7 @@ src/
 ├── taskbar_bar.rs     # Multi-monitor / All-Monitors Shell_TrayWnd docked taskbar widget & fullscreen game detection
 │   ├── anchor.rs      # Explorer & rustyfiles 4-edge dock placement math
 │   ├── animation.rs   # Smooth battery fill & critical pulse transitions
+│   ├── follow.rs      # Event-driven tracking of the sliding rustyfiles dock island
 │   ├── render.rs      # Full, Compact, Percent, and Ring / Thin Ring layered compositing
 │   └── widgets_protocol.rs # Taskbar Widgets Protocol v1 layout, registry watch & leader UIA measurement
 └── providers/
