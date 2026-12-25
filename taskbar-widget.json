@@ -1,0 +1,27 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Tsprnay/taskbar-widgets-protocol/main/schema/taskbar-widget.schema.json",
+  "protocol": 1,
+  "id": "mertbak.battray",
+  "name": {
+    "en": "BatTray"
+  },
+  "summary": {
+    "en": "Lightweight native Rust + Win32 battery widget for wireless mice, keyboards, headsets, controllers, and Bluetooth devices"
+  },
+  "author": "MertBak",
+  "repo": "https://github.com/MertBak/battray",
+  "license": "MIT",
+  "platforms": [
+    "win11-x64"
+  ],
+  "install": {
+    "release": {
+      "asset": "battray.exe",
+      "checksums": "SHA256SUMS.txt"
+    }
+  },
+  "layout": {
+    "minWidth": 64,
+    "prefWidth": 180
+  }
+}

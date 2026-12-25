@@ -585,6 +585,7 @@ impl AppState {
             CMD_EXIT => unsafe {
                 if let Some(ref mut bar) = self.bar {
                     bar.hide();
+                    bar.shutdown_protocol();
                 }
                 self.tray.remove_all();
                 PostQuitMessage(0);

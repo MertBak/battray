@@ -78,7 +78,8 @@ use popup::{
 use providers::DevicePoller;
 use status_export::{StatusExport, devices_to_json};
 use taskbar_bar::{
-    TaskbarWidget, WM_APP_BAR_LEFT_CLICK, WM_APP_BAR_MIDDLE_CLICK, WM_APP_BAR_RIGHT_CLICK,
+    TaskbarWidget, WM_APP_BAR_LEFT_CLICK, WM_APP_BAR_MIDDLE_CLICK, WM_APP_BAR_PROTOCOL,
+    WM_APP_BAR_RIGHT_CLICK,
 };
 use tray::{
     CMD_ACCENT_AUTO, CMD_ACCENT_CYAN, CMD_ACCENT_GREEN, CMD_ACCENT_ORANGE, CMD_ACCENT_PURPLE,
@@ -1086,6 +1087,7 @@ unsafe extern "system" fn host_wnd_proc(
                     | WM_APP_POPUP_PIN_DEVICE
                     | WM_APP_POPUP_COMMAND
                     | WM_APP_BAR_ZORDER
+                    | WM_APP_BAR_PROTOCOL
                     | WM_DEVICECHANGE
                     | WM_POWERBROADCAST
                     | WM_SETTINGCHANGE
@@ -1124,6 +1126,7 @@ fn dispatch_host_message(
             .into_iter()
             .filter(|d| !app.config.hidden_devices.contains(&d.id))
             .collect();
+        app.bar = None;
         app.bar = TaskbarWidget::new(hwnd, app.config.show_taskbar_bar);
         if let Some(ref mut bar) = app.bar {
             let bar_devs = bar_devices_for(&visible, &app.config);
@@ -1190,6 +1193,12 @@ fn dispatch_host_message(
             }
             unsafe {
                 SetTimer(hwnd, TIMER_BAR_SETTLE, 45, None);
+            }
+            0
+        }
+        WM_APP_BAR_PROTOCOL => {
+            if let Some(ref mut bar) = app.bar {
+                bar.tick_anchor();
             }
             0
         }
@@ -1320,6 +1329,7 @@ fn dispatch_host_message(
                 }
                 let alive = app.bar.as_ref().is_some_and(|b| b.is_alive());
                 if !alive && app.config.show_taskbar_bar {
+                    app.bar = None;
                     if let Some(bar) = TaskbarWidget::new(hwnd, true) {
                         app.bar = Some(bar);
                         app.apply_latest_to_ui();
@@ -1365,6 +1375,7 @@ fn dispatch_host_message(
             if wparam != 0 {
                 if let Some(ref mut bar) = app.bar {
                     bar.hide();
+                    bar.shutdown_protocol();
                 }
                 app.tray.remove_all();
                 let (lock, cv) = &*app.shared;

@@ -34,7 +34,8 @@ src/
 ├── taskbar_bar.rs     # Multi-monitor / All-Monitors Shell_TrayWnd docked taskbar widget & fullscreen game detection
 │   ├── anchor.rs      # Explorer & rustyfiles 4-edge dock placement math
 │   ├── animation.rs   # Smooth battery fill & critical pulse transitions
-│   └── render.rs      # Full, Compact, Percent, and Ring / Thin Ring layered compositing
+│   ├── render.rs      # Full, Compact, Percent, and Ring / Thin Ring layered compositing
+│   └── widgets_protocol.rs # Taskbar Widgets Protocol v1 layout, registry watch & leader UIA measurement
 └── providers/
     ├── mod.rs             # Provider orchestration, disabled-provider isolation, dedup & sleep caching
     ├── asus.rs            # ASUS ROG / TUF wireless mice, keyboards & Omni Receiver (0x12 0x07 / 0x01)

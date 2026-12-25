@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.22.0] - 2026-12-25
+
+### Added
+- **Taskbar Widgets Protocol v1 (`mertbak.battray`):** Cooperates with other compatible Windows 11 taskbar widgets (such as Barograph) via `HKCU\Software\TaskbarWidgets\v1` when placed on an Explorer taskbar, aligned right, with zero offset (#53). Implemented directly on `windows-sys 0.59` with zero extra crates, a dedicated background thread for registry watching and leader UI Automation measurement, and a `taskbar-widget.json` manifest. Everything else (including `rustyfiles`, left placement, vertical docks, and manual offsets) remains unchanged.
+
 ## [2.21.10] - 2026-12-25
 
 ### Fixed

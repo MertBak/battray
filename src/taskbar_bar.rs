@@ -6,6 +6,7 @@ use anchor::*;
 pub use anchor::{is_fullscreen_game_active, taskbar_monitor_count};
 
 mod render;
+mod widgets_protocol;
 
 pub(crate) use render::brand_color_rgb_for_device;
 #[cfg(test)]
@@ -15,6 +16,7 @@ use render::{Canvas, measure_text_width, paint_layered_bar, render_text_mask};
 use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{
@@ -70,6 +72,7 @@ const SW_SHOWNOACTIVATE: i32 = 4;
 pub const WM_APP_BAR_LEFT_CLICK: u32 = 0x8000 + 30;
 pub const WM_APP_BAR_RIGHT_CLICK: u32 = 0x8000 + 31;
 pub const WM_APP_BAR_MIDDLE_CLICK: u32 = 0x8000 + 32;
+pub const WM_APP_BAR_PROTOCOL: u32 = 0x8000 + 33;
 
 const BAR_CLASS_NAME: &str = "BatTrayTaskbarWidgetClass";
 const TIP_CLASS_NAME: &str = "BatTrayHoverTipClass";
@@ -146,14 +149,31 @@ pub struct TaskbarWidget {
     pub hwnd: HWND,
     state: *const std::cell::RefCell<BarState>,
     extra_bars: Vec<TaskbarWidget>,
+    protocol: Option<Arc<widgets_protocol::WidgetsCoordinator>>,
+    is_root: bool,
 }
 
 impl TaskbarWidget {
     pub fn new(owner_hwnd: HWND, enabled: bool) -> Option<Self> {
-        Self::new_for_monitor(owner_hwnd, enabled, 0)
+        let protocol = widgets_protocol::WidgetsCoordinator::start(owner_hwnd);
+        Self::new_for_monitor(owner_hwnd, enabled, 0, protocol, true)
     }
 
-    fn new_for_monitor(owner_hwnd: HWND, enabled: bool, monitor_idx: u8) -> Option<Self> {
+    pub fn shutdown_protocol(&mut self) {
+        if self.is_root
+            && let Some(ref protocol) = self.protocol
+        {
+            protocol.shutdown();
+        }
+    }
+
+    fn new_for_monitor(
+        owner_hwnd: HWND,
+        enabled: bool,
+        monitor_idx: u8,
+        protocol: Option<Arc<widgets_protocol::WidgetsCoordinator>>,
+        is_root: bool,
+    ) -> Option<Self> {
         unsafe {
             let hinst = GetModuleHandleW(null());
             let class_w = to_wide(BAR_CLASS_NAME);
@@ -268,6 +288,8 @@ impl TaskbarWidget {
                 hwnd,
                 state,
                 extra_bars: Vec::new(),
+                protocol,
+                is_root,
             })
         }
     }
@@ -282,8 +304,9 @@ impl TaskbarWidget {
 
     pub fn update(&mut self, config: &AppConfig, devices: &[DeviceBattery]) {
         let snapshot = AnchorSnapshot::capture();
+        let mut desired: HashMap<String, widgets_protocol::DesiredMonitor> = HashMap::new();
         if config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL {
-            self.update_single(config, devices, 0, &snapshot, false);
+            self.update_single(config, devices, 0, &snapshot, false, &mut desired);
             let target_extra = snapshot.monitor_count().min(8).saturating_sub(1);
             self.extra_bars.retain(|b| b.is_alive());
             while self.extra_bars.len() > target_extra {
@@ -292,20 +315,45 @@ impl TaskbarWidget {
             while self.extra_bars.len() < target_extra {
                 let mon_idx = (self.extra_bars.len() + 1) as u8;
                 let owner_hwnd = unsafe { (*self.state).borrow().owner_hwnd };
-                if let Some(bar) =
-                    Self::new_for_monitor(owner_hwnd, config.show_taskbar_bar, mon_idx)
-                {
+                if let Some(bar) = Self::new_for_monitor(
+                    owner_hwnd,
+                    config.show_taskbar_bar,
+                    mon_idx,
+                    self.protocol.clone(),
+                    false,
+                ) {
                     self.extra_bars.push(bar);
                 } else {
                     break;
                 }
             }
             for (i, extra) in self.extra_bars.iter_mut().enumerate() {
-                extra.update_single(config, devices, (i + 1) as u8, &snapshot, true);
+                extra.update_single(
+                    config,
+                    devices,
+                    (i + 1) as u8,
+                    &snapshot,
+                    true,
+                    &mut desired,
+                );
             }
         } else {
             self.extra_bars.clear();
-            self.update_single(config, devices, config.taskbar_monitor, &snapshot, false);
+            self.update_single(
+                config,
+                devices,
+                config.taskbar_monitor,
+                &snapshot,
+                false,
+                &mut desired,
+            );
+        }
+        if let Some(ref protocol) = self.protocol {
+            if config.show_taskbar_bar {
+                protocol.sync_monitors(desired);
+            } else {
+                protocol.sync_monitors(HashMap::new());
+            }
         }
     }
 
@@ -316,6 +364,7 @@ impl TaskbarWidget {
         monitor_idx: u8,
         snapshot: &AnchorSnapshot,
         exact_monitor: bool,
+        desired: &mut HashMap<String, widgets_protocol::DesiredMonitor>,
     ) {
         let effective_font = crate::rustyfiles_sync::effective_ui_font(
             &config.ui_font,
@@ -346,7 +395,7 @@ impl TaskbarWidget {
             st.device_captions = device_captions(&devices[..devices.len().min(5)]);
             st.devices = devices.to_vec();
         }
-        self.redraw_and_anchor(true, snapshot, exact_monitor);
+        self.redraw_and_anchor(true, snapshot, exact_monitor, desired);
         let (start_fill, tip_idx, tip_hide) = {
             let st = unsafe { (*self.state).borrow() };
             let start_fill = st.visible && !st.fill_transitions.is_empty();
@@ -363,7 +412,7 @@ impl TaskbarWidget {
                 unsafe { (*self.state).borrow_mut() }
                     .fill_transitions
                     .clear();
-                self.redraw_and_anchor(true, snapshot, exact_monitor);
+                self.redraw_and_anchor(true, snapshot, exact_monitor, desired);
             }
         } else {
             unsafe {
@@ -381,16 +430,28 @@ impl TaskbarWidget {
 
     pub fn tick_anchor(&mut self) {
         if !unsafe { (*self.state).borrow() }.enabled {
+            if let Some(ref protocol) = self.protocol {
+                protocol.sync_monitors(HashMap::new());
+            }
             return;
         }
         let snapshot = AnchorSnapshot::capture();
-        self.tick_anchor_with(&snapshot, false);
+        let mut desired: HashMap<String, widgets_protocol::DesiredMonitor> = HashMap::new();
+        self.tick_anchor_with(&snapshot, false, &mut desired);
         for extra in &mut self.extra_bars {
-            extra.tick_anchor_with(&snapshot, true);
+            extra.tick_anchor_with(&snapshot, true, &mut desired);
+        }
+        if let Some(ref protocol) = self.protocol {
+            protocol.sync_monitors(desired);
         }
     }
 
-    fn tick_anchor_with(&mut self, snapshot: &AnchorSnapshot, exact_monitor: bool) {
+    fn tick_anchor_with(
+        &mut self,
+        snapshot: &AnchorSnapshot,
+        exact_monitor: bool,
+        desired: &mut HashMap<String, widgets_protocol::DesiredMonitor>,
+    ) {
         if !self.is_alive() {
             return;
         }
@@ -412,7 +473,7 @@ impl TaskbarWidget {
             }
             theme_changed || was_pulsing != st.pulse_phase
         };
-        self.redraw_and_anchor(force_redraw, snapshot, exact_monitor);
+        self.redraw_and_anchor(force_redraw, snapshot, exact_monitor, desired);
     }
 
     /// Ultra-fast Z-order guard triggered immediately by WinEvent hook.
@@ -473,7 +534,8 @@ impl TaskbarWidget {
         }
         if !visible {
             if let Some(snap) = snapshot {
-                self.redraw_and_anchor(false, snap, exact_monitor);
+                let mut ignored = HashMap::new();
+                self.redraw_and_anchor(false, snap, exact_monitor, &mut ignored);
             }
             return;
         }
@@ -516,6 +578,11 @@ impl TaskbarWidget {
         for extra in &mut self.extra_bars {
             extra.hide_single();
         }
+        if self.is_root
+            && let Some(ref protocol) = self.protocol
+        {
+            protocol.sync_monitors(HashMap::new());
+        }
     }
 
     pub fn is_visible(&self) -> bool {
@@ -528,6 +595,7 @@ impl TaskbarWidget {
         force_redraw: bool,
         snapshot: &AnchorSnapshot,
         exact_monitor: bool,
+        desired: &mut HashMap<String, widgets_protocol::DesiredMonitor>,
     ) {
         if !self.is_alive() {
             self.hide_single();
@@ -600,129 +668,206 @@ impl TaskbarWidget {
             let offset_scaled = scale(st.offset_px);
             let (start, end) = anchor.axis_span(st.monitor_idx, scale);
 
-            let (bar_w, bar_h, screen_x, screen_y, effective_scale, layout_count) =
-                if anchor.dock_edge.is_vertical() {
-                    let tb_w = (tb_rc.right - tb_rc.left).max(1);
-                    let dock_scale = (tb_w as f32 / scale(56).max(1) as f32).clamp(0.65, 1.30);
-                    let eff = sf * dock_scale;
-                    let bar_w = if !anchor.has_backdrop {
-                        (((tb_w as f32) * sf).round() as i32).clamp(scale(42), scale(88))
-                    } else {
-                        ((((tb_w - scale(4)).max(scale(42)) as f32) * sf).round() as i32)
-                            .clamp(scale(42), tb_w.max(scale(42)))
-                    }
-                    .min(tb_w);
-                    let (_, chip_h) = vertical_chip_metrics(style, &st.device_captions, scale, eff);
-                    let pad_y = scale(if use_unified_capsule { 9 } else { 4 });
-                    let chip_gap = scale(4);
-                    let (start, end) = if !anchor.is_explorer
-                        && start > end
-                        && left_rc.top == tray_rc.top
-                        && left_rc.bottom == tray_rc.bottom
-                    {
-                        single_island_span(
-                            tb_rc.top + scale(8),
-                            tb_rc.bottom - scale(8),
-                            end,
-                            start,
-                            if count == 0 {
-                                scale(20)
-                            } else {
-                                chip_h + 2 * pad_y
-                            },
-                            st.position,
-                        )
-                    } else {
-                        (start, end)
-                    };
-                    let (start, end) = span_around_islands(
-                        start,
+            let (bar_w, bar_h, screen_x, screen_y, effective_scale, layout_count) = if anchor
+                .dock_edge
+                .is_vertical()
+            {
+                let tb_w = (tb_rc.right - tb_rc.left).max(1);
+                let dock_scale = (tb_w as f32 / scale(56).max(1) as f32).clamp(0.65, 1.30);
+                let eff = sf * dock_scale;
+                let bar_w = if !anchor.has_backdrop {
+                    (((tb_w as f32) * sf).round() as i32).clamp(scale(42), scale(88))
+                } else {
+                    ((((tb_w - scale(4)).max(scale(42)) as f32) * sf).round() as i32)
+                        .clamp(scale(42), tb_w.max(scale(42)))
+                }
+                .min(tb_w);
+                let (_, chip_h) = vertical_chip_metrics(style, &st.device_captions, scale, eff);
+                let pad_y = scale(if use_unified_capsule { 9 } else { 4 });
+                let chip_gap = scale(4);
+                let (start, end) = if !anchor.is_explorer
+                    && start > end
+                    && left_rc.top == tray_rc.top
+                    && left_rc.bottom == tray_rc.bottom
+                {
+                    single_island_span(
+                        tb_rc.top + scale(8),
+                        tb_rc.bottom - scale(8),
                         end,
-                        anchor.interior_islands,
-                        scale(8),
+                        start,
                         if count == 0 {
                             scale(20)
                         } else {
                             chip_h + 2 * pad_y
                         },
                         st.position,
-                    );
-                    let available = end - start;
-                    let (extent, shown) =
-                        fit_chip_extent(available, pad_y, chip_gap, (0..count).map(|_| chip_h));
-                    let bar_h = if count == 0 {
-                        scale(48).min(available)
-                    } else {
-                        extent
-                    };
-                    let base = match st.position {
-                        TaskbarPosition::Right => end - bar_h,
-                        TaskbarPosition::Left => start,
-                    };
-                    let sy = apply_axis_offset(base, offset_scaled, start, end - bar_h);
-                    let sx = tb_rc.left + (tb_w - bar_w) / 2;
-                    (bar_w, bar_h, sx, sy, eff, shown)
+                    )
                 } else {
-                    let tb_h = (tb_rc.bottom - tb_rc.top).max(1);
-                    let dock_scale = if anchor.is_explorer {
-                        1.0
-                    } else {
-                        (tb_h as f32 / scale(48).max(1) as f32).clamp(0.62, 1.35)
-                    };
-                    let eff = sf * dock_scale;
-                    let bar_h = if anchor.is_explorer {
-                        let ref_h = tb_h.min(scale(48));
-                        let raw_bar_h = (((ref_h - scale(10)) as f32) * sf).round() as i32;
-                        raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)))
-                    } else if !anchor.has_backdrop {
-                        (((tb_h as f32) * sf).round() as i32).clamp(scale(20), tb_h.max(scale(20)))
-                    } else {
-                        ((((tb_h - scale(4)).max(scale(20)) as f32) * sf).round() as i32)
-                            .clamp(scale(20), tb_h.max(scale(20)))
-                    }
-                    .min(tb_h);
-                    let chip_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
-                    let pad_x = if use_unified_capsule && !anchor.has_backdrop {
-                        scale(11)
-                    } else if use_unified_capsule {
-                        scale(6)
-                    } else {
-                        scale(2)
-                    };
-                    let chip_widths =
-                        st.devices
-                            .iter()
-                            .zip(&st.device_captions)
-                            .map(|(device, caption)| {
-                                chip_width_for(device, caption.is_some(), dpi, style, eff)
-                            });
-                    let first_chip = chip_widths
-                        .clone()
-                        .next()
-                        .map_or(scale(20), |width| width + 2 * pad_x);
-                    let (start, end) = span_around_islands(
-                        start,
-                        end,
-                        anchor.interior_islands,
-                        scale(8),
-                        first_chip,
-                        st.position,
-                    );
-                    let available = end - start;
-                    let (extent, shown) = fit_chip_extent(available, pad_x, chip_gap, chip_widths);
-                    let bar_w = if count == 0 {
-                        (((scale(74) as f32) * dock_scale).round() as i32).min(available)
-                    } else {
-                        extent
-                    };
-                    let base = match st.position {
-                        TaskbarPosition::Right => end - bar_w,
-                        TaskbarPosition::Left => start,
-                    };
-                    let sx = apply_axis_offset(base, offset_scaled, start, end - bar_w);
-                    let sy = tb_rc.top + (tb_h - bar_h) / 2;
-                    (bar_w, bar_h, sx, sy, eff, shown)
+                    (start, end)
                 };
+                let (start, end) = span_around_islands(
+                    start,
+                    end,
+                    anchor.interior_islands,
+                    scale(8),
+                    if count == 0 {
+                        scale(20)
+                    } else {
+                        chip_h + 2 * pad_y
+                    },
+                    st.position,
+                );
+                let available = end - start;
+                let (extent, shown) =
+                    fit_chip_extent(available, pad_y, chip_gap, (0..count).map(|_| chip_h));
+                let bar_h = if count == 0 {
+                    scale(48).min(available)
+                } else {
+                    extent
+                };
+                let base = match st.position {
+                    TaskbarPosition::Right => end - bar_h,
+                    TaskbarPosition::Left => start,
+                };
+                let sy = apply_axis_offset(base, offset_scaled, start, end - bar_h);
+                let sx = tb_rc.left + (tb_w - bar_w) / 2;
+                (bar_w, bar_h, sx, sy, eff, shown)
+            } else {
+                let tb_h = (tb_rc.bottom - tb_rc.top).max(1);
+                let dock_scale = if anchor.is_explorer {
+                    1.0
+                } else {
+                    (tb_h as f32 / scale(48).max(1) as f32).clamp(0.62, 1.35)
+                };
+                let eff = sf * dock_scale;
+                let bar_h = if anchor.is_explorer {
+                    let ref_h = tb_h.min(scale(48));
+                    let raw_bar_h = (((ref_h - scale(10)) as f32) * sf).round() as i32;
+                    raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)))
+                } else if !anchor.has_backdrop {
+                    (((tb_h as f32) * sf).round() as i32).clamp(scale(20), tb_h.max(scale(20)))
+                } else {
+                    ((((tb_h - scale(4)).max(scale(20)) as f32) * sf).round() as i32)
+                        .clamp(scale(20), tb_h.max(scale(20)))
+                }
+                .min(tb_h);
+                let chip_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
+                let pad_x = if use_unified_capsule && !anchor.has_backdrop {
+                    scale(11)
+                } else if use_unified_capsule {
+                    scale(6)
+                } else {
+                    scale(2)
+                };
+                let chip_widths: Vec<i32> = st
+                    .devices
+                    .iter()
+                    .zip(&st.device_captions)
+                    .map(|(device, caption)| {
+                        chip_width_for(device, caption.is_some(), dpi, style, eff)
+                    })
+                    .collect();
+                let first_chip = chip_widths
+                    .first()
+                    .copied()
+                    .map_or(scale(20), |width| width + 2 * pad_x);
+                let proto_mon = if anchor.is_explorer
+                    && st.position == TaskbarPosition::Right
+                    && st.offset_px == 0
+                    && !tb_hwnd.is_null()
+                {
+                    snapshot.monitor_name(anchor.monitor)
+                } else {
+                    None
+                };
+                let proto_placement = if let Some(mon_name) = proto_mon {
+                    let empty_w = ((scale(74) as f32) * dock_scale).round() as i32;
+                    let want_phys = if count == 0 {
+                        empty_w
+                    } else {
+                        let gaps = chip_gap * (count as i32 - 1);
+                        pad_x * 2 + gaps + chip_widths.iter().take(count).sum::<i32>()
+                    };
+                    let min_phys = if count == 0 { empty_w } else { first_chip };
+                    let want_logical = widgets_protocol::layout::to_logical_ceil(want_phys, dpi);
+                    let min_logical =
+                        widgets_protocol::layout::to_logical_ceil(min_phys, dpi).min(want_logical);
+                    desired.insert(
+                        mon_name.to_owned(),
+                        widgets_protocol::DesiredMonitor {
+                            hwnd: tb_hwnd as isize,
+                            dpi,
+                            want: want_logical,
+                            min: min_logical,
+                        },
+                    );
+                    self.protocol.as_ref().and_then(|p| p.placement(mon_name))
+                } else {
+                    None
+                };
+                let (start, end) = span_around_islands(
+                    start,
+                    end,
+                    anchor.interior_islands,
+                    scale(8),
+                    first_chip,
+                    st.position,
+                );
+                let (bar_w, sx, shown) = match proto_placement {
+                    Some(widgets_protocol::MonitorPlacement {
+                        place: widgets_protocol::layout::Place::Hidden,
+                        ..
+                    }) => (0, start, 0),
+                    Some(widgets_protocol::MonitorPlacement {
+                        place: widgets_protocol::layout::Place::At(slot),
+                        tray_left,
+                    }) => {
+                        let fallback_tray = if tray_rc.right > tray_rc.left
+                            && tray_rc.left > tb_rc.left + scale(60)
+                            && tray_rc.left < tb_rc.right
+                        {
+                            tray_rc.left
+                        } else {
+                            tb_rc.right - ((8 * dpi as i32 + 48) / 96)
+                        };
+                        let tray_x = tray_left.unwrap_or(fallback_tray);
+                        let (slot_left, slot_right) =
+                            widgets_protocol::layout::to_physical(tray_x, dpi, &slot);
+                        let slot_w = (slot_right - slot_left).max(0);
+                        let (extent, shown) =
+                            fit_chip_extent(slot_w, pad_x, chip_gap, chip_widths.iter().copied());
+                        let bar_w = if count == 0 {
+                            (((scale(74) as f32) * dock_scale).round() as i32).min(slot_w)
+                        } else {
+                            extent
+                        };
+                        let sx = (slot_right - bar_w).max(slot_left);
+                        (bar_w, sx, shown)
+                    }
+                    _ => {
+                        let available = end - start;
+                        let (extent, shown) = fit_chip_extent(
+                            available,
+                            pad_x,
+                            chip_gap,
+                            chip_widths.iter().copied(),
+                        );
+                        let bar_w = if count == 0 {
+                            (((scale(74) as f32) * dock_scale).round() as i32).min(available)
+                        } else {
+                            extent
+                        };
+                        let base = match st.position {
+                            TaskbarPosition::Right => end - bar_w,
+                            TaskbarPosition::Left => start,
+                        };
+                        let sx = apply_axis_offset(base, offset_scaled, start, end - bar_w);
+                        (bar_w, sx, shown)
+                    }
+                };
+                let sy = tb_rc.top + (tb_h - bar_h) / 2;
+                (bar_w, bar_h, sx, sy, eff, shown)
+            };
             if bar_w < scale(20) || bar_h < scale(20) {
                 st.layout_count = 0;
                 None
@@ -881,6 +1026,11 @@ fn update_fill_transitions(state: &mut BarState, devices: &[DeviceBattery]) {
 
 impl Drop for TaskbarWidget {
     fn drop(&mut self) {
+        if self.is_root
+            && let Some(ref protocol) = self.protocol
+        {
+            protocol.shutdown();
+        }
         let (tip_hwnd, docked_parent) = {
             let st = unsafe { (*self.state).borrow() };
             (st.tip_hwnd, st.docked_parent)

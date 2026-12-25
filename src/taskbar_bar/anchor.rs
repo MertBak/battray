@@ -33,6 +33,7 @@ pub(super) struct AnchorSnapshot {
     rustyfiles: Vec<TaskbarAnchor>,
     hidden_monitors: HashSet<isize>,
     explorer: Vec<TaskbarAnchor>,
+    monitor_names: HashMap<isize, String>,
 }
 
 impl AnchorSnapshot {
@@ -40,12 +41,28 @@ impl AnchorSnapshot {
         let monitors = enumerate_monitor_fallback_anchors();
         let (rustyfiles, hidden_monitors) = enumerate_rustyfiles_taskbars();
         let explorer = enumerate_taskbars();
+        let mut monitor_names = HashMap::new();
+        for anchor in &explorer {
+            if !anchor.monitor.is_null() {
+                monitor_names
+                    .entry(anchor.monitor as isize)
+                    .or_insert_with(|| super::widgets_protocol::monitor_name(anchor.monitor));
+            }
+        }
         Self {
             monitors,
             rustyfiles,
             hidden_monitors,
             explorer,
+            monitor_names,
         }
+    }
+
+    pub(super) fn monitor_name(&self, monitor: HMONITOR) -> Option<&str> {
+        self.monitor_names
+            .get(&(monitor as isize))
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
     }
 
     pub(super) fn for_monitor(&self, monitor_idx: u8, exact: bool) -> Option<TaskbarAnchor> {
