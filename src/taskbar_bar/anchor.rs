@@ -428,7 +428,14 @@ pub(super) fn build_rustyfiles_anchor(
     })
 }
 
-fn visible_window_rect(hwnd: HWND, win_rc: &RECT) -> RECT {
+pub(super) fn is_off_monitor(glass: &RECT, monitor: &RECT) -> bool {
+    glass.top >= monitor.bottom - 4
+        || glass.bottom <= monitor.top + 4
+        || glass.left >= monitor.right - 4
+        || glass.right <= monitor.left + 4
+}
+
+pub(super) fn visible_window_rect(hwnd: HWND, win_rc: &RECT) -> RECT {
     let mut rgn_rc: RECT = unsafe { zeroed() };
     let rgn_kind = unsafe { GetWindowRgnBox(hwnd, &mut rgn_rc) };
     if rgn_kind >= 2 && (rgn_rc.right - rgn_rc.left) > 4 && (rgn_rc.bottom - rgn_rc.top) > 4 {
@@ -673,11 +680,7 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, HashSet<isize>) {
                 || origin.x + client.right != win_rc.right
                 || origin.y + client.bottom != win_rc.bottom));
         let edge = rustyfiles_dock_edge(&mi.rcMonitor, &mi.rcWork, &glass, dpi, dock_frame);
-        let hidden = unsafe { IsWindowVisible(hwnd) } == 0
-            || glass.top >= mi.rcMonitor.bottom - 4
-            || glass.bottom <= mi.rcMonitor.top + 4
-            || glass.left >= mi.rcMonitor.right - 4
-            || glass.right <= mi.rcMonitor.left + 4;
+        let hidden = unsafe { IsWindowVisible(hwnd) } == 0 || is_off_monitor(&glass, &mi.rcMonitor);
         if hidden {
             // Hidden rustyfiles flyouts can share the dock islands' Win32 styles.
             if edge.is_some() {
