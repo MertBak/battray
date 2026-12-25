@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.21.10] - 2026-12-25
+
+### Fixed
+- SteelSeries Arctis Nova Pro Wireless and Wireless X base stations (`1038:12E0/12E5/225D`) now use a 64-byte status request on interface 4. BatTray reads the headset battery in eighths and ignores the spare battery in the dock. The previous request could fail and leave the headset missing (#52).
+
 ## [2.21.9] - 2026-12-25
 
 ### Fixed

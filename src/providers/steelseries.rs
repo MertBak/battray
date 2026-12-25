@@ -14,6 +14,8 @@ enum SsProtocol {
     NovaPercentage,
     /// Original Nova 7 / 7X / 7P: MI_03 (UP 0xFFC0), cmd [0x00, 0xB0], discrete 0..=4 at r[3], status at r[4]
     NovaDiscrete,
+    /// Nova Pro Wireless base stations use numbered reports and eight battery steps.
+    NovaProWireless,
     /// Arctis Nova Pro Omni GameHub (`1038:2290`): MI_03 (UP 0xFFC0), cmd [0x01, 0xB0].
     NovaProOmni,
     /// Legacy Arctis 7 / 9 / 1 Wireless: UP 0xFF43, cmd [0x06, 0x18], direct % at r[3]
@@ -76,17 +78,17 @@ const KNOWN_STEELSERIES: &[SsSpec] = &[
     SsSpec {
         pid: 0x12E0,
         name: "Arctis Nova Pro Wireless",
-        proto: SsProtocol::NovaDiscrete,
+        proto: SsProtocol::NovaProWireless,
     },
     SsSpec {
         pid: 0x12E5,
         name: "Arctis Nova Pro Wireless X",
-        proto: SsProtocol::NovaDiscrete,
+        proto: SsProtocol::NovaProWireless,
     },
     SsSpec {
         pid: 0x225D,
-        name: "Arctis Nova Pro Wireless",
-        proto: SsProtocol::NovaDiscrete,
+        name: "Arctis Nova Pro Wireless X",
+        proto: SsProtocol::NovaProWireless,
     },
     SsSpec {
         pid: 0x2290,
@@ -230,6 +232,54 @@ fn parse_nova5_status_packet(report: &[u8]) -> Option<(Option<u8>, ChargeStatus)
         _ => ChargeStatus::Discharging,
     };
     Some((Some(percent), status))
+}
+
+// #52: report ID 06 is part of the base station's 64-byte Windows report.
+// The adjacent FF00 collection carries asynchronous notifications (ID 07).
+const NOVA_PRO_STATUS: [u8; 64] = {
+    let mut request = [0; 64];
+    request[0] = 0x06;
+    request[1] = 0xB0;
+    request
+};
+
+fn parse_nova_pro_wireless(report: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
+    if report.len() < 16 || !report.starts_with(&NOVA_PRO_STATUS[..2]) {
+        return None;
+    }
+    if report[15] == 1 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    // Byte 7 belongs to the spare battery in the dock, even when the headset is off.
+    let level = report[6];
+    if level > 8 {
+        return None;
+    }
+    let status = match report[15] {
+        2 if level == 8 => ChargeStatus::Full,
+        2 => ChargeStatus::Charging,
+        8 => ChargeStatus::Discharging,
+        _ => return None,
+    };
+    let percent = (u16::from(level) * 100 / 8) as u8;
+    Some((Some(percent), status))
+}
+
+fn poll_nova_pro_wireless(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    let mut fields = None;
+    let reading =
+        super::oem::interrupt_query(&handle, &NOVA_PRO_STATUS, &mut [0; 64], 500, |report| {
+            if report.len() >= 16 && report.starts_with(&NOVA_PRO_STATUS[..2]) {
+                fields = Some((report[6], report[15]));
+            }
+            parse_nova_pro_wireless(report)
+        });
+    crate::diagnostics::protocol_result(&dev.path, || match fields {
+        Some((level, state)) => format!("Nova Pro 06 B0 level={level} state=0x{state:02X}"),
+        None => "Nova Pro 06 B0: no matching status reply".into(),
+    });
+    reading
 }
 
 fn parse_nova_pro_omni_reply(resp: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
@@ -725,6 +775,7 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             SsProtocol::Nova5Layout | SsProtocol::NovaPercentage | SsProtocol::NovaDiscrete => {
                 poll_nova(dev, proto)
             }
+            SsProtocol::NovaProWireless => poll_nova_pro_wireless(dev),
             SsProtocol::NovaProOmni => poll_nova_pro_omni(dev),
             SsProtocol::LegacyArctis => poll_legacy(dev),
         };
@@ -767,6 +818,13 @@ fn headset_protocol(dev: &HidDeviceEntry) -> Option<(SsProtocol, Option<&'static
             .then_some((SsProtocol::NovaPercentage, None));
     };
     let matches = match model.proto {
+        SsProtocol::NovaProWireless => {
+            (dev.usage_page, dev.usage) == (0xFFC0, 1)
+                && (dev.input_len, dev.output_len) == (64, 64)
+                && crate::diagnostics::interface_name(&dev.path_str)
+                    .split('&')
+                    .any(|part| part == "mi_04")
+        }
         SsProtocol::LegacyArctis => dev.usage_page == 0xFF43,
         SsProtocol::Nova5Layout | SsProtocol::NovaProOmni => {
             dev.usage_page == 0xFFC0
@@ -785,6 +843,106 @@ fn headset_protocol(dev: &HidDeviceEntry) -> Option<(SsProtocol, Option<&'static
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nova_pro_base(pid: u16) -> HidDeviceEntry {
+        HidDeviceEntry {
+            path: Vec::new(),
+            path_str: r"\\?\hid#vid_1038&pid_12e5&mi_04&col01#test".into(),
+            vid: STEELSERIES_VID,
+            pid,
+            usage_page: 0xFFC0,
+            usage: 1,
+            input_len: 64,
+            output_len: 64,
+            feature_len: 1024,
+            product: "Arctis Nova Pro Wireless X".into(),
+            container_id: None,
+        }
+    }
+
+    #[test]
+    fn nova_pro_wireless_uses_numbered_64_byte_status_request() {
+        for pid in [0x12E5, 0x12E0, 0x225D] {
+            let dev = nova_pro_base(pid);
+            assert!(matches!(
+                headset_protocol(&dev),
+                Some((SsProtocol::NovaProWireless, _))
+            ));
+            assert_eq!(NOVA_PRO_STATUS.len(), usize::from(dev.output_len));
+        }
+        assert_eq!(&NOVA_PRO_STATUS[..2], &[0x06, 0xB0]);
+        assert!(NOVA_PRO_STATUS[2..].iter().all(|&byte| byte == 0));
+        assert!(matches!(
+            headset_protocol(&nova3x_receiver()),
+            Some((SsProtocol::Nova5Layout, _))
+        ));
+    }
+
+    #[test]
+    fn nova_pro_wireless_reads_headset_eighths_independently_of_dock_and_bluetooth() {
+        let mut packet = [0; 64];
+        packet[..8].copy_from_slice(&[6, 0xB0, 0, 3, 1, 0, 0, 8]);
+        packet[15] = 8;
+        for (raw, pct) in [0, 12, 25, 37, 50, 62, 75, 87, 100].into_iter().enumerate() {
+            packet[6] = raw as u8;
+            assert_eq!(
+                parse_nova_pro_wireless(&packet),
+                Some((Some(pct), ChargeStatus::Discharging))
+            );
+        }
+        packet[15] = 2;
+        assert_eq!(
+            parse_nova_pro_wireless(&packet),
+            Some((Some(100), ChargeStatus::Full))
+        );
+        packet[6] = 6;
+        assert_eq!(
+            parse_nova_pro_wireless(&packet),
+            Some((Some(75), ChargeStatus::Charging))
+        );
+        packet[15] = 1;
+        packet[6] = 0xFF;
+        assert_eq!(
+            parse_nova_pro_wireless(&packet),
+            Some((None, ChargeStatus::Sleeping))
+        );
+    }
+
+    #[test]
+    fn nova_pro_wireless_ignores_notifications_other_commands_and_invalid_levels() {
+        let mut packet = [0; 64];
+        packet[..2].copy_from_slice(&[6, 0xB0]);
+        packet[6] = 4;
+        packet[15] = 8;
+        assert_eq!(parse_nova_pro_wireless(&packet[..15]), None);
+        for (index, invalid) in [(0, 0), (0, 1), (0, 7), (1, 0x20), (6, 9), (6, 255), (15, 0)] {
+            let mut other = packet;
+            other[index] = invalid;
+            assert_eq!(parse_nova_pro_wireless(&other), None);
+        }
+        assert_eq!(parse_nova_pro_wireless(&NOVA_PRO_STATUS), None);
+    }
+
+    #[test]
+    fn nova_pro_wireless_requires_the_command_collection_issue_52() {
+        let mut dev = nova_pro_base(0x12E5);
+        assert!(headset_protocol(&dev).is_some());
+        dev.output_len = 65;
+        assert!(headset_protocol(&dev).is_none());
+        dev.output_len = 64;
+        dev.input_len = 16;
+        assert!(headset_protocol(&dev).is_none());
+        dev.input_len = 64;
+        dev.path_str = "mi_04&col02".into();
+        dev.usage_page = 0xFF00;
+        assert!(headset_protocol(&dev).is_none());
+        dev.usage_page = 0xFFC0;
+        dev.path_str = "mi_03".into();
+        assert!(headset_protocol(&dev).is_none());
+        dev.path_str = "mi_04&col01".into();
+        dev.usage = 2;
+        assert!(headset_protocol(&dev).is_none());
+    }
 
     fn nova3x_receiver() -> HidDeviceEntry {
         HidDeviceEntry {
