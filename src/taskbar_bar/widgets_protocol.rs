@@ -83,6 +83,12 @@ const LEADER_REFRESH: Duration = Duration::from_secs(30);
 /// Settle re-measure delay after Explorer animates taskbar buttons.
 const LEADER_SETTLE: Duration = Duration::from_secs(1);
 
+/// Non-leader tray refresh cadence when only UI Automation finds `SystemTrayIcon`.
+const TRAY_REFRESH: Duration = Duration::from_secs(5);
+
+/// Retry delay after a failed UI Automation lookup on a non-leader monitor.
+const TRAY_RETRY: Duration = Duration::from_secs(1);
+
 // ---------------------------------------------------------------------------
 // Pure layout implementation (SPEC.md sections 3.1, 4.1, 4.2, 6)
 // ---------------------------------------------------------------------------
@@ -941,6 +947,70 @@ impl Measurer {
     }
 }
 
+fn should_search_tray(
+    since: Option<Duration>,
+    rect_changed: bool,
+    has_cached_rect: bool,
+    had_tray: bool,
+    last_failed: bool,
+) -> bool {
+    match since {
+        None => true,
+        Some(t) => {
+            rect_changed
+                || (had_tray && !has_cached_rect)
+                || (last_failed && t >= TRAY_RETRY)
+                || t >= TRAY_REFRESH
+        }
+    }
+}
+
+#[derive(Default)]
+struct TrayTracker {
+    last_left: Option<i32>,
+    last_bar_rect: Option<[i32; 4]>,
+    last_search: Option<Instant>,
+    last_failed: bool,
+}
+
+impl TrayTracker {
+    fn resolve(&mut self, bar: HWND) -> Option<i32> {
+        if let Some(left) = taskbar_tray_left(bar) {
+            self.last_left = Some(left);
+            self.last_failed = false;
+            return Some(left);
+        }
+        let mut rc: RECT = unsafe { zeroed() };
+        let bar_rect = (unsafe { GetWindowRect(bar, &mut rc) } != 0)
+            .then_some([rc.left, rc.top, rc.right, rc.bottom]);
+        let rect_changed = bar_rect != self.last_bar_rect;
+        let cached = uia::tray_rect(bar).map(|r| r.left);
+        let since = self.last_search.map(|t| t.elapsed());
+        if should_search_tray(
+            since,
+            rect_changed,
+            cached.is_some(),
+            self.last_left.is_some(),
+            self.last_failed,
+        ) {
+            match uia::find_tray_left(bar) {
+                Some(found) => {
+                    self.last_left = found;
+                    self.last_failed = false;
+                }
+                None => {
+                    self.last_failed = true;
+                }
+            }
+            self.last_search = Some(Instant::now());
+            self.last_bar_rect = bar_rect;
+        } else if let Some(left) = cached {
+            self.last_left = Some(left);
+        }
+        self.last_left
+    }
+}
+
 mod uia {
     //! Minimal COM UI Automation client via vtable slots (`windows-sys` has no COM interfaces).
     use super::*;
@@ -1064,6 +1134,7 @@ mod uia {
     struct Client {
         uia: Com,
         cond: Com,
+        tray_cond: Com,
         cache: Com,
     }
 
@@ -1091,6 +1162,7 @@ mod uia {
                 u2.slot::<SetU32>(61)(u2.0, TIMEOUT_MS);
                 u2.slot::<SetU32>(63)(u2.0, TIMEOUT_MS);
             }
+            let tray_cond = condition(&uia, UIA_AutomationIdPropertyId, TRAY_ICON)?;
             let mut cond = condition(&uia, UIA_ClassNamePropertyId, APP_BUTTON)?;
             for id in std::iter::once(TRAY_ICON).chain(OBSTACLES) {
                 let one = condition(&uia, UIA_AutomationIdPropertyId, id)?;
@@ -1105,7 +1177,12 @@ mod uia {
                 }
             }
             std::mem::forget(apartment);
-            Some(Client { uia, cond, cache })
+            Some(Client {
+                uia,
+                cond,
+                tray_cond,
+                cache,
+            })
         }
     }
 
@@ -1123,6 +1200,69 @@ mod uia {
         })
     }
 
+    pub fn find_tray_left(bar: HWND) -> Option<Option<i32>> {
+        CLIENT.with(|client| {
+            let mut client = client.borrow_mut();
+            if client.is_none() {
+                *client = unsafe { self::client() };
+            }
+            let client = client.as_ref()?;
+            unsafe { find_tray_only(client, bar) }
+        })
+    }
+
+    unsafe fn find_tray_only(client: &Client, bar: HWND) -> Option<Option<i32>> {
+        let Client {
+            uia,
+            tray_cond,
+            cache,
+            ..
+        } = client;
+        unsafe {
+            let mut p = null_mut();
+            let root = com(uia.slot::<FromHandle>(6)(uia.0, bar, &mut p), p)?;
+            let mut p = null_mut();
+            let hr = root.slot::<FindAll>(8)(
+                root.0,
+                TreeScope_Descendants,
+                tray_cond.0,
+                cache.0,
+                &mut p,
+            );
+            let all = com(hr, p)?;
+            let mut n = 0i32;
+            if all.slot::<Length>(3)(all.0, &mut n) < 0 {
+                return None;
+            }
+            let mut leftmost: Option<(i32, Com)> = None;
+            for i in 0..n {
+                let mut p = null_mut();
+                let Some(e) = com(all.slot::<Element>(4)(all.0, i, &mut p), p) else {
+                    continue;
+                };
+                let mut rect: RECT = zeroed();
+                if e.slot::<GetRect>(75)(e.0, &mut rect) < 0
+                    || rect.right <= rect.left
+                    || rect.bottom <= rect.top
+                {
+                    continue;
+                }
+                if leftmost.as_ref().is_none_or(|(left, _)| rect.left < *left) {
+                    leftmost = Some((rect.left, e));
+                }
+            }
+            let left = leftmost.as_ref().map(|(x, _)| *x);
+            TRAYS.with(|trays| {
+                let mut trays = trays.borrow_mut();
+                trays.retain(|(b, _)| *b != bar as isize && IsWindow(*b as HWND) != 0);
+                if let Some((_, e)) = leftmost {
+                    trays.push((bar as isize, e));
+                }
+            });
+            Some(left)
+        }
+    }
+
     pub fn parts(bar: HWND) -> Option<Vec<Part>> {
         CLIENT.with(|client| {
             let mut client = client.borrow_mut();
@@ -1134,7 +1274,9 @@ mod uia {
     }
 
     unsafe fn find(client: &Client, bar: HWND) -> Option<Vec<Part>> {
-        let Client { uia, cond, cache } = client;
+        let Client {
+            uia, cond, cache, ..
+        } = client;
         unsafe {
             let mut p = null_mut();
             let root = com(uia.slot::<FromHandle>(6)(uia.0, bar, &mut p), p)?;
@@ -1323,6 +1465,7 @@ fn run_worker(coord: Arc<WidgetsCoordinator>, owner_raw: usize) {
     let mut armed = false;
     let mut published: BTreeMap<String, (u32, u32)> = BTreeMap::new();
     let mut measurers: HashMap<String, Measurer> = HashMap::new();
+    let mut tray_trackers: HashMap<String, TrayTracker> = HashMap::new();
     let mut last_placements: HashMap<String, MonitorPlacement> = HashMap::new();
 
     while !coord.stop.load(Ordering::Acquire) {
@@ -1345,6 +1488,7 @@ fn run_worker(coord: Arc<WidgetsCoordinator>, owner_raw: usize) {
                 published.remove(&mon);
             }
             measurers.remove(&mon);
+            tray_trackers.remove(&mon);
         }
 
         // Publish updated Want / Min values (only when changed).
@@ -1393,6 +1537,7 @@ fn run_worker(coord: Arc<WidgetsCoordinator>, owner_raw: usize) {
             }
             let l = snapshot.layout(mon);
             if l.is_leader(WIDGET_ID) {
+                tray_trackers.remove(mon);
                 let measurer = measurers.entry(mon.clone()).or_default();
                 if let Some(measured) = measurer.update(bar, &snapshot) {
                     tray_lefts.insert(mon.clone(), measured.tray_left);
@@ -1402,6 +1547,11 @@ fn run_worker(coord: Arc<WidgetsCoordinator>, owner_raw: usize) {
                 }
             } else {
                 measurers.remove(mon);
+                if !tray_lefts.contains_key(mon)
+                    && let Some(t) = tray_trackers.entry(mon.clone()).or_default().resolve(bar)
+                {
+                    tray_lefts.insert(mon.clone(), t);
+                }
             }
         }
 
@@ -1783,5 +1933,43 @@ mod tests {
             true
         ));
         assert!(should_measure(Some(s(1)), false, true));
+    }
+
+    #[test]
+    fn non_leader_tray_search_schedule() {
+        let s = Duration::from_secs;
+        // Initial lookup always runs.
+        assert!(should_search_tray(None, false, false, false, false));
+        // Cached SystemTrayIcon stays valid until 5s refresh.
+        assert!(!should_search_tray(Some(s(1)), false, true, true, false));
+        assert!(should_search_tray(Some(s(5)), false, true, true, false));
+        // Taskbar rect change triggers immediate lookup.
+        assert!(should_search_tray(
+            Some(Duration::ZERO),
+            true,
+            true,
+            true,
+            false
+        ));
+        // Vanished cached icon triggers immediate re-lookup.
+        assert!(should_search_tray(
+            Some(Duration::ZERO),
+            false,
+            false,
+            true,
+            false
+        ));
+        // Monitor with genuinely no tray icons does not spin before 5s refresh.
+        assert!(!should_search_tray(Some(s(1)), false, false, false, false));
+        assert!(should_search_tray(Some(s(5)), false, false, false, false));
+        // Failed UIA lookup retries after 1s.
+        assert!(!should_search_tray(
+            Some(Duration::from_millis(500)),
+            false,
+            false,
+            false,
+            true
+        ));
+        assert!(should_search_tray(Some(s(1)), false, false, false, true));
     }
 }

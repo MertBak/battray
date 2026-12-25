@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.22.1] - 2026-12-25
+
+### Fixed
+- **Taskbar Widgets Protocol secondary-monitor alignment (#53):** When BatTray is not the leader on a secondary taskbar without `TrayNotifyWnd`, it now resolves the leftmost `SystemTrayIcon` via UI Automation (caching the element and refreshing every 5 s, per SPEC 7.1 / 5.4) instead of falling back to the taskbar's right edge minus 8 px.
+
 ## [2.22.0] - 2026-12-25
 
 ### Added
