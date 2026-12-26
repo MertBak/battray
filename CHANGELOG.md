@@ -3,6 +3,14 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.25.5] - 2026-12-26
+
+### Added
+- **GameSir G7 Pro (`3537:100A`) Support (#57):** Added GameSir G7 Pro (`3537:100A`) on `FFF0:0040` (`mi_01&col04`) with `0F 0B` primary query, `0F F2` heartbeat fallback, XInput suppression, and zero-overhead `--diagnostics` protocol summaries.
+
+### Fixed
+- **SONiX `0C45:FDFD` Poll Cleanup (#57):** Removed the unused `mi_04` `0xAA 0x10` probe after hardware diagnostics confirmed stock AJAZZ AK820 Pro `0C45:FDFD` 2.4 GHz firmware returns zero (`00 20 01 00 00`) on `mi_03` and NAK (`0F 01`) on `mi_04` (documented Bluetooth mode for native battery telemetry).
+
 ## [2.25.4] - 2026-12-26
 
 ### Fixed

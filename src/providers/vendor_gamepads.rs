@@ -45,11 +45,11 @@ fn decode_8bitdo_input(report: &[u8], minimum: usize) -> Option<(u8, ChargeStatu
 /// `0x12` input report arrives with the charge state in byte 35 and the level in byte 36.
 /// XInput and Windows.Gaming.Input both answer this family with a constant full battery.
 fn gamesir_g7_pro_name(pid: u16) -> Option<&'static str> {
-    matches!(
-        pid,
-        0x1035 | 0x10B7 | 0x10B9 | 0x10C5..=0x10CE | 0x10FD | 0x10FE
-    )
-    .then_some("GameSir G7 Pro 8K")
+    match pid {
+        0x100A => Some("GameSir G7 Pro"),
+        0x1035 | 0x10B7 | 0x10B9 | 0x10C5..=0x10CE | 0x10FD | 0x10FE => Some("GameSir G7 Pro 8K"),
+        _ => None,
+    }
 }
 
 fn parse_g7_pro_report(report: &[u8]) -> Option<(u8, bool)> {
@@ -74,9 +74,13 @@ fn read_g7_pro(device: &HidDeviceEntry) -> Option<Reading> {
         _ => ConnectionType::Wireless24G,
     };
     let handle = HidHandle::open_rw_overlapped(&device.path)?;
+    let mut seen: Option<(u8, u8, u8)> = None;
     let mut request = [0; 64];
     request[..2].copy_from_slice(&[0x0F, 0x0B]);
-    interrupt_query(&handle, &request, &mut [0; 64], 400, |report| {
+    let mut reading = interrupt_query(&handle, &request, &mut [0; 64], 400, |report| {
+        if seen.is_none() && report.len() >= 37 && report[0] == 0x12 {
+            seen = Some((report[0], report[35], report[36]));
+        }
         parse_g7_pro_report(report).map(|(percent, charging)| {
             let status = if charging {
                 if percent == 100 {
@@ -89,7 +93,23 @@ fn read_g7_pro(device: &HidDeviceEntry) -> Option<Reading> {
             };
             (Some(percent), status, connection)
         })
-    })
+    });
+    if reading.is_none() && device.pid == 0x100A {
+        let mut heartbeat = [0; 64];
+        heartbeat[..2].copy_from_slice(&[0x0F, 0xF2]);
+        reading = interrupt_query(&handle, &heartbeat, &mut [0; 64], 400, |report| {
+            if seen.is_none() && report.len() >= 37 && report[0] == 0x12 {
+                seen = Some((report[0], report[35], report[36]));
+            }
+            parse_cyclone2_report(report)
+                .map(|(percent, status)| (Some(percent), status, connection))
+        });
+    }
+    crate::diagnostics::protocol_result(&device.path, || match seen {
+        Some((id, b35, b36)) => format!("GameSir Connect: id=0x{id:02X} b35={b35} b36={b36}"),
+        None => "GameSir Connect: no 0x12 reply".into(),
+    });
+    reading
 }
 
 /// The GameSir Cyclone 2 on its 2.4 GHz dongle (issue #14, confirmed against BatteryDeck
@@ -413,6 +433,36 @@ pub(super) fn poll(entries: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gamesir_g7_pro_100a_is_supported_and_named() {
+        let dev = HidDeviceEntry {
+            path: vec![],
+            path_str: r"\\?\hid#vid_3537&pid_100a&mi_01&col04#test".into(),
+            vid: 0x3537,
+            pid: 0x100A,
+            usage_page: 0xFFF0,
+            usage: 0x0040,
+            input_len: 64,
+            output_len: 64,
+            feature_len: 0,
+            product: "Xbox 360 Controller for Windows".into(),
+            container_id: None,
+        };
+        assert!(supports(&dev));
+        assert_eq!(gamesir_g7_pro_name(0x100A), Some("GameSir G7 Pro"));
+
+        let mut report = [0u8; 64];
+        report[0] = 0x12;
+        report[1] = 0x80;
+        report[35] = 0;
+        report[36] = 68;
+        assert_eq!(parse_g7_pro_report(&report), Some((68, false)));
+        assert_eq!(
+            parse_cyclone2_report(&report),
+            Some((68, ChargeStatus::Discharging))
+        );
+    }
 
     #[test]
     fn cyclone2_decodes_status_and_rejects_the_unpaired_frame() {

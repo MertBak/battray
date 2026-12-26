@@ -27,7 +27,7 @@ fn receiver_interface(vid: u16, pid: u16) -> Option<Option<&'static str>> {
     }
 }
 
-fn matches_sonix_33(entry: &HidDeviceEntry) -> bool {
+pub(super) fn matches(entry: &HidDeviceEntry) -> bool {
     (
         entry.usage_page,
         entry.usage,
@@ -39,21 +39,6 @@ fn matches_sonix_33(entry: &HidDeviceEntry) -> bool {
                 crate::diagnostics::interface_name(&entry.path_str).starts_with(want)
             })
         })
-}
-
-fn matches_ak820_info_iface(entry: &HidDeviceEntry) -> bool {
-    matches!((entry.vid, entry.pid), (0x0C45, 0xFDFD | 0xFEFE))
-        && (
-            entry.usage_page,
-            entry.usage,
-            entry.input_len,
-            entry.output_len,
-        ) == (0xFF60, 0x61, 65, 65)
-        && crate::diagnostics::interface_name(&entry.path_str).starts_with("mi_04")
-}
-
-pub(super) fn matches(entry: &HidDeviceEntry) -> bool {
-    matches_sonix_33(entry) || matches_ak820_info_iface(entry)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,27 +74,6 @@ fn parse_battery_query(report: &[u8], flow2: bool) -> Option<SonixReply> {
     Some(SonixReply::Percent(*percent))
 }
 
-/// 64-byte read-only GET_DEVICE_INFO (`0xAA 0x10`) response (`0x55 0x10`) on AK820 Pro `mi_04`.
-/// Payload starts at byte 8: work_mode=p[24] (0..=3), battery_level=p[25] (1..=100), charge=p[26] (0|1).
-fn parse_ak820_device_info(reply: &[u8]) -> Option<(u8, ChargeStatus)> {
-    let p = reply.strip_prefix(&[0]).unwrap_or(reply);
-    if p.len() < 32 || p[0] != 0x55 || p[1] != 0x10 {
-        return None;
-    }
-    let work_mode = p[24];
-    let level = p[25];
-    let chg = p[26];
-    if work_mode > 3 || !(1..=100).contains(&level) || chg > 1 {
-        return None;
-    }
-    let status = match (chg, level) {
-        (1, 100) => ChargeStatus::Full,
-        (1, _) => ChargeStatus::Charging,
-        _ => ChargeStatus::Discharging,
-    };
-    Some((level, status))
-}
-
 fn flow2_receiver(entry: &HidDeviceEntry, inventory: &[HidDeviceEntry]) -> bool {
     let Some(container) = entry.container_id.as_deref() else {
         return false;
@@ -132,41 +96,11 @@ fn format_hex_prefix(bytes: &[u8]) -> String {
         .join(" ")
 }
 
-fn build_device(
-    entry: &HidDeviceEntry,
-    flow2: bool,
-    percent: u8,
-    status: ChargeStatus,
-) -> DeviceBattery {
-    let name = if flow2 {
-        "Lofree Flow2 84".into()
-    } else if entry.product.trim().is_empty() {
-        format!("Wireless Keyboard ({:04X}:{:04X})", entry.vid, entry.pid)
-    } else {
-        entry.product.clone()
-    };
-    DeviceBattery {
-        id: entry.stable_id(format!("sonix:{:04x}:{:04x}", entry.vid, entry.pid)),
-        name,
-        kind: DeviceKind::Keyboard,
-        connection: ConnectionType::Wireless24G,
-        percent: Some(percent),
-        status,
-        container_id: entry.container_id.clone(),
-        eta_minutes: None,
-        since_charge_mins: None,
-        battery_parts: None,
-        history_points: Vec::new(),
-        last_seen: Instant::now(),
-    }
-}
-
 pub(super) fn poll(inventory: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut devices = Vec::new();
     let mut seen = HashSet::new();
 
-    // Pass 1: standard 33-byte SONiX 0x20 0x01 query on mi_03
-    for entry in inventory.iter().filter(|entry| matches_sonix_33(entry)) {
+    for entry in inventory.iter().filter(|entry| matches(entry)) {
         let flow2 = (entry.vid, entry.pid) == (0x388D, 2);
         if seen.contains(entry.physical_key()) || flow2 && !flow2_receiver(entry, inventory) {
             continue;
@@ -195,43 +129,27 @@ pub(super) fn poll(inventory: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
             continue;
         };
         seen.insert(entry.physical_key());
-        devices.push(build_device(entry, flow2, percent, ChargeStatus::Unknown));
-    }
-
-    // Pass 2: read-only GET_DEVICE_INFO (0xAA 0x10) on AK820 Pro 65-byte mi_04 interface
-    for entry in inventory
-        .iter()
-        .filter(|entry| matches_ak820_info_iface(entry))
-    {
-        if seen.contains(entry.physical_key()) {
-            continue;
-        }
-        let Some(handle) = HidHandle::open_rw_overlapped(&entry.path) else {
-            continue;
+        let name = if flow2 {
+            "Lofree Flow2 84".into()
+        } else if entry.product.trim().is_empty() {
+            format!("Wireless Keyboard ({:04X}:{:04X})", entry.vid, entry.pid)
+        } else {
+            entry.product.clone()
         };
-        let mut request = [0u8; 65];
-        request[1] = 0xAA;
-        request[2] = 0x10;
-        request[3] = 0x18;
-        let mut first_reply: Option<[u8; 5]> = None;
-        let result = super::oem::interrupt_query(&handle, &request, &mut [0; 65], 500, |reply| {
-            let p = reply.strip_prefix(&[0]).unwrap_or(reply);
-            if first_reply.is_none() && p.len() >= 27 {
-                first_reply = Some([p[0], p[1], p[24], p[25], p[26]]);
-            }
-            parse_ak820_device_info(reply)
+        devices.push(DeviceBattery {
+            id: entry.stable_id(format!("sonix:{:04x}:{:04x}", entry.vid, entry.pid)),
+            name,
+            kind: DeviceKind::Keyboard,
+            connection: ConnectionType::Wireless24G,
+            percent: Some(percent),
+            status: ChargeStatus::Unknown,
+            container_id: entry.container_id.clone(),
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
         });
-        crate::diagnostics::protocol_result(&entry.path, || match first_reply {
-            Some([m, c, wm, lv, ch]) => {
-                format!("SONiX AA 10: {m:02X} {c:02X} wm={wm:02X} lv={lv:02X} ch={ch:02X}")
-            }
-            None => "SONiX AA 10: no reply".into(),
-        });
-        let Some((percent, status)) = result else {
-            continue;
-        };
-        seen.insert(entry.physical_key());
-        devices.push(build_device(entry, false, percent, status));
     }
 
     devices
@@ -263,71 +181,6 @@ mod tests {
         );
         reply[32] ^= 1;
         assert_eq!(parse_battery_query(&reply, true), None);
-    }
-
-    #[test]
-    fn parses_ak820_mi04_device_info_and_matches_interface() {
-        let mut entry = HidDeviceEntry {
-            path: vec![],
-            path_str: "hid#vid_0c45&pid_fdfd&mi_04#test".into(),
-            vid: 0x0C45,
-            pid: 0xFDFD,
-            usage_page: 0xFF60,
-            usage: 0x61,
-            input_len: 65,
-            output_len: 65,
-            feature_len: 0,
-            product: "2.4G Dongle".into(),
-            container_id: None,
-        };
-        assert!(matches(&entry));
-        assert!(matches_ak820_info_iface(&entry));
-
-        entry.path_str = "hid#vid_0c45&pid_fdfd&mi_03#test".into();
-        assert!(!matches(&entry));
-
-        entry.vid = 0x342D;
-        entry.pid = 0xE411;
-        entry.path_str = "hid#vid_342d&pid_e411&mi_04#test".into();
-        assert!(!matches(&entry));
-
-        let mut frame = [0u8; 65];
-        frame[1] = 0x55;
-        frame[2] = 0x10;
-        frame[25] = 2; // work_mode = 2 (2.4G)
-        frame[26] = 15; // battery_level = 15%
-        frame[27] = 0; // discharging
-        assert_eq!(
-            parse_ak820_device_info(&frame),
-            Some((15, ChargeStatus::Discharging))
-        );
-
-        frame[26] = 70;
-        frame[27] = 1;
-        assert_eq!(
-            parse_ak820_device_info(&frame),
-            Some((70, ChargeStatus::Charging))
-        );
-
-        frame[26] = 100;
-        assert_eq!(
-            parse_ak820_device_info(&frame),
-            Some((100, ChargeStatus::Full))
-        );
-
-        for (idx, bad) in [
-            (26usize, 0u8),
-            (26, 101),
-            (27, 2),
-            (25, 4),
-            (1, 0xAA),
-            (2, 0x02),
-        ] {
-            let mut other = frame;
-            other[idx] = bad;
-            assert_eq!(parse_ak820_device_info(&other), None);
-        }
-        assert_eq!(parse_ak820_device_info(&frame[..20]), None);
     }
 
     #[test]
