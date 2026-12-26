@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.25.4] - 2026-12-26
+
+### Fixed
+- **AJAZZ AK820 Pro / SONiX `0C45:FDFD` False 100% Fix (#57):** Removed the `0x02` fallback added in `v2.25.2` (which read a constant `0x40` device-info byte as `100%` even when battery was low), added a read-only `0xAA 0x10` (`GET_DEVICE_INFO`) battery query on the 65-byte `mi_04` (`0xFF60:0x0061`) interface, and added sanitized `SONiX 20 01` / `SONiX AA 10` protocol byte summaries to `--diagnostics`.
+
 ## [2.25.3] - 2026-12-26
 
 ### Fixed

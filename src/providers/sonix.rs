@@ -27,7 +27,7 @@ fn receiver_interface(vid: u16, pid: u16) -> Option<Option<&'static str>> {
     }
 }
 
-pub(super) fn matches(entry: &HidDeviceEntry) -> bool {
+fn matches_sonix_33(entry: &HidDeviceEntry) -> bool {
     (
         entry.usage_page,
         entry.usage,
@@ -39,6 +39,21 @@ pub(super) fn matches(entry: &HidDeviceEntry) -> bool {
                 crate::diagnostics::interface_name(&entry.path_str).starts_with(want)
             })
         })
+}
+
+fn matches_ak820_info_iface(entry: &HidDeviceEntry) -> bool {
+    matches!((entry.vid, entry.pid), (0x0C45, 0xFDFD | 0xFEFE))
+        && (
+            entry.usage_page,
+            entry.usage,
+            entry.input_len,
+            entry.output_len,
+        ) == (0xFF60, 0x61, 65, 65)
+        && crate::diagnostics::interface_name(&entry.path_str).starts_with("mi_04")
+}
+
+pub(super) fn matches(entry: &HidDeviceEntry) -> bool {
+    matches_sonix_33(entry) || matches_ak820_info_iface(entry)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,18 +89,25 @@ fn parse_battery_query(report: &[u8], flow2: bool) -> Option<SonixReply> {
     Some(SonixReply::Percent(*percent))
 }
 
-/// Fallback 0x02 status frame used by SONiX 0C45:FDFD / 0C45:FEFE 2.4 GHz receivers
-/// (e.g. AJAZZ AK820 Pro) where 0x20 0x01 returns zero. Byte 4's high nibble encodes
-/// 1..=4 discrete battery bars (25% / 50% / 75% / 100%), with an additive checksum at byte 32.
-fn parse_status_bars(report: &[u8]) -> Option<u8> {
-    if report.len() != 33 || report[0] != 0 || report[1] != 0x02 {
+/// 64-byte read-only GET_DEVICE_INFO (`0xAA 0x10`) response (`0x55 0x10`) on AK820 Pro `mi_04`.
+/// Payload starts at byte 8: work_mode=p[24] (0..=3), battery_level=p[25] (1..=100), charge=p[26] (0|1).
+fn parse_ak820_device_info(reply: &[u8]) -> Option<(u8, ChargeStatus)> {
+    let p = reply.strip_prefix(&[0]).unwrap_or(reply);
+    if p.len() < 32 || p[0] != 0x55 || p[1] != 0x10 {
         return None;
     }
-    if sonix_checksum(report) != report[32] {
+    let work_mode = p[24];
+    let level = p[25];
+    let chg = p[26];
+    if work_mode > 3 || !(1..=100).contains(&level) || chg > 1 {
         return None;
     }
-    let bars = report[4] >> 4;
-    (1..=4).contains(&bars).then_some(bars * 25)
+    let status = match (chg, level) {
+        (1, 100) => ChargeStatus::Full,
+        (1, _) => ChargeStatus::Charging,
+        _ => ChargeStatus::Discharging,
+    };
+    Some((level, status))
 }
 
 fn flow2_receiver(entry: &HidDeviceEntry, inventory: &[HidDeviceEntry]) -> bool {
@@ -102,10 +124,49 @@ fn flow2_receiver(entry: &HidDeviceEntry, inventory: &[HidDeviceEntry]) -> bool 
     })
 }
 
+fn format_hex_prefix(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn build_device(
+    entry: &HidDeviceEntry,
+    flow2: bool,
+    percent: u8,
+    status: ChargeStatus,
+) -> DeviceBattery {
+    let name = if flow2 {
+        "Lofree Flow2 84".into()
+    } else if entry.product.trim().is_empty() {
+        format!("Wireless Keyboard ({:04X}:{:04X})", entry.vid, entry.pid)
+    } else {
+        entry.product.clone()
+    };
+    DeviceBattery {
+        id: entry.stable_id(format!("sonix:{:04x}:{:04x}", entry.vid, entry.pid)),
+        name,
+        kind: DeviceKind::Keyboard,
+        connection: ConnectionType::Wireless24G,
+        percent: Some(percent),
+        status,
+        container_id: entry.container_id.clone(),
+        eta_minutes: None,
+        since_charge_mins: None,
+        battery_parts: None,
+        history_points: Vec::new(),
+        last_seen: Instant::now(),
+    }
+}
+
 pub(super) fn poll(inventory: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     let mut devices = Vec::new();
     let mut seen = HashSet::new();
-    for entry in inventory.iter().filter(|entry| matches(entry)) {
+
+    // Pass 1: standard 33-byte SONiX 0x20 0x01 query on mi_03
+    for entry in inventory.iter().filter(|entry| matches_sonix_33(entry)) {
         let flow2 = (entry.vid, entry.pid) == (0x388D, 2);
         if seen.contains(entry.physical_key()) || flow2 && !flow2_receiver(entry, inventory) {
             continue;
@@ -117,51 +178,62 @@ pub(super) fn poll(inventory: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         request[1] = 0x20;
         request[2] = 1;
         request[32] = 0x21;
-        let percent =
-            match super::oem::interrupt_query(&handle, &request, &mut [0; 33], 500, |reply| {
-                parse_battery_query(reply, flow2)
-            }) {
-                Some(SonixReply::Percent(p)) => Some(p),
-                _ if matches!((entry.vid, entry.pid), (0x0C45, 0xFDFD | 0xFEFE)) => {
-                    let mut status_req = [0u8; 33];
-                    status_req[1] = 0x02;
-                    status_req[32] = 0x02;
-                    super::oem::interrupt_query(
-                        &handle,
-                        &status_req,
-                        &mut [0; 33],
-                        500,
-                        parse_status_bars,
-                    )
-                }
-                _ => None,
-            };
-        let Some(percent) = percent else {
+        let mut first_reply: Option<[u8; 8]> = None;
+        let result = super::oem::interrupt_query(&handle, &request, &mut [0; 33], 500, |reply| {
+            if first_reply.is_none() && reply.len() >= 8 {
+                let mut buf = [0u8; 8];
+                buf.copy_from_slice(&reply[..8]);
+                first_reply = Some(buf);
+            }
+            parse_battery_query(reply, flow2)
+        });
+        crate::diagnostics::protocol_result(&entry.path, || match first_reply {
+            Some(bytes) => format!("SONiX 20 01: {}", format_hex_prefix(&bytes)),
+            None => "SONiX 20 01: no reply".into(),
+        });
+        let Some(SonixReply::Percent(percent)) = result else {
             continue;
         };
         seen.insert(entry.physical_key());
-        let name = if flow2 {
-            "Lofree Flow2 84".into()
-        } else if entry.product.trim().is_empty() {
-            format!("Wireless Keyboard ({:04X}:{:04X})", entry.vid, entry.pid)
-        } else {
-            entry.product.clone()
-        };
-        devices.push(DeviceBattery {
-            id: entry.stable_id(format!("sonix:{:04x}:{:04x}", entry.vid, entry.pid)),
-            name,
-            kind: DeviceKind::Keyboard,
-            connection: ConnectionType::Wireless24G,
-            percent: Some(percent),
-            status: ChargeStatus::Unknown,
-            container_id: entry.container_id.clone(),
-            eta_minutes: None,
-            since_charge_mins: None,
-            battery_parts: None,
-            history_points: Vec::new(),
-            last_seen: Instant::now(),
-        });
+        devices.push(build_device(entry, flow2, percent, ChargeStatus::Unknown));
     }
+
+    // Pass 2: read-only GET_DEVICE_INFO (0xAA 0x10) on AK820 Pro 65-byte mi_04 interface
+    for entry in inventory
+        .iter()
+        .filter(|entry| matches_ak820_info_iface(entry))
+    {
+        if seen.contains(entry.physical_key()) {
+            continue;
+        }
+        let Some(handle) = HidHandle::open_rw_overlapped(&entry.path) else {
+            continue;
+        };
+        let mut request = [0u8; 65];
+        request[1] = 0xAA;
+        request[2] = 0x10;
+        request[3] = 0x18;
+        let mut first_reply: Option<[u8; 5]> = None;
+        let result = super::oem::interrupt_query(&handle, &request, &mut [0; 65], 500, |reply| {
+            let p = reply.strip_prefix(&[0]).unwrap_or(reply);
+            if first_reply.is_none() && p.len() >= 27 {
+                first_reply = Some([p[0], p[1], p[24], p[25], p[26]]);
+            }
+            parse_ak820_device_info(reply)
+        });
+        crate::diagnostics::protocol_result(&entry.path, || match first_reply {
+            Some([m, c, wm, lv, ch]) => {
+                format!("SONiX AA 10: {m:02X} {c:02X} wm={wm:02X} lv={lv:02X} ch={ch:02X}")
+            }
+            None => "SONiX AA 10: no reply".into(),
+        });
+        let Some((percent, status)) = result else {
+            continue;
+        };
+        seen.insert(entry.physical_key());
+        devices.push(build_device(entry, false, percent, status));
+    }
+
     devices
 }
 
@@ -194,35 +266,68 @@ mod tests {
     }
 
     #[test]
-    fn parses_0x02_status_bars_fallback_for_ak820_pro() {
-        let mut frame = [0u8; 33];
-        frame[..16].copy_from_slice(&[
-            0x00, 0x02, 0x00, 0x00, 0x40, 0x30, 0x00, 0x00, 0x45, 0x0c, 0x09, 0x80, 0x14, 0x01,
-            0xff, 0xff,
-        ]);
-        frame[32] = sonix_checksum(&frame);
-        assert_eq!(frame[32], 0x5F);
-        assert_eq!(parse_status_bars(&frame), Some(100));
+    fn parses_ak820_mi04_device_info_and_matches_interface() {
+        let mut entry = HidDeviceEntry {
+            path: vec![],
+            path_str: "hid#vid_0c45&pid_fdfd&mi_04#test".into(),
+            vid: 0x0C45,
+            pid: 0xFDFD,
+            usage_page: 0xFF60,
+            usage: 0x61,
+            input_len: 65,
+            output_len: 65,
+            feature_len: 0,
+            product: "2.4G Dongle".into(),
+            container_id: None,
+        };
+        assert!(matches(&entry));
+        assert!(matches_ak820_info_iface(&entry));
 
-        for (raw, expected) in [
-            (0x30u8, Some(75)),
-            (0x20u8, Some(50)),
-            (0x10u8, Some(25)),
-            (0x00u8, None),
-            (0x50u8, None),
+        entry.path_str = "hid#vid_0c45&pid_fdfd&mi_03#test".into();
+        assert!(!matches(&entry));
+
+        entry.vid = 0x342D;
+        entry.pid = 0xE411;
+        entry.path_str = "hid#vid_342d&pid_e411&mi_04#test".into();
+        assert!(!matches(&entry));
+
+        let mut frame = [0u8; 65];
+        frame[1] = 0x55;
+        frame[2] = 0x10;
+        frame[25] = 2; // work_mode = 2 (2.4G)
+        frame[26] = 15; // battery_level = 15%
+        frame[27] = 0; // discharging
+        assert_eq!(
+            parse_ak820_device_info(&frame),
+            Some((15, ChargeStatus::Discharging))
+        );
+
+        frame[26] = 70;
+        frame[27] = 1;
+        assert_eq!(
+            parse_ak820_device_info(&frame),
+            Some((70, ChargeStatus::Charging))
+        );
+
+        frame[26] = 100;
+        assert_eq!(
+            parse_ak820_device_info(&frame),
+            Some((100, ChargeStatus::Full))
+        );
+
+        for (idx, bad) in [
+            (26usize, 0u8),
+            (26, 101),
+            (27, 2),
+            (25, 4),
+            (1, 0xAA),
+            (2, 0x02),
         ] {
-            frame[4] = raw;
-            frame[32] = sonix_checksum(&frame);
-            assert_eq!(parse_status_bars(&frame), expected);
+            let mut other = frame;
+            other[idx] = bad;
+            assert_eq!(parse_ak820_device_info(&other), None);
         }
-
-        frame[4] = 0x40;
-        frame[32] = sonix_checksum(&frame) ^ 1;
-        assert_eq!(parse_status_bars(&frame), None);
-
-        frame[1] = 0x20;
-        frame[32] = sonix_checksum(&frame);
-        assert_eq!(parse_status_bars(&frame), None);
+        assert_eq!(parse_ak820_device_info(&frame[..20]), None);
     }
 
     #[test]
