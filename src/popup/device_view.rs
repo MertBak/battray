@@ -139,7 +139,6 @@ pub(super) unsafe fn paint_devices_view(
         state.detail_hits.clear();
         state.chart_range_rect = None;
         state.chart_rect = None;
-        let card_h = s(92);
         let gap = s(8);
         let dev_count = state.devices.len();
         let frame_time = Instant::now();
@@ -150,7 +149,7 @@ pub(super) unsafe fn paint_devices_view(
                 .devices
                 .iter()
                 .map(|d| {
-                    card_h
+                    collapsed_card_height(d, s)
                         + (s(expanded_extra(d)) as f32 * state.card_level(&d.id, frame_time))
                             .round() as i32
                 })
@@ -191,6 +190,8 @@ pub(super) unsafe fn paint_devices_view(
         } else {
             let pinned_id = state.config.pinned_device_id.as_deref();
             for (idx, dev) in state.devices.iter().enumerate() {
+                let is_inactive = dev.is_inactive();
+                let card_h = collapsed_card_height(dev, s);
                 let is_expanded = state.expanded_device_id.as_deref() == Some(dev.id.as_str());
                 let level = state.card_level(&dev.id, frame_time);
                 let this_card_h = card_h + (s(expanded_extra(dev)) as f32 * level).round() as i32;
@@ -225,7 +226,13 @@ pub(super) unsafe fn paint_devices_view(
                             | HoverTarget::CardHide(i) if i == idx
                     )
                 });
-                let fill = blend_color(theme.card_bg, theme.card_hover, hover_amount);
+                let action_vis = if is_expanded { 1.0 } else { hover_amount };
+                let base_bg = if is_inactive {
+                    blend_color(theme.bg, theme.card_bg, 0.65)
+                } else {
+                    theme.card_bg
+                };
+                let fill = blend_color(base_bg, theme.card_hover, hover_amount);
                 let border = if is_pinned {
                     theme.card_pinned_border
                 } else {
@@ -233,11 +240,31 @@ pub(super) unsafe fn paint_devices_view(
                 };
                 draw_round_box(mem_dc, &card_rc, s(10), fill, Some(border));
 
-                let icon_box = RECT {
-                    left: card_rc.left + s(10),
-                    top: card_rc.top + s(11),
-                    right: card_rc.left + s(46),
-                    bottom: card_rc.top + s(47),
+                // Identity motif: 3px vertical left accent stripe on pinned cards.
+                if is_pinned {
+                    let stripe_rc = RECT {
+                        left: card_rc.left + s(2),
+                        top: card_rc.top + s(9),
+                        right: card_rc.left + s(5),
+                        bottom: card_rc.top + card_h - s(9),
+                    };
+                    draw_round_box(mem_dc, &stripe_rc, s(2), theme.accent, None);
+                }
+
+                let icon_box = if is_inactive {
+                    RECT {
+                        left: card_rc.left + s(10),
+                        top: card_rc.top + s(14),
+                        right: card_rc.left + s(38),
+                        bottom: card_rc.top + s(42),
+                    }
+                } else {
+                    RECT {
+                        left: card_rc.left + s(10),
+                        top: card_rc.top + s(11),
+                        right: card_rc.left + s(46),
+                        bottom: card_rc.top + s(47),
+                    }
                 };
                 let (kr, kg, kb) = if state.config.brand_colors_bar {
                     crate::taskbar_bar::brand_color_rgb_for_device(&dev.name, &dev.id, theme.light)
@@ -245,7 +272,15 @@ pub(super) unsafe fn paint_devices_view(
                 } else {
                     kind_accent_rgb(dev.kind)
                 };
-                let badge_bg = if theme.light {
+                let raw_accent = rgb(kr, kg, kb);
+                let glyph_col = if is_inactive {
+                    blend_color(theme.text_muted, raw_accent, 0.55)
+                } else {
+                    raw_accent
+                };
+                let badge_bg = if is_inactive {
+                    blend_color(fill, glyph_col, 0.14)
+                } else if theme.light {
                     rgb(
                         ((kr as u16 + 255 * 4) / 5) as u8,
                         ((kg as u16 + 255 * 4) / 5) as u8,
@@ -259,7 +294,7 @@ pub(super) unsafe fn paint_devices_view(
                     )
                 };
                 let icon_border = if state.hover == HoverTarget::CardIcon(idx) {
-                    Some(rgb(kr, kg, kb))
+                    Some(glyph_col)
                 } else {
                     None
                 };
@@ -272,7 +307,7 @@ pub(super) unsafe fn paint_devices_view(
                     s,
                     dev.kind,
                     &dev.name,
-                    rgb(kr, kg, kb),
+                    glyph_col,
                 );
 
                 let (br, bg_c, bb) = battery_bar_rgb(dev.percent, dev.status);
@@ -284,13 +319,18 @@ pub(super) unsafe fn paint_devices_view(
                     left: icon_box.right + s(10),
                     top: card_rc.top + s(8),
                     right: card_rc.right - s(66),
-                    bottom: card_rc.top + s(28),
+                    bottom: card_rc.top + if is_inactive { s(26) } else { s(28) },
+                };
+                let name_col = if is_inactive {
+                    blend_color(theme.text_secondary, theme.text_primary, action_vis)
+                } else {
+                    theme.text_primary
                 };
                 draw_text(
                     mem_dc,
                     &dev.name,
                     &mut name_rc,
-                    theme.text_primary,
+                    name_col,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
 
@@ -318,7 +358,7 @@ pub(super) unsafe fn paint_devices_view(
                     ChargeStatus::Sleeping => {
                         sub.push_str(" · ");
                         sub.push_str(s_tr.sleeping);
-                        theme.text_secondary
+                        theme.text_muted
                     }
                     ChargeStatus::Discharging => {
                         if let Some(eta) = dev.eta_minutes {
@@ -341,161 +381,173 @@ pub(super) unsafe fn paint_devices_view(
                         } else {
                             s_tr.device_disconnected
                         });
-                        theme.text_secondary
+                        theme.text_muted
                     }
                     ChargeStatus::Unknown => theme.text_secondary,
                 };
                 if is_pinned {
                     sub.push_str(" · ★");
                 }
-                SelectObject(mem_dc, font_sub);
-                let mut sub_rc = RECT {
-                    left: icon_box.right + s(10),
-                    top: card_rc.top + s(28),
-                    right: card_rc.right - s(66),
-                    bottom: card_rc.top + s(46),
-                };
-                draw_text(
-                    mem_dc,
-                    &sub,
-                    &mut sub_rc,
-                    sub_col,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
 
                 // Percentage
-                SelectObject(mem_dc, font_pct);
                 let pct_str = match dev.percent {
                     Some(p) => format_percent(p),
                     None => "—".to_string(),
                 };
-                let mut pct_rc = RECT {
-                    left: card_rc.right - s(66),
-                    top: card_rc.top + s(10),
-                    right: card_rc.right - s(12),
-                    bottom: card_rc.top + s(40),
-                };
-                draw_text(
-                    mem_dc,
-                    &pct_str,
-                    &mut pct_rc,
-                    bar_color,
-                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
-                );
-
-                // Progress bar + optional mini sparkline
-                let has_spark = dev.history_points.len() >= 2;
-                let spark_w = if has_spark { s(72) } else { 0 };
-                let bar_right = if has_spark {
-                    card_rc.right - s(12) - spark_w - s(8)
+                if is_inactive {
+                    SelectObject(mem_dc, font_name);
+                    let mut pct_rc = RECT {
+                        left: card_rc.right - s(66),
+                        top: card_rc.top + s(8),
+                        right: card_rc.right - s(12),
+                        bottom: card_rc.top + s(26),
+                    };
+                    draw_text(
+                        mem_dc,
+                        &pct_str,
+                        &mut pct_rc,
+                        theme.text_muted,
+                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+                    );
                 } else {
-                    card_rc.right - s(12)
-                };
-                let bar_rc = RECT {
-                    left: card_rc.left + s(12),
-                    top: card_rc.top + s(55),
-                    right: bar_right,
-                    bottom: card_rc.top + s(61),
-                };
-                draw_round_box(mem_dc, &bar_rc, s(6), theme.track_bg, None);
-                if let Some(p) = dev.percent {
-                    let full_w = bar_rc.right - bar_rc.left;
-                    if full_w > 0 {
-                        let fill_w = (((p as f32) / 100.0) * (full_w as f32)).round() as i32;
-                        let fill_w = fill_w.clamp(s(6).min(full_w), full_w);
-                        let fill_rc = RECT {
-                            left: bar_rc.left,
-                            top: bar_rc.top,
-                            right: bar_rc.left + fill_w,
-                            bottom: bar_rc.bottom,
-                        };
-                        draw_round_box(mem_dc, &fill_rc, s(6), bar_color, None);
-                        if dev.is_charging()
-                            && let Some(progress) = charge_progress(state.motion_started)
-                        {
-                            let band = s(34).max(6);
-                            let start = fill_rc.left - band
-                                + ((fill_w + band) as f32 * progress).round() as i32;
-                            for (segment, brightness) in
-                                [0.22, 0.52, 0.85, 0.52, 0.22].into_iter().enumerate()
+                    SelectObject(mem_dc, font_pct);
+                    let mut pct_rc = RECT {
+                        left: card_rc.right - s(66),
+                        top: card_rc.top + s(10),
+                        right: card_rc.right - s(12),
+                        bottom: card_rc.top + s(40),
+                    };
+                    draw_text(
+                        mem_dc,
+                        &pct_str,
+                        &mut pct_rc,
+                        bar_color,
+                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+                    );
+                }
+
+                let meta_text = if is_inactive {
+                    None
+                } else {
+                    // Progress bar + optional mini sparkline
+                    let has_spark = dev.history_points.len() >= 2;
+                    let spark_w = if has_spark { s(72) } else { 0 };
+                    let bar_right = if has_spark {
+                        card_rc.right - s(12) - spark_w - s(8)
+                    } else {
+                        card_rc.right - s(12)
+                    };
+                    let bar_rc = RECT {
+                        left: card_rc.left + s(12),
+                        top: card_rc.top + s(55),
+                        right: bar_right,
+                        bottom: card_rc.top + s(61),
+                    };
+                    draw_round_box(mem_dc, &bar_rc, s(6), theme.track_bg, None);
+                    if let Some(p) = dev.percent {
+                        let full_w = bar_rc.right - bar_rc.left;
+                        if full_w > 0 {
+                            let fill_w = (((p as f32) / 100.0) * (full_w as f32)).round() as i32;
+                            let fill_w = fill_w.clamp(s(6).min(full_w), full_w);
+                            let fill_rc = RECT {
+                                left: bar_rc.left,
+                                top: bar_rc.top,
+                                right: bar_rc.left + fill_w,
+                                bottom: bar_rc.bottom,
+                            };
+                            draw_round_box(mem_dc, &fill_rc, s(6), bar_color, None);
+                            if dev.is_charging()
+                                && let Some(progress) = charge_progress(state.motion_started)
                             {
-                                let left = (start + band * segment as i32 / 5).max(fill_rc.left);
-                                let right =
-                                    (start + band * (segment as i32 + 1) / 5).min(fill_rc.right);
-                                if right > left {
-                                    let shine = RECT {
-                                        left,
-                                        right,
-                                        top: fill_rc.top,
-                                        bottom: fill_rc.bottom,
-                                    };
-                                    draw_round_box(
-                                        mem_dc,
-                                        &shine,
-                                        s(3),
-                                        blend_color(bar_color, rgb(255, 255, 255), brightness),
-                                        None,
-                                    );
+                                let band = s(34).max(6);
+                                let start = fill_rc.left - band
+                                    + ((fill_w + band) as f32 * progress).round() as i32;
+                                for (segment, brightness) in
+                                    [0.22, 0.52, 0.85, 0.52, 0.22].into_iter().enumerate()
+                                {
+                                    let left =
+                                        (start + band * segment as i32 / 5).max(fill_rc.left);
+                                    let right = (start + band * (segment as i32 + 1) / 5)
+                                        .min(fill_rc.right);
+                                    if right > left {
+                                        let shine = RECT {
+                                            left,
+                                            right,
+                                            top: fill_rc.top,
+                                            bottom: fill_rc.bottom,
+                                        };
+                                        draw_round_box(
+                                            mem_dc,
+                                            &shine,
+                                            s(3),
+                                            blend_color(bar_color, rgb(255, 255, 255), brightness),
+                                            None,
+                                        );
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                if has_spark {
-                    let spark_rc = RECT {
-                        left: card_rc.right - s(12) - spark_w,
-                        top: card_rc.top + s(50),
-                        right: card_rc.right - s(12),
-                        bottom: card_rc.top + s(66),
-                    };
-                    draw_sparkline(mem_dc, &spark_rc, &dev.history_points, bar_color, theme, s);
-                }
+                    if has_spark {
+                        let spark_rc = RECT {
+                            left: card_rc.right - s(12) - spark_w,
+                            top: card_rc.top + s(50),
+                            right: card_rc.right - s(12),
+                            bottom: card_rc.top + s(66),
+                        };
+                        draw_sparkline(mem_dc, &spark_rc, &dev.history_points, bar_color, theme, s);
+                    }
 
-                // Bottom micro-meta row: "Since charge: X · ~1.3%/h" + quick actions (thresh, ↑, ↓, ✎)
-                SelectObject(mem_dc, font_small);
-                let rate_stats = if dev.status == ChargeStatus::Discharging
-                    && let Some(pct) = dev.percent
-                    && let Some(eta) = dev.eta_minutes
-                    && pct > 0
-                {
-                    let eta_mins = match eta {
-                        BatteryEta::Measured(m) | BatteryEta::Estimated(m) => m,
-                    };
-                    if eta_mins > 0 {
-                        let drain_hr = (pct as f64) / (eta_mins as f64 / 60.0);
-                        let full_hrs = (100.0 / drain_hr).round() as u32;
-                        Some((drain_hr, full_hrs))
+                    // Bottom micro-meta row: "Since charge: X · ~1.3%/h" + quick actions
+                    let rate_stats = if dev.status == ChargeStatus::Discharging
+                        && let Some(pct) = dev.percent
+                        && let Some(eta) = dev.eta_minutes
+                        && pct > 0
+                    {
+                        let eta_mins = match eta {
+                            BatteryEta::Measured(m) | BatteryEta::Estimated(m) => m,
+                        };
+                        if eta_mins > 0 {
+                            let drain_hr = (pct as f64) / (eta_mins as f64 / 60.0);
+                            let full_hrs = (100.0 / drain_hr).round() as u32;
+                            Some((drain_hr, full_hrs))
+                        } else {
+                            None
+                        }
                     } else {
                         None
+                    };
+                    match (dev.since_charge_mins, rate_stats) {
+                        (Some(since_m), Some((drain_hr, _))) => Some(format!(
+                            "{}: {} · ~{:.1}{}",
+                            s_tr.since_charge_prefix,
+                            format_duration_short(since_m),
+                            drain_hr,
+                            s_tr.rate_per_hour_suffix
+                        )),
+                        (Some(since_m), None) => Some(format!(
+                            "{}: {}",
+                            s_tr.since_charge_prefix,
+                            format_duration_short(since_m)
+                        )),
+                        (None, Some((drain_hr, full_hrs))) => Some(format!(
+                            "~{:.1}{} · ~{} {}",
+                            drain_hr, s_tr.rate_per_hour_suffix, full_hrs, s_tr.life_suffix
+                        )),
+                        (None, None) => None,
                     }
-                } else {
-                    None
                 };
-                let meta_text = match (dev.since_charge_mins, rate_stats) {
-                    (Some(since_m), Some((drain_hr, _))) => Some(format!(
-                        "{}: {} · ~{:.1}{}",
-                        s_tr.since_charge_prefix,
-                        format_duration_short(since_m),
-                        drain_hr,
-                        s_tr.rate_per_hour_suffix
-                    )),
-                    (Some(since_m), None) => Some(format!(
-                        "{}: {}",
-                        s_tr.since_charge_prefix,
-                        format_duration_short(since_m)
-                    )),
-                    (None, Some((drain_hr, full_hrs))) => Some(format!(
-                        "~{:.1}{} · ~{} {}",
-                        drain_hr, s_tr.rate_per_hour_suffix, full_hrs, s_tr.life_suffix
-                    )),
-                    (None, None) => None,
-                };
-                // Quick actions (Rename, Down, Up)
+
+                // Quick actions (always register hit rects; reveal secondary icons on hover/expand)
+                SelectObject(mem_dc, font_small);
                 let btn_sz = s(20);
-                let btn_top = card_rc.top + s(68);
+                let btn_top = card_rc.top + if is_inactive { s(28) } else { s(68) };
                 let btn_bottom = btn_top + btn_sz;
                 let mut cursor_right = card_rc.right - s(12);
+                let mut visible_leftmost = cursor_right;
+                let show_secondary = action_vis > 0.05;
+                let secondary_fg = blend_color(fill, theme.text_muted, action_vis);
                 let stable = dev.has_stable_identity();
 
                 if stable {
@@ -505,22 +557,25 @@ pub(super) unsafe fn paint_devices_view(
                         right: cursor_right,
                         bottom: btn_bottom,
                     };
-                    draw_hover_box(
-                        mem_dc,
-                        &ren_rc,
-                        s(4),
-                        fill,
-                        theme.btn_hover,
-                        hover.amount(HoverTarget::CardRename(idx)),
-                    );
-                    let mut r_txt = ren_rc;
-                    draw_text(
-                        mem_dc,
-                        "✎",
-                        &mut r_txt,
-                        theme.text_muted,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                    );
+                    if show_secondary {
+                        draw_hover_box(
+                            mem_dc,
+                            &ren_rc,
+                            s(4),
+                            fill,
+                            theme.btn_hover,
+                            hover.amount(HoverTarget::CardRename(idx)),
+                        );
+                        let mut r_txt = ren_rc;
+                        draw_text(
+                            mem_dc,
+                            "✎",
+                            &mut r_txt,
+                            secondary_fg,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+                        visible_leftmost = ren_rc.left;
+                    }
                     hit.rename = Some(ren_rc);
                     cursor_right = ren_rc.left - s(2);
 
@@ -531,22 +586,25 @@ pub(super) unsafe fn paint_devices_view(
                             right: cursor_right,
                             bottom: btn_bottom,
                         };
-                        draw_hover_box(
-                            mem_dc,
-                            &dn_rc,
-                            s(4),
-                            fill,
-                            theme.btn_hover,
-                            hover.amount(HoverTarget::CardDown(idx)),
-                        );
-                        let mut d_txt = dn_rc;
-                        draw_text(
-                            mem_dc,
-                            "↓",
-                            &mut d_txt,
-                            theme.text_muted,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                        );
+                        if show_secondary {
+                            draw_hover_box(
+                                mem_dc,
+                                &dn_rc,
+                                s(4),
+                                fill,
+                                theme.btn_hover,
+                                hover.amount(HoverTarget::CardDown(idx)),
+                            );
+                            let mut d_txt = dn_rc;
+                            draw_text(
+                                mem_dc,
+                                "↓",
+                                &mut d_txt,
+                                secondary_fg,
+                                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                            );
+                            visible_leftmost = dn_rc.left;
+                        }
                         hit.down = Some(dn_rc);
                         cursor_right = dn_rc.left - s(2);
                     }
@@ -558,27 +616,30 @@ pub(super) unsafe fn paint_devices_view(
                             right: cursor_right,
                             bottom: btn_bottom,
                         };
-                        draw_hover_box(
-                            mem_dc,
-                            &up_rc,
-                            s(4),
-                            fill,
-                            theme.btn_hover,
-                            hover.amount(HoverTarget::CardUp(idx)),
-                        );
-                        let mut u_txt = up_rc;
-                        draw_text(
-                            mem_dc,
-                            "↑",
-                            &mut u_txt,
-                            theme.text_muted,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                        );
+                        if show_secondary {
+                            draw_hover_box(
+                                mem_dc,
+                                &up_rc,
+                                s(4),
+                                fill,
+                                theme.btn_hover,
+                                hover.amount(HoverTarget::CardUp(idx)),
+                            );
+                            let mut u_txt = up_rc;
+                            draw_text(
+                                mem_dc,
+                                "↑",
+                                &mut u_txt,
+                                secondary_fg,
+                                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                            );
+                            visible_leftmost = up_rc.left;
+                        }
                         hit.up = Some(up_rc);
                         cursor_right = up_rc.left - s(2);
                     }
 
-                    // Per-device alert threshold pill (left of Up/Down/Rename)
+                    // Per-device alert threshold pill (always visible when customized; else on hover/expand)
                     let th_w = s(32);
                     let th_rc = RECT {
                         left: cursor_right - s(2) - th_w,
@@ -587,30 +648,37 @@ pub(super) unsafe fn paint_devices_view(
                         bottom: btn_bottom - s(1),
                     };
                     let is_custom_th = state.config.device_thresholds.contains_key(&dev.id);
-                    let th_val = state.config.low_threshold_for(&dev.id);
-                    let th_bg = if is_custom_th {
-                        theme.pill_active_bg
-                    } else {
-                        blend_color(
-                            theme.pill_bg,
-                            theme.btn_hover,
-                            hover.amount(HoverTarget::CardThresh(idx)),
-                        )
-                    };
-                    let th_fg = if is_custom_th {
-                        theme.pill_active_fg
-                    } else {
-                        theme.text_muted
-                    };
-                    draw_round_box(mem_dc, &th_rc, s(5), th_bg, None);
-                    let mut th_txt = th_rc;
-                    draw_text(
-                        mem_dc,
-                        &format_percent(th_val),
-                        &mut th_txt,
-                        th_fg,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                    );
+                    if is_custom_th || show_secondary {
+                        let th_val = state.config.low_threshold_for(&dev.id);
+                        let th_bg = if is_custom_th {
+                            theme.pill_active_bg
+                        } else {
+                            blend_color(
+                                fill,
+                                blend_color(
+                                    theme.pill_bg,
+                                    theme.btn_hover,
+                                    hover.amount(HoverTarget::CardThresh(idx)),
+                                ),
+                                action_vis,
+                            )
+                        };
+                        let th_fg = if is_custom_th {
+                            theme.pill_active_fg
+                        } else {
+                            secondary_fg
+                        };
+                        draw_round_box(mem_dc, &th_rc, s(5), th_bg, None);
+                        let mut th_txt = th_rc;
+                        draw_text(
+                            mem_dc,
+                            &format_percent(th_val),
+                            &mut th_txt,
+                            th_fg,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+                        visible_leftmost = th_rc.left;
+                    }
                     hit.thresh = Some(th_rc);
                     cursor_right = th_rc.left - s(4);
                 }
@@ -642,7 +710,7 @@ pub(super) unsafe fn paint_devices_view(
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                 );
                 hit.expand = Some(exp_rc);
-                let mut leftmost_left = exp_rc.left;
+                visible_leftmost = visible_leftmost.min(exp_rc.left);
 
                 if stable {
                     let hide_rc = RECT {
@@ -651,38 +719,61 @@ pub(super) unsafe fn paint_devices_view(
                         right: exp_rc.left - s(2),
                         bottom: btn_bottom,
                     };
-                    draw_hover_box(
-                        mem_dc,
-                        &hide_rc,
-                        s(4),
-                        fill,
-                        theme.btn_hover,
-                        hover.amount(HoverTarget::CardHide(idx)),
-                    );
-                    let mut h_txt = hide_rc;
-                    draw_text(
-                        mem_dc,
-                        "✕",
-                        &mut h_txt,
-                        if state.hover == HoverTarget::CardHide(idx) {
+                    if show_secondary {
+                        draw_hover_box(
+                            mem_dc,
+                            &hide_rc,
+                            s(4),
+                            fill,
+                            theme.btn_hover,
+                            hover.amount(HoverTarget::CardHide(idx)),
+                        );
+                        let mut h_txt = hide_rc;
+                        let hide_fg = if state.hover == HoverTarget::CardHide(idx) {
                             rgb(248, 113, 113)
                         } else {
-                            theme.text_muted
-                        },
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                    );
+                            secondary_fg
+                        };
+                        draw_text(
+                            mem_dc,
+                            "✕",
+                            &mut h_txt,
+                            hide_fg,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+                        visible_leftmost = visible_leftmost.min(hide_rc.left);
+                    }
                     hit.hide = Some(hide_rc);
-                    leftmost_left = hide_rc.left;
                 }
                 state.card_hits.push(hit);
 
-                // Meta row spans up to the leftmost quick action so long localized
-                // strings get the whole remaining width instead of a fixed guess.
+                // Subtitle (active cards sit below name; inactive cards clear visible actions)
+                SelectObject(mem_dc, font_sub);
+                let mut sub_rc = RECT {
+                    left: icon_box.right + s(10),
+                    top: card_rc.top + if is_inactive { s(27) } else { s(28) },
+                    right: if is_inactive {
+                        (visible_leftmost - s(6)).max(icon_box.right + s(40))
+                    } else {
+                        card_rc.right - s(66)
+                    },
+                    bottom: card_rc.top + if is_inactive { s(45) } else { s(46) },
+                };
+                draw_text(
+                    mem_dc,
+                    &sub,
+                    &mut sub_rc,
+                    sub_col,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+
+                // Meta row spans up to the leftmost currently visible quick action so
+                // cards at rest get full breathing room while hover reveals full controls.
                 if let Some(meta) = meta_text {
                     let mut meta_rc = RECT {
                         left: card_rc.left + s(12),
                         top: card_rc.top + s(68),
-                        right: leftmost_left - s(6),
+                        right: (visible_leftmost - s(6)).max(card_rc.left + s(60)),
                         bottom: card_rc.top + s(88),
                     };
                     draw_text_fitted(
@@ -817,11 +908,12 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             card_rc.bottom,
         );
         let detail_begin = detail_hits.len();
+        let detail_base = card_rc.top + card_h;
         let sep_rc = RECT {
             left: card_rc.left + s(12),
-            top: card_rc.top + s(94),
+            top: detail_base + s(2),
             right: card_rc.right - s(12),
-            bottom: card_rc.top + s(95),
+            bottom: detail_base + s(3),
         };
         FillRect(mem_dc, &sep_rc, div_brush);
 
@@ -840,9 +932,9 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
         });
         let chart_rc = RECT {
             left: card_rc.left + s(12),
-            top: card_rc.top + s(100),
+            top: detail_base + s(8),
             right: card_rc.right - s(12),
-            bottom: card_rc.top + s(166),
+            bottom: detail_base + s(74),
         };
         if ready {
             *chart_rect_out = Some(chart_rc);
@@ -903,6 +995,15 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             );
         }
 
+        // Subtle recessed metric strip behind daily drain / weekly charges / health trend.
+        let strip_rc = RECT {
+            left: card_rc.left + s(12),
+            top: detail_base + s(76),
+            right: card_rc.right - s(12),
+            bottom: detail_base + s(119),
+        };
+        draw_round_box(mem_dc, &strip_rc, s(6), theme.bg, Some(theme.divider));
+
         let daily_str = match (
             stats.and_then(|st| st.daily_drain_pct),
             stats.and_then(|st| st.full_charge_hours),
@@ -918,10 +1019,10 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             _ => "—".to_string(),
         };
         let mut left_stat = RECT {
-            left: card_rc.left + s(12),
-            top: card_rc.top + s(170),
-            right: card_rc.left + s(164),
-            bottom: card_rc.top + s(188),
+            left: card_rc.left + s(18),
+            top: detail_base + s(78),
+            right: card_rc.left + s(166),
+            bottom: detail_base + s(96),
         };
         draw_text(
             mem_dc,
@@ -945,10 +1046,10 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             format!("{}: {}", s_tr.charges_7d_label, chg_count)
         };
         let mut right_stat = RECT {
-            left: card_rc.left + s(166),
-            top: card_rc.top + s(170),
-            right: card_rc.right - s(12),
-            bottom: card_rc.top + s(188),
+            left: card_rc.left + s(168),
+            top: detail_base + s(78),
+            right: card_rc.right - s(18),
+            bottom: detail_base + s(96),
         };
         draw_text(
             mem_dc,
@@ -999,10 +1100,10 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             ),
         };
         let mut trend_rc = RECT {
-            left: card_rc.left + s(12),
-            top: card_rc.top + s(190),
+            left: card_rc.left + s(18),
+            top: detail_base + s(98),
             right: card_rc.right - s(112),
-            bottom: card_rc.top + s(210),
+            bottom: detail_base + s(118),
         };
         draw_text(
             mem_dc,
@@ -1017,9 +1118,9 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
         {
             let mut rate_cmp_rc = RECT {
                 left: card_rc.right - s(110),
-                top: card_rc.top + s(190),
-                right: card_rc.right - s(12),
-                bottom: card_rc.top + s(210),
+                top: detail_base + s(98),
+                right: card_rc.right - s(18),
+                bottom: detail_base + s(118),
             };
             let cmp_str = format!("{:.1}→{:.1}{}", init_r, cur_r, s_tr.rate_per_hour_suffix);
             draw_text(
@@ -1053,9 +1154,9 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             .collect();
             let mut rect = RECT {
                 left: card_rc.left + s(12),
-                top: card_rc.top + s(212),
+                top: detail_base + s(120),
                 right: card_rc.right - s(12),
-                bottom: card_rc.top + s(232),
+                bottom: detail_base + s(140),
             };
             draw_text(
                 mem_dc,
@@ -1065,11 +1166,11 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
                 DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
             );
         }
-        let button_top = card_rc.top
+        let button_top = detail_base
             + s(if dev.battery_parts.is_some() {
-                236
+                144
             } else {
-                216
+                124
             });
         let middle = (card_rc.left + card_rc.right) / 2;
         let pause_label = if dev.status == ChargeStatus::Paused {

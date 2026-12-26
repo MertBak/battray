@@ -363,22 +363,22 @@ impl ThemeColors {
         } else {
             Self {
                 light: false,
-                bg: rgb(26, 27, 32),
-                card_bg: rgb(36, 38, 45),
-                card_hover: rgb(45, 47, 56),
+                bg: rgb(17, 19, 24),
+                card_bg: rgb(25, 28, 36),
+                card_hover: rgb(33, 37, 48),
                 card_pinned_border: accent,
-                card_border: rgb(54, 56, 66),
-                text_primary: rgb(244, 244, 247),
-                text_secondary: rgb(166, 168, 182),
-                text_muted: rgb(124, 126, 140),
-                track_bg: rgb(58, 60, 72),
-                divider: rgb(48, 50, 60),
-                btn_hover: rgb(56, 58, 70),
-                pill_bg: rgb(48, 50, 60),
+                card_border: rgb(42, 46, 58),
+                text_primary: rgb(238, 241, 246),
+                text_secondary: rgb(163, 172, 185),
+                text_muted: rgb(120, 130, 150),
+                track_bg: rgb(46, 51, 64),
+                divider: rgb(36, 40, 50),
+                btn_hover: rgb(44, 49, 62),
+                pill_bg: rgb(38, 42, 54),
                 pill_active_bg: accent,
                 pill_active_fg,
                 accent,
-                eta_fg: rgb(74, 222, 128),
+                eta_fg: rgb(34, 197, 94),
             }
         };
         if let Some(rf) = rf {
@@ -1123,6 +1123,10 @@ pub(super) fn can_reset_history(device: &DeviceBattery) -> bool {
     device.has_stable_identity()
 }
 
+pub(super) fn collapsed_card_height(device: &DeviceBattery, s: &impl Fn(i32) -> i32) -> i32 {
+    if device.is_inactive() { s(56) } else { s(92) }
+}
+
 fn expanded_extra(device: &DeviceBattery) -> i32 {
     156 + if device.battery_parts.is_some() {
         20
@@ -1143,9 +1147,9 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
             let header_h = s(48);
             let footer_h = s(42);
             let pad_v = s(12);
-            let card_h = s(92);
             let gap = s(8);
             let count = state.devices.len();
+            let now = Instant::now();
             let body_h = if count == 0 {
                 s(84)
             } else {
@@ -1153,10 +1157,9 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
                     .devices
                     .iter()
                     .map(|d| {
-                        card_h
-                            + (s(expanded_extra(d)) as f32
-                                * state.card_level(&d.id, Instant::now()))
-                            .round() as i32
+                        collapsed_card_height(d, &s)
+                            + (s(expanded_extra(d)) as f32 * state.card_level(&d.id, now)).round()
+                                as i32
                     })
                     .sum();
                 sum_cards + ((count as i32 - 1).max(0)) * gap
@@ -1185,9 +1188,9 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
         s(34)
     };
     match state.settings_tab {
-        SettingsTab::Appearance => s(948) + extra_mon,
-        SettingsTab::Notifications => s(418),
-        SettingsTab::System => s(652) + extra_hidden,
+        SettingsTab::Appearance => s(1032) + extra_mon,
+        SettingsTab::Notifications => s(428),
+        SettingsTab::System => s(672) + extra_hidden,
     }
 }
 
@@ -3052,6 +3055,58 @@ mod tests {
                     "{tab:?} (monitors={monitors}, hidden={has_hidden}) content bottom {bottom} overflows body_bottom {body_bottom}"
                 );
             }
+            DeleteDC(dc);
+        }
+    }
+
+    #[test]
+    fn inactive_devices_use_compact_card_height_and_expand_cleanly() {
+        use crate::model::{ChargeStatus, ConnectionType};
+        let make = |id: &str, status: ChargeStatus| DeviceBattery {
+            id: id.into(),
+            name: id.into(),
+            kind: DeviceKind::Mouse,
+            connection: ConnectionType::Wireless24G,
+            percent: None,
+            status,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: vec![50, 48],
+            last_seen: Instant::now(),
+        };
+        let active = make("active", ChargeStatus::Discharging);
+        let sleeping = make("sleeping", ChargeStatus::Sleeping);
+        let disconnected = make("disconnected", ChargeStatus::Disconnected);
+        assert_eq!(collapsed_card_height(&active, &|v| v), 92);
+        assert_eq!(collapsed_card_height(&sleeping, &|v| v), 56);
+        assert_eq!(collapsed_card_height(&disconnected, &|v| v), 56);
+
+        let mut st_active = state_fixture();
+        st_active.devices.push(active);
+        let (_, h_active) = compute_popup_size(&st_active, 96, 1000);
+
+        let mut st_sleep = state_fixture();
+        st_sleep.devices.push(sleeping.clone());
+        let (_, h_sleep) = compute_popup_size(&st_sleep, 96, 1000);
+        assert_eq!(h_active - h_sleep, 36);
+
+        // Expanding an inactive device places the chart directly under the 56px header.
+        st_sleep.expanded_device_id = Some(sleeping.id.clone());
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            let theme = ThemeColors::for_pref(ThemePref::Dark, AccentPref::Cyan);
+            paint_devices_view(dc, 368, 420, &|v| v, &theme, &mut st_sleep);
+            let header = st_sleep.card_hits[0].pin;
+            assert_eq!(header.bottom - header.top, 56);
+            let x = (header.left + header.right) / 2;
+            assert!(hit_test(&st_sleep, x, header.top + 20) == HoverTarget::Card(0));
+            assert!(matches!(
+                hit_test(&st_sleep, x, header.top + 80),
+                HoverTarget::ChartSample(_)
+            ));
             DeleteDC(dc);
         }
     }

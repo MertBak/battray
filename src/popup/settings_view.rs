@@ -24,6 +24,38 @@ struct SettingsTabCtx<'a, S: Fn(i32) -> i32> {
 }
 
 impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
+    unsafe fn draw_section_header(&self, y_pos: i32, title: &str) -> i32 {
+        let s = self.s;
+        let theme = self.theme;
+        unsafe {
+            let div_brush = CreateSolidBrush(theme.divider);
+            let div_rc = RECT {
+                left: self.pad_x,
+                top: y_pos + s(3),
+                right: self.w - self.pad_x,
+                bottom: y_pos + s(4),
+            };
+            FillRect(self.mem_dc, &div_rc, div_brush);
+            DeleteObject(div_brush);
+
+            SelectObject(self.mem_dc, self.font_pill);
+            let mut lbl_rc = RECT {
+                left: self.pad_x + s(2),
+                top: y_pos + s(6),
+                right: self.w - self.pad_x,
+                bottom: y_pos + s(22),
+            };
+            draw_text(
+                self.mem_dc,
+                title,
+                &mut lbl_rc,
+                theme.text_muted,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
+        y_pos + s(24)
+    }
+
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_toggle_row(
         &self,
@@ -592,6 +624,7 @@ unsafe fn paint_font_and_bar_toggles<S: Fn(i32) -> i32>(
         y += s(100);
         SelectObject(mem_dc, font_row);
         DeleteObject(preview_font);
+        y = ctx.draw_section_header(y, s_tr.menu_taskbar_bar);
         draw_toggle_row(
             mem_dc,
             y,
@@ -729,6 +762,16 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.thin_ring_label,
+            state.config.thin_ring_bar,
+            CMD_TOGGLE_THIN_RING,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
         // Battery Color Thresholds row (40/15, 50/20, 60/30)
         let (cy, cr) = (state.config.color_yellow_pct, state.config.color_red_pct);
         y = ctx.draw_pill_row(
@@ -758,6 +801,7 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
+        y = ctx.draw_section_header(y, s_tr.theme_label);
         // Theme row (Auto / Dark / Light / OLED)
         y = ctx.draw_pill_row(
             y,
@@ -936,6 +980,27 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
         draw_toggle_row(
             mem_dc,
             y,
+            s_tr.monochrome_bar_label,
+            state.config.monochrome_bar,
+            CMD_TOGGLE_MONOCHROME,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.brand_colors_label,
+            state.config.brand_colors_bar,
+            CMD_TOGGLE_BRAND_COLORS,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
+        y = ctx.draw_section_header(y, s_tr.menu_devices);
+        draw_toggle_row(
+            mem_dc,
+            y,
             s_tr.hide_sleeping_label,
             state.config.hide_sleeping_bar,
             CMD_TOGGLE_HIDE_SLEEPING,
@@ -962,37 +1027,8 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             hover_blend,
             &mut state.setting_hits,
         );
-        y += s(34);
-        draw_toggle_row(
-            mem_dc,
-            y,
-            s_tr.monochrome_bar_label,
-            state.config.monochrome_bar,
-            CMD_TOGGLE_MONOCHROME,
-            hover_blend,
-            &mut state.setting_hits,
-        );
-        y += s(34);
-        draw_toggle_row(
-            mem_dc,
-            y,
-            s_tr.brand_colors_label,
-            state.config.brand_colors_bar,
-            CMD_TOGGLE_BRAND_COLORS,
-            hover_blend,
-            &mut state.setting_hits,
-        );
-        y += s(34);
-        draw_toggle_row(
-            mem_dc,
-            y,
-            s_tr.thin_ring_label,
-            state.config.thin_ring_bar,
-            CMD_TOGGLE_THIN_RING,
-            hover_blend,
-            &mut state.setting_hits,
-        );
         y += s(32);
+        y = ctx.draw_section_header(y, s_tr.pos_label);
         y
     }
 }
@@ -1251,6 +1287,17 @@ unsafe fn paint_notifications_tab<S: Fn(i32) -> i32>(
             &mut state.setting_hits,
         );
         y += s(32);
+        // Subtle hairline divider before sound & action overrides
+        let div_brush = CreateSolidBrush(ctx.theme.divider);
+        let div_rc = RECT {
+            left: ctx.pad_x,
+            top: y + s(4),
+            right: ctx.w - ctx.pad_x,
+            bottom: y + s(5),
+        };
+        FillRect(mem_dc, &div_rc, div_brush);
+        DeleteObject(div_brush);
+        y += s(10);
         // Custom Sound row (.wav picker + reset)
         let has_custom = !state.config.custom_sound_path.trim().is_empty();
         let sound_lbl = if has_custom {
@@ -1439,16 +1486,6 @@ unsafe fn paint_system_core_rows<S: Fn(i32) -> i32>(
         draw_toggle_row(
             mem_dc,
             y,
-            s_tr.export_json_label,
-            state.config.export_status_json,
-            CMD_TOGGLE_EXPORT_JSON,
-            hover_blend,
-            &mut state.setting_hits,
-        );
-        y += s(34);
-        draw_toggle_row(
-            mem_dc,
-            y,
             s_tr.menu_autostart,
             state.autostart_on,
             CMD_TOGGLE_AUTOSTART,
@@ -1514,6 +1551,17 @@ unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
         ctx.draw_toggle_row(hdc, y_pos, label, is_on, cmd_id, hover, hits);
     };
     unsafe {
+        y = ctx.draw_section_header(y, s_tr.backup_label);
+        draw_toggle_row(
+            mem_dc,
+            y,
+            s_tr.export_json_label,
+            state.config.export_status_json,
+            CMD_TOGGLE_EXPORT_JSON,
+            hover_blend,
+            &mut state.setting_hits,
+        );
+        y += s(34);
         // Backup Export / Import row
         y = ctx.draw_action_row(
             y,
@@ -1538,6 +1586,7 @@ unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
             )],
             &mut state.setting_hits,
         ) + s(4);
+        y = ctx.draw_section_header(y, s_tr.providers_label);
         draw_toggle_row(
             mem_dc,
             y,
@@ -1589,7 +1638,7 @@ unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
                 left: pad_x,
                 top: y,
                 right: w - pad_x,
-                bottom: y + s(76),
+                bottom: y + s(58),
             };
             draw_round_box(
                 mem_dc,
@@ -1599,19 +1648,6 @@ unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
                 Some(theme.card_border),
             );
             SelectObject(mem_dc, font_pill);
-            let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top + s(4),
-                right: row_rc.right - s(10),
-                bottom: row_rc.top + s(20),
-            };
-            draw_text(
-                mem_dc,
-                s_tr.providers_label,
-                &mut l_rc,
-                theme.text_muted,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
             let cols = 4i32;
             let inner_w = (row_rc.right - row_rc.left - s(12)).max(100);
             let gap = s(4);
@@ -1621,7 +1657,7 @@ unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
                 let col = i as i32 % cols;
                 let row = i as i32 / cols;
                 let lx = row_rc.left + s(6) + col * (pill_w + gap);
-                let ly = row_rc.top + s(22) + row * s(26);
+                let ly = row_rc.top + s(5) + row * s(26);
                 let pr = RECT {
                     left: lx,
                     top: ly,
