@@ -108,6 +108,7 @@ struct BarAppearance {
     monochrome: bool,
     brand_colors: bool,
     thin_ring: bool,
+    bar_opacity_pct: u8,
     low_thresh: u8,
     position: TaskbarPosition,
     offset_px: i32,
@@ -127,6 +128,7 @@ struct BarState {
     monochrome: bool,
     brand_colors: bool,
     thin_ring: bool,
+    bar_opacity_pct: u8,
     low_battery_threshold: u8,
     device_thresholds: HashMap<String, u8>,
     position: TaskbarPosition,
@@ -275,6 +277,7 @@ impl TaskbarWidget {
                 bar_scale: TaskbarScale::Normal,
                 taskbar_tone: TaskbarTone::Auto,
                 thin_ring: false,
+                bar_opacity_pct: 100,
                 ui_font: crate::font::DEFAULT_FACE.to_owned(),
                 effective_scale: 1.0,
                 has_backdrop: true,
@@ -395,6 +398,8 @@ impl TaskbarWidget {
             st.bar_scale = config.taskbar_scale;
             st.taskbar_tone = config.taskbar_tone;
             st.thin_ring = config.thin_ring_bar;
+            st.bar_opacity_pct =
+                crate::config::normalize_taskbar_opacity(config.taskbar_opacity_pct);
             st.ui_font = effective_font;
             st.pill_bg = config.taskbar_pill_bg;
             st.glass_effect = config.glass_effect;
@@ -1045,6 +1050,7 @@ impl TaskbarWidget {
                     monochrome: st.monochrome,
                     brand_colors: st.brand_colors,
                     thin_ring: st.thin_ring,
+                    bar_opacity_pct: st.bar_opacity_pct,
                     low_thresh: st.low_battery_threshold,
                     position: st.position,
                     offset_px: st.offset_px,
@@ -1396,6 +1402,7 @@ fn draw_chip_bg(
     show_pill_bg: bool,
     is_floating_island: bool,
     glass_style: bool,
+    opacity_pct: u8,
 ) {
     if !show_pill_bg && !hovered && !is_low {
         return;
@@ -1461,6 +1468,15 @@ fn draw_chip_bg(
         (0, 0, 0, if hovered { 34 } else { 18 })
     } else {
         (255, 255, 255, if hovered { 42 } else { 22 })
+    };
+    let (fa, ba) = if is_low {
+        (fa, ba)
+    } else {
+        let op = f32::from(opacity_pct.clamp(50, 100)) / 100.0;
+        (
+            (f32::from(fa) * op).round().clamp(0.0, 255.0) as u8,
+            (f32::from(ba) * op).round().clamp(0.0, 255.0) as u8,
+        )
     };
     canvas.fill_rounded_rect(
         r.left as f32,

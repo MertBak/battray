@@ -58,6 +58,14 @@ pub struct BatteryHistory {
     save_path: Option<PathBuf>,
 }
 
+fn csv_escape(value: &str) -> String {
+    if value.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_owned()
+    }
+}
+
 fn sanitize_key(k: &str) -> String {
     k.trim()
         .chars()
@@ -263,6 +271,36 @@ impl BatteryHistory {
                     .map(|time| time.to_string())
                     .unwrap_or_default()
             ));
+        }
+        out
+    }
+
+    pub fn reset_device(&mut self, device_id: &str) -> bool {
+        let key = sanitize_key(device_id);
+        let removed = self.entries.remove(&key).is_some();
+        if removed {
+            self.dirty = true;
+            self.force_save = true;
+        }
+        removed
+    }
+
+    pub fn export_csv(&self, devices: &[crate::model::DeviceBattery]) -> String {
+        let name_map: HashMap<String, &str> = devices
+            .iter()
+            .map(|d| (sanitize_key(&d.id), d.name.as_str()))
+            .collect();
+        let mut keys: Vec<&String> = self.entries.keys().collect();
+        keys.sort();
+        let mut out = String::from("device_id,device_name,unix_timestamp,percent\r\n");
+        for key in keys {
+            let entry = &self.entries[key];
+            let name = name_map.get(key).copied().unwrap_or(key.as_str());
+            let esc_id = csv_escape(key);
+            let esc_name = csv_escape(name);
+            for &(ts, pct) in &entry.samples {
+                out.push_str(&format!("{esc_id},{esc_name},{ts},{pct}\r\n"));
+            }
         }
         out
     }
@@ -1688,5 +1726,60 @@ mod tests {
             samples.first().map(|&(t, _)| t),
             Some(now - MAX_HISTORY_SAMPLES as u64)
         );
+    }
+
+    #[test]
+    fn export_csv_formats_rows_and_escapes_commas_and_quotes() {
+        let mut history = BatteryHistory::ephemeral();
+        history.entries.insert(
+            "dev_a".into(),
+            DeviceHistoryEntry {
+                samples: vec![(100, 80), (200, 75)],
+                ..Default::default()
+            },
+        );
+        let devs = vec![crate::model::DeviceBattery {
+            id: "dev_a".into(),
+            name: "Mouse, \"Pro\"".into(),
+            kind: DeviceKind::Mouse,
+            connection: crate::model::ConnectionType::Wireless24G,
+            percent: Some(75),
+            status: ChargeStatus::Discharging,
+            eta_minutes: None,
+            since_charge_mins: None,
+            history_points: Vec::new(),
+            battery_parts: None,
+            container_id: None,
+            last_seen: std::time::Instant::now(),
+        }];
+        let csv = history.export_csv(&devs);
+        assert_eq!(
+            csv,
+            "device_id,device_name,unix_timestamp,percent\r\ndev_a,\"Mouse, \"\"Pro\"\"\",100,80\r\ndev_a,\"Mouse, \"\"Pro\"\"\",200,75\r\n"
+        );
+    }
+
+    #[test]
+    fn reset_device_clears_only_target_entry() {
+        let mut history = BatteryHistory::ephemeral();
+        history.entries.insert(
+            "a".into(),
+            DeviceHistoryEntry {
+                samples: vec![(100, 80)],
+                drain_pct_per_hour: Some(2.0),
+                ..Default::default()
+            },
+        );
+        history.entries.insert(
+            "b".into(),
+            DeviceHistoryEntry {
+                samples: vec![(100, 60)],
+                ..Default::default()
+            },
+        );
+        assert!(history.reset_device("a"));
+        assert!(!history.reset_device("a"));
+        assert!(!history.entries.contains_key("a"));
+        assert!(history.entries.contains_key("b"));
     }
 }

@@ -567,6 +567,23 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             &mut state.setting_hits,
         );
         y += s(32);
+        // Bar Opacity row (50% / 75% / 100%)
+        let op_pct = crate::config::normalize_taskbar_opacity(state.config.taskbar_opacity_pct);
+        let op50 = format_percent(50);
+        let op75 = format_percent(75);
+        let op100 = format_percent(100);
+        y = ctx.draw_pill_row(
+            y,
+            28,
+            s_tr.bar_opacity_label,
+            174,
+            &[
+                (crate::tray::CMD_OPACITY_100, op_pct == 100, &op100, 50),
+                (crate::tray::CMD_OPACITY_75, op_pct == 75, &op75, 50),
+                (crate::tray::CMD_OPACITY_50, op_pct == 50, &op50, 50),
+            ],
+            &mut state.setting_hits,
+        );
         // Theme row (Auto / Dark / Light / OLED)
         y = ctx.draw_pill_row(
             y,
@@ -1703,6 +1720,59 @@ unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
                 s_tr.btn_import,
                 false,
                 hover_blend.amount(HoverTarget::SettingItem(ii)),
+                theme,
+                s,
+            );
+        }
+        y += s(34);
+        // Battery History CSV Export row
+        {
+            let row_rc = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(30),
+            };
+            draw_round_box(
+                mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(mem_dc, font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.right - s(88),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                mem_dc,
+                s_tr.history_export_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(mem_dc, font_pill);
+            let exp_rc = RECT {
+                left: row_rc.right - s(8) - s(72),
+                top: row_rc.top + s(4),
+                right: row_rc.right - s(8),
+                bottom: row_rc.bottom - s(4),
+            };
+            let ei = push_hit(
+                &mut state.setting_hits,
+                exp_rc,
+                crate::tray::CMD_EXPORT_HISTORY_CSV,
+                true,
+            );
+            draw_pill_btn(
+                mem_dc,
+                &exp_rc,
+                s_tr.btn_export,
+                false,
+                hover_blend.amount(HoverTarget::SettingItem(ei)),
                 theme,
                 s,
             );

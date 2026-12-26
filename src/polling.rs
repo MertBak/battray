@@ -67,6 +67,38 @@ impl PollControl {
     }
 }
 
+pub(super) fn export_history_csv(shared: &SharedPoll, devices: &[DeviceBattery]) -> Option<String> {
+    let history = shared.0.lock().ok().and_then(|ctrl| ctrl.history.clone())?;
+    let guard = history.lock().ok()?;
+    Some(guard.export_csv(devices))
+}
+
+pub(super) fn reset_device_history(shared: &SharedPoll, device_id: &str) -> bool {
+    let Some(history) = shared.0.lock().ok().and_then(|ctrl| ctrl.history.clone()) else {
+        return false;
+    };
+    let removed = if let Ok(mut guard) = history.lock() {
+        let ok = guard.reset_device(device_id);
+        if ok {
+            guard.save_if_needed(unix_now_secs(), true);
+        }
+        ok
+    } else {
+        false
+    };
+    if removed && let Ok(mut ctrl) = shared.0.lock() {
+        ctrl.latest_stats.remove(device_id);
+        for dev in &mut ctrl.latest_devices {
+            if dev.id == device_id {
+                dev.eta_minutes = None;
+                dev.since_charge_mins = None;
+                dev.history_points.clear();
+            }
+        }
+    }
+    removed
+}
+
 fn effective_poll_interval_secs(
     interval_secs: u64,
     quiet_in_games: bool,

@@ -1119,12 +1119,20 @@ pub(super) fn can_disconnect_bt(device: &DeviceBattery) -> bool {
     device.connection == crate::model::ConnectionType::Bluetooth && !device.is_inactive()
 }
 
+pub(super) fn can_reset_history(device: &DeviceBattery) -> bool {
+    device.has_stable_identity()
+}
+
 fn expanded_extra(device: &DeviceBattery) -> i32 {
     156 + if device.battery_parts.is_some() {
         20
     } else {
         0
-    } + if can_disconnect_bt(device) { 26 } else { 0 }
+    } + if can_disconnect_bt(device) || can_reset_history(device) {
+        26
+    } else {
+        0
+    }
 }
 
 fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i32) {
@@ -1177,9 +1185,9 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
         s(34)
     };
     match state.settings_tab {
-        SettingsTab::Appearance => s(884) + extra_mon,
+        SettingsTab::Appearance => s(916) + extra_mon,
         SettingsTab::Notifications => s(418),
-        SettingsTab::System => s(618) + extra_hidden,
+        SettingsTab::System => s(652) + extra_hidden,
     }
 }
 
@@ -3002,6 +3010,7 @@ mod tests {
                 ("pos_left", s.pos_left, 62),
                 ("pos_right", s.pos_right, 62),
                 ("btn_disconnect", s.btn_disconnect, 120),
+                ("btn_reset_history", s.btn_reset_history, 148),
             ] {
                 let width =
                     gdi_text_width(crate::font::DEFAULT_FACE, 11, FW_SEMIBOLD as i32, label);

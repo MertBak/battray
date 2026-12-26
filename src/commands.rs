@@ -44,6 +44,14 @@ impl AppState {
                 self.config.thin_ring_bar = !self.config.thin_ring_bar;
                 self.save_and_refresh();
             }
+            tray::CMD_OPACITY_50 | tray::CMD_OPACITY_75 | tray::CMD_OPACITY_100 => {
+                self.config.taskbar_opacity_pct = match cmd {
+                    tray::CMD_OPACITY_50 => 50,
+                    tray::CMD_OPACITY_75 => 75,
+                    _ => 100,
+                };
+                self.save_and_refresh();
+            }
             CMD_TOGGLE_MONOCHROME => {
                 self.config.monochrome_bar = !self.config.monochrome_bar;
                 if self.config.monochrome_bar {
@@ -332,6 +340,12 @@ impl AppState {
                     self.toggle_device_polling(id);
                 }
             }
+            tray::CMD_RESET_DEVICE_HISTORY => {
+                if let Some(id) = device_id {
+                    polling::reset_device_history(&self.shared, id);
+                    self.apply_latest_to_ui();
+                }
+            }
             tray::CMD_DISCONNECT_BT_DEVICE => {
                 if let Some(id) = device_id {
                     let (all_devs, _) = self.latest_all_devices();
@@ -544,6 +558,7 @@ impl AppState {
             }
             CMD_EXPORT_CONFIG => self.export_config_dialog(hwnd),
             CMD_IMPORT_CONFIG => self.import_config_dialog(hwnd),
+            tray::CMD_EXPORT_HISTORY_CSV => self.export_history_csv_dialog(hwnd),
             CMD_TOGGLE_SYS_BATTERY => {
                 self.config.show_system_battery = !self.config.show_system_battery;
                 self.save_config();
@@ -644,6 +659,28 @@ impl AppState {
                 s.backup_io_failed
             };
             self.tray.show_info_balloon(s.backup_label, message);
+        }
+    }
+
+    fn export_history_csv_dialog(&mut self, hwnd: HWND) {
+        let s = tr();
+        if let Some(path) = file_dialog::pick_save_file(
+            hwnd,
+            s.history_export_label,
+            "battray-history.csv",
+            &[(s.filter_csv, "*.csv"), (s.filter_all, "*.*")],
+        ) {
+            self.last_balloon_release_url = None;
+            let (all_devs, _) = self.latest_all_devices();
+            let csv = polling::export_history_csv(&self.shared, &all_devs)
+                .unwrap_or_else(|| "device_id,device_name,unix_timestamp,percent\r\n".to_owned());
+            let result = config::write_atomic(&path, csv.as_bytes());
+            let message = if result.is_ok() {
+                s.export_done
+            } else {
+                s.backup_io_failed
+            };
+            self.tray.show_info_balloon(s.history_export_label, message);
         }
     }
 

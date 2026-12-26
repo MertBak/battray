@@ -1111,23 +1111,53 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
                 s,
             );
         }
-        if can_disconnect_bt(dev) {
-            let disc_rc = RECT {
-                left: card_rc.left + s(12),
-                right: card_rc.right - s(12),
-                top: button_top + s(26),
-                bottom: button_top + s(48),
+        let show_reset = can_reset_history(dev);
+        let show_disc = can_disconnect_bt(dev);
+        let row2_top = button_top + s(26);
+        let row2_bottom = button_top + s(48);
+        let row2: &[(i32, i32, &str, u32)] = match (show_reset, show_disc) {
+            (true, true) => &[
+                (
+                    card_rc.left + s(12),
+                    middle - s(4),
+                    s_tr.btn_reset_history,
+                    crate::tray::CMD_RESET_DEVICE_HISTORY,
+                ),
+                (
+                    middle + s(4),
+                    card_rc.right - s(12),
+                    s_tr.btn_disconnect,
+                    crate::tray::CMD_DISCONNECT_BT_DEVICE,
+                ),
+            ],
+            (true, false) => &[(
+                card_rc.left + s(12),
+                card_rc.right - s(12),
+                s_tr.btn_reset_history,
+                crate::tray::CMD_RESET_DEVICE_HISTORY,
+            )],
+            (false, true) => &[(
+                card_rc.left + s(12),
+                card_rc.right - s(12),
+                s_tr.btn_disconnect,
+                crate::tray::CMD_DISCONNECT_BT_DEVICE,
+            )],
+            (false, false) => &[],
+        };
+        for &(left, right, text, command) in row2 {
+            let rect = RECT {
+                left,
+                right,
+                top: row2_top,
+                bottom: row2_bottom,
             };
-            detail_hits.push((disc_rc, idx, crate::tray::CMD_DISCONNECT_BT_DEVICE));
+            detail_hits.push((rect, idx, command));
             draw_pill_btn(
                 mem_dc,
-                &disc_rc,
-                s_tr.btn_disconnect,
+                &rect,
+                text,
                 false,
-                hover.amount(HoverTarget::CardDetail(
-                    idx,
-                    crate::tray::CMD_DISCONNECT_BT_DEVICE,
-                )),
+                hover.amount(HoverTarget::CardDetail(idx, command)),
                 theme,
                 s,
             );

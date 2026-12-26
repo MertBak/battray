@@ -315,6 +315,7 @@ impl Canvas {
         radius: f32,
         light: bool,
         glass_effect: bool,
+        opacity_pct: u8,
     ) {
         let half_w = (x1 - x0) * 0.5;
         let half_h = (y1 - y0) * 0.5;
@@ -331,12 +332,23 @@ impl Canvas {
         let rf_bg = crate::rustyfiles_sync::load_rustyfiles_theme(!light)
             .filter(|rf| (!rf.dark) == light)
             .and_then(|rf| rf.window_bg);
+        let op = f32::from(opacity_pct.clamp(50, 100)) / 100.0;
         let (br, bg, bb, base_a) = if light {
             let (r, g, b) = rf_bg.unwrap_or((246, 248, 252));
-            (r, g, b, if glass_effect { 156.0f32 } else { 204.0f32 })
+            (
+                r,
+                g,
+                b,
+                (if glass_effect { 156.0f32 } else { 204.0f32 }) * op,
+            )
         } else {
             let (r, g, b) = rf_bg.unwrap_or((14, 15, 20));
-            (r, g, b, if glass_effect { 122.0f32 } else { 168.0f32 })
+            (
+                r,
+                g,
+                b,
+                (if glass_effect { 122.0f32 } else { 168.0f32 }) * op,
+            )
         };
 
         let min_x = (x0.floor() as i32 - 1).max(0);
@@ -348,11 +360,11 @@ impl Canvas {
             let fy = py as f32 + 0.5;
             let rel_y = ((fy - y0) / height).clamp(0.0, 1.0);
             let sheen_t = (1.0 - rel_y / 0.45).clamp(0.0, 1.0);
-            let sheen_a = if light {
+            let sheen_a = (if light {
                 48.0 * sheen_t
             } else {
                 18.0 * sheen_t
-            };
+            }) * op;
 
             for px in min_x..=max_x {
                 let fx = px as f32 + 0.5;
@@ -371,13 +383,13 @@ impl Canvas {
                 let rim_cov = (1.0 - (sdf + 0.5).abs()).clamp(0.0, 1.0);
                 if rim_cov > 0.004 {
                     if light {
-                        let top_rim = 140.0 * (1.0 - rel_y).clamp(0.0, 1.0);
+                        let top_rim = 140.0 * (1.0 - rel_y).clamp(0.0, 1.0) * op;
                         if top_rim > 1.0 {
                             self.blend_px(px, py, 255, 255, 255, (top_rim * rim_cov).round() as u8);
                         }
-                        self.blend_px(px, py, 0, 0, 0, (26.0 * rim_cov).round() as u8);
+                        self.blend_px(px, py, 0, 0, 0, (26.0 * op * rim_cov).round() as u8);
                     } else {
-                        let rim_a = 30.0 + 24.0 * (1.0 - rel_y);
+                        let rim_a = (30.0 + 24.0 * (1.0 - rel_y)) * op;
                         self.blend_px(px, py, 255, 255, 255, (rim_a * rim_cov).round() as u8);
                     }
                 }
@@ -1005,6 +1017,7 @@ fn paint_empty_chip(canvas: &mut Canvas, state: &mut BarState, layout: &BarLayou
             state.pill_bg && !layout.use_unified_capsule,
             layout.is_floating_island && !layout.use_unified_capsule,
             state.glass_effect,
+            state.bar_opacity_pct,
         );
     }
     let empty_lbl = if state.dock_edge.is_vertical() {
@@ -1083,6 +1096,7 @@ fn paint_vertical_chips(canvas: &mut Canvas, state: &mut BarState, layout: &BarL
                 state.pill_bg && !layout.use_unified_capsule,
                 layout.is_floating_island && !layout.use_unified_capsule,
                 state.glass_effect,
+                state.bar_opacity_pct,
             );
         }
         if layout.use_unified_capsule && i + 1 < layout.count {
@@ -1293,6 +1307,7 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
                 state.pill_bg && !layout.use_unified_capsule,
                 layout.is_floating_island && !layout.use_unified_capsule,
                 state.glass_effect,
+                state.bar_opacity_pct,
             );
         }
         if layout.use_unified_capsule && i + 1 < layout.count {
@@ -1478,6 +1493,7 @@ pub(super) fn paint_layered_bar(
             capsule_radius,
             light,
             state.glass_effect,
+            state.bar_opacity_pct,
         );
     }
 
