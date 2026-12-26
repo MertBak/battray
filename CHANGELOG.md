@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.25.2] - 2026-12-26
+
+### Fixed
+- **AJAZZ AK820 Pro / SONiX `0C45:FDFD` 2.4 GHz Fallback (#57):** Added an automatic `0x02` status/bar fallback (`25% / 50% / 75% / 100%` with additive checksum verification) on SONiX `0C45:FDFD` / `0C45:FEFE` (`mi_03`, `0xFF60:0x0061`) receivers when the primary `0x20 0x01` query returns `0`, and eliminated the 500 ms wait on zero-filled `0x20 0x01` echoes.
+
 ## [2.25.1] - 2026-12-26
 
 ### Changed

@@ -41,7 +41,19 @@ pub(super) fn matches(entry: &HidDeviceEntry) -> bool {
         })
 }
 
-fn parse(report: &[u8], flow2: bool) -> Option<u8> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SonixReply {
+    Percent(u8),
+    EmptyZero,
+}
+
+fn sonix_checksum(report: &[u8]) -> u8 {
+    report[1..32]
+        .iter()
+        .fold(0u8, |sum, value| sum.wrapping_add(*value))
+}
+
+fn parse_battery_query(report: &[u8], flow2: bool) -> Option<SonixReply> {
     let [0, 0x20, 1, 0, percent @ 0..=100, ..] = report else {
         return None;
     };
@@ -49,19 +61,31 @@ fn parse(report: &[u8], flow2: bool) -> Option<u8> {
         return None;
     }
     if flow2 {
-        if report[5..10] != [1, b'L', b'F', b'2', 1]
-            || report[1..32]
-                .iter()
-                .fold(0u8, |sum, value| sum.wrapping_add(*value))
-                != report[32]
-        {
+        if report[5..10] != [1, b'L', b'F', b'2', 1] || sonix_checksum(report) != report[32] {
             return None;
         }
-    } else if *percent == 0 {
-        // Some unmodified receivers echo a zero-filled status while off.
+        return Some(SonixReply::Percent(*percent));
+    }
+    if *percent == 0 {
+        // Some receivers echo a zero-filled status while off or when 0x20 0x01 is unused;
+        // return immediately so interrupt_query does not wait out the full 500ms timeout.
+        return Some(SonixReply::EmptyZero);
+    }
+    Some(SonixReply::Percent(*percent))
+}
+
+/// Fallback 0x02 status frame used by SONiX 0C45:FDFD / 0C45:FEFE 2.4 GHz receivers
+/// (e.g. AJAZZ AK820 Pro) where 0x20 0x01 returns zero. Byte 4's high nibble encodes
+/// 1..=4 discrete battery bars (25% / 50% / 75% / 100%), with an additive checksum at byte 32.
+fn parse_status_bars(report: &[u8]) -> Option<u8> {
+    if report.len() != 33 || report[0] != 0 || report[1] != 0x02 {
         return None;
     }
-    Some(*percent)
+    if sonix_checksum(report) != report[32] {
+        return None;
+    }
+    let bars = report[4] >> 4;
+    (1..=4).contains(&bars).then_some(bars * 25)
 }
 
 fn flow2_receiver(entry: &HidDeviceEntry, inventory: &[HidDeviceEntry]) -> bool {
@@ -93,11 +117,26 @@ pub(super) fn poll(inventory: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         request[1] = 0x20;
         request[2] = 1;
         request[32] = 0x21;
-        let Some(percent) =
-            super::oem::interrupt_query(&handle, &request, &mut [0; 33], 500, |reply| {
-                parse(reply, flow2)
-            })
-        else {
+        let percent =
+            match super::oem::interrupt_query(&handle, &request, &mut [0; 33], 500, |reply| {
+                parse_battery_query(reply, flow2)
+            }) {
+                Some(SonixReply::Percent(p)) => Some(p),
+                _ if matches!((entry.vid, entry.pid), (0x0C45, 0xFDFD | 0xFEFE)) => {
+                    let mut status_req = [0u8; 33];
+                    status_req[1] = 0x02;
+                    status_req[32] = 0x02;
+                    super::oem::interrupt_query(
+                        &handle,
+                        &status_req,
+                        &mut [0; 33],
+                        500,
+                        parse_status_bars,
+                    )
+                }
+                _ => None,
+            };
+        let Some(percent) = percent else {
             continue;
         };
         seen.insert(entry.physical_key());
@@ -134,15 +173,56 @@ mod tests {
     fn rejects_empty_echoes_and_checks_the_custom_firmware_signature() {
         let mut reply = [0; 33];
         reply[..5].copy_from_slice(&[0, 0x20, 1, 0, 54]);
-        assert_eq!(parse(&reply, false), Some(54));
-        assert_eq!(parse(&reply, true), None);
+        assert_eq!(
+            parse_battery_query(&reply, false),
+            Some(SonixReply::Percent(54))
+        );
+        assert_eq!(parse_battery_query(&reply, true), None);
         reply[4] = 0;
-        assert_eq!(parse(&reply, false), None);
+        assert_eq!(
+            parse_battery_query(&reply, false),
+            Some(SonixReply::EmptyZero)
+        );
         reply[5..10].copy_from_slice(&[1, b'L', b'F', b'2', 1]);
         reply[32] = 0x21u8.wrapping_add(1 + b'L' + b'F' + b'2' + 1);
-        assert_eq!(parse(&reply, true), Some(0));
+        assert_eq!(
+            parse_battery_query(&reply, true),
+            Some(SonixReply::Percent(0))
+        );
         reply[32] ^= 1;
-        assert_eq!(parse(&reply, true), None);
+        assert_eq!(parse_battery_query(&reply, true), None);
+    }
+
+    #[test]
+    fn parses_0x02_status_bars_fallback_for_ak820_pro() {
+        let mut frame = [0u8; 33];
+        frame[..16].copy_from_slice(&[
+            0x00, 0x02, 0x00, 0x00, 0x40, 0x30, 0x00, 0x00, 0x45, 0x0c, 0x09, 0x80, 0x14, 0x01,
+            0xff, 0xff,
+        ]);
+        frame[32] = sonix_checksum(&frame);
+        assert_eq!(frame[32], 0x5F);
+        assert_eq!(parse_status_bars(&frame), Some(100));
+
+        for (raw, expected) in [
+            (0x30u8, Some(75)),
+            (0x20u8, Some(50)),
+            (0x10u8, Some(25)),
+            (0x00u8, None),
+            (0x50u8, None),
+        ] {
+            frame[4] = raw;
+            frame[32] = sonix_checksum(&frame);
+            assert_eq!(parse_status_bars(&frame), expected);
+        }
+
+        frame[4] = 0x40;
+        frame[32] = sonix_checksum(&frame) ^ 1;
+        assert_eq!(parse_status_bars(&frame), None);
+
+        frame[1] = 0x20;
+        frame[32] = sonix_checksum(&frame);
+        assert_eq!(parse_status_bars(&frame), None);
     }
 
     #[test]
