@@ -3,6 +3,17 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.24.0] - 2026-12-26
+
+### Added
+- **Design Specification (`DESIGN.md`):** Documented BatTray's intentional visual identity, Light/Dark color tokens, `Segoe UI` + `tabular-nums` typography, and `anti-slop` design ruleset covering both the web page and the native Win32 UI.
+- **Full Light & Dark Mode on Website (`docs/index.html`):** Added `prefers-color-scheme` support with a persisted Light/Dark toggle button, asymmetric split hero, horizontal build-spec strip, numbered capability list, neutral interactive widget workbench, and refined device compatibility directory.
+
+### Changed
+- **Compact Inactive Device Cards:** Sleeping, disconnected, and paused devices now render as compact `56px` single-row cards instead of `92px`, keeping active devices visible without scrolling. Expanding an inactive card opens its chart and controls cleanly with zero gap.
+- **Quieter Native Card Chrome:** Secondary quick-action icons (`✕`, `↑`, `↓`, `✎`, and default threshold pill) now reveal smoothly on card hover or expansion while keeping click targets registered. Pinned cards display a crisp `3px` vertical left accent stripe.
+- **Sectioned Settings & Expanded Telemetry Strip:** Added hairline-separated localized section headers across **Appearance**, **Notifications**, and **System** (reusing existing strings across all 11 languages) and grouped expanded card stats inside a subtle recessed strip.
+
 ## [2.23.0] - 2026-12-26
 
 ### Added
