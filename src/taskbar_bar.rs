@@ -817,8 +817,14 @@ impl TaskbarWidget {
         let layout = {
             let mut st = unsafe { (*self.state).borrow_mut() };
             let sf = st.bar_scale.factor();
-            let use_unified_capsule =
-                !is_docked && st.pill_bg && (!anchor.has_backdrop || st.glass_effect);
+            let metrics = BarMetrics::compute(
+                is_docked,
+                anchor.has_backdrop,
+                st.pill_bg,
+                st.glass_effect,
+                st.style,
+                &scale,
+            );
             let count = st.devices.len().min(5);
             let style = st.style;
             let offset_scaled = scale(st.offset_px);
@@ -839,8 +845,8 @@ impl TaskbarWidget {
                 }
                 .min(tb_w);
                 let (_, chip_h) = vertical_chip_metrics(style, &st.device_captions, scale, eff);
-                let pad_y = scale(if use_unified_capsule { 9 } else { 4 });
-                let chip_gap = scale(4);
+                let pad_y = metrics.pad_y;
+                let chip_gap = metrics.v_gap;
                 let (start, end) = if !anchor.is_explorer
                     && start > end
                     && left_rc.top == tray_rc.top
@@ -907,14 +913,8 @@ impl TaskbarWidget {
                         .clamp(scale(20), tb_h.max(scale(20)))
                 }
                 .min(tb_h);
-                let chip_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
-                let pad_x = if use_unified_capsule && !anchor.has_backdrop {
-                    scale(11)
-                } else if use_unified_capsule {
-                    scale(6)
-                } else {
-                    scale(2)
-                };
+                let chip_gap = metrics.h_gap;
+                let pad_x = metrics.pad_x;
                 let chip_widths: Vec<i32> = st
                     .devices
                     .iter()
@@ -1140,6 +1140,69 @@ impl TaskbarWidget {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BarMetrics {
+    is_floating_island: bool,
+    use_unified_capsule: bool,
+    pad_x: i32,
+    pad_y: i32,
+    h_gap: i32,
+    v_gap: i32,
+}
+
+impl BarMetrics {
+    fn compute(
+        is_docked: bool,
+        has_backdrop: bool,
+        pill_bg: bool,
+        glass_effect: bool,
+        style: TaskbarStyle,
+        scale: &impl Fn(i32) -> i32,
+    ) -> Self {
+        let is_floating_island = !is_docked && !has_backdrop;
+        let use_unified_capsule = !is_docked && pill_bg && (!has_backdrop || glass_effect);
+        let pad_x = if use_unified_capsule && is_floating_island {
+            scale(11)
+        } else if use_unified_capsule {
+            scale(6)
+        } else {
+            scale(2)
+        };
+        let pad_y = scale(if use_unified_capsule { 9 } else { 4 });
+        let h_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
+        let v_gap = scale(4);
+        Self {
+            is_floating_island,
+            use_unified_capsule,
+            pad_x,
+            pad_y,
+            h_gap,
+            v_gap,
+        }
+    }
+}
+
+fn repaint_cached(hwnd: HWND, state: &mut BarState) {
+    if let Some(geom) = state.last_geom
+        && geom.w > 0
+        && geom.h > 0
+    {
+        let (dpi, light) = state.last_appearance.as_ref().map_or_else(
+            || {
+                (
+                    unsafe { GetDpiForWindow(hwnd).max(96) },
+                    state.taskbar_tone.effective_light_taskbar(),
+                )
+            },
+            |a| (a.dpi, a.light),
+        );
+        let is_docked = !state.docked_parent.is_null();
+        paint_layered_bar(
+            hwnd, state, geom.x, geom.y, geom.w, geom.h, dpi, light, is_docked,
+        );
+    }
+}
+
 fn has_charging_ring(state: &BarState) -> bool {
     state.visible
         && state.enabled
@@ -1148,7 +1211,7 @@ fn has_charging_ring(state: &BarState) -> bool {
         && state
             .devices
             .iter()
-            .take(5)
+            .take(state.layout_count)
             .any(|d| d.status == ChargeStatus::Charging && d.percent.is_some())
 }
 
@@ -1402,118 +1465,6 @@ fn chip_width_for(
     let extra = if dev.is_charging() { 16 } else { 0 };
     ((((base + compact_adj + extra + caption_space) as f32) * sf) * (dpi as f32) / 96.0).round()
         as i32
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_chip_bg(
-    canvas: &mut Canvas,
-    r: &RECT,
-    radius: f32,
-    light: bool,
-    hovered: bool,
-    is_low: bool,
-    is_critical_pulse: bool,
-    show_pill_bg: bool,
-    is_floating_island: bool,
-    glass_style: bool,
-    opacity_pct: u8,
-) {
-    if !show_pill_bg && !hovered && !is_low {
-        return;
-    }
-    let (fr, fg, fb, fa) = if is_low {
-        if is_critical_pulse {
-            (239, 68, 68, 72)
-        } else if hovered {
-            (239, 68, 68, 52)
-        } else if is_floating_island {
-            (46, 24, 28, 210)
-        } else {
-            (239, 68, 68, 34)
-        }
-    } else if is_floating_island {
-        match (light, hovered) {
-            (false, false) => (26, 28, 36, 210),
-            (false, true) => (38, 42, 54, 228),
-            (true, false) => (246, 248, 252, 220),
-            (true, true) => (234, 238, 246, 236),
-        }
-    } else if glass_style {
-        match (light, hovered) {
-            (false, false) => (255, 255, 255, 26),
-            (false, true) => (255, 255, 255, 48),
-            (true, false) => (255, 255, 255, 86),
-            (true, true) => (255, 255, 255, 118),
-        }
-    } else {
-        match (light, hovered) {
-            (false, false) => (255, 255, 255, 16),
-            (false, true) => (255, 255, 255, 34),
-            (true, false) => (0, 0, 0, 12),
-            (true, true) => (0, 0, 0, 26),
-        }
-    };
-    let (br, bg, bb, ba) = if is_low {
-        (
-            248,
-            113,
-            113,
-            if is_critical_pulse {
-                185
-            } else if hovered {
-                130
-            } else {
-                90
-            },
-        )
-    } else if is_floating_island {
-        if light {
-            (0, 0, 0, if hovered { 48 } else { 32 })
-        } else {
-            (255, 255, 255, if hovered { 58 } else { 40 })
-        }
-    } else if glass_style {
-        if light {
-            (0, 0, 0, if hovered { 46 } else { 32 })
-        } else {
-            (255, 255, 255, if hovered { 92 } else { 68 })
-        }
-    } else if light {
-        (0, 0, 0, if hovered { 34 } else { 18 })
-    } else {
-        (255, 255, 255, if hovered { 42 } else { 22 })
-    };
-    let (fa, ba) = if is_low {
-        (fa, ba)
-    } else {
-        let op = f32::from(opacity_pct.clamp(50, 100)) / 100.0;
-        (
-            (f32::from(fa) * op).round().clamp(0.0, 255.0) as u8,
-            (f32::from(ba) * op).round().clamp(0.0, 255.0) as u8,
-        )
-    };
-    canvas.fill_rounded_rect(
-        r.left as f32,
-        r.top as f32,
-        r.right as f32,
-        r.bottom as f32,
-        radius,
-        fr,
-        fg,
-        fb,
-        fa,
-    );
-    canvas.stroke_rounded_rect(
-        r.left as f32,
-        r.top as f32,
-        r.right as f32,
-        r.bottom as f32,
-        radius,
-        br,
-        bg,
-        bb,
-        ba,
-    );
 }
 
 pub(crate) fn animations_enabled() -> bool {
@@ -1897,24 +1848,7 @@ unsafe extern "system" fn bar_wnd_proc(
                 } else {
                     hide_hover_tooltip(hwnd, state);
                 }
-                if let Some(geom) = state.last_geom
-                    && geom.w > 0
-                    && geom.h > 0
-                {
-                    let (dpi, light) = state.last_appearance.as_ref().map_or_else(
-                        || {
-                            (
-                                unsafe { GetDpiForWindow(hwnd).max(96) },
-                                state.taskbar_tone.effective_light_taskbar(),
-                            )
-                        },
-                        |a| (a.dpi, a.light),
-                    );
-                    let is_docked = !state.docked_parent.is_null();
-                    paint_layered_bar(
-                        hwnd, state, geom.x, geom.y, geom.w, geom.h, dpi, light, is_docked,
-                    );
-                }
+                repaint_cached(hwnd, state);
             }
             0
         }
@@ -1947,50 +1881,20 @@ unsafe extern "system" fn bar_wnd_proc(
                         KillTimer(hwnd, TIMER_FILL);
                     }
                 }
-                if let Some(geom) = state.last_geom
-                    && geom.w > 0
-                    && geom.h > 0
-                {
-                    let (dpi, light) = state.last_appearance.as_ref().map_or_else(
-                        || {
-                            (
-                                unsafe { GetDpiForWindow(hwnd).max(96) },
-                                state.taskbar_tone.effective_light_taskbar(),
-                            )
-                        },
-                        |a| (a.dpi, a.light),
-                    );
-                    let docked = !state.docked_parent.is_null();
-                    paint_layered_bar(
-                        hwnd, state, geom.x, geom.y, geom.w, geom.h, dpi, light, docked,
-                    );
-                }
+                repaint_cached(hwnd, state);
             } else if wparam == TIMER_BREATHE {
                 if !has_charging_ring(state) || unsafe { IsWindowVisible(hwnd) } == 0 {
                     state.charge_breath_epoch = None;
                     unsafe {
                         KillTimer(hwnd, TIMER_BREATHE);
                     }
+                    if unsafe { IsWindowVisible(hwnd) } != 0 {
+                        repaint_cached(hwnd, state);
+                    }
                     return 0;
                 }
-                if state.fill_transitions.is_empty()
-                    && let Some(geom) = state.last_geom
-                    && geom.w > 0
-                    && geom.h > 0
-                {
-                    let (dpi, light) = state.last_appearance.as_ref().map_or_else(
-                        || {
-                            (
-                                unsafe { GetDpiForWindow(hwnd).max(96) },
-                                state.taskbar_tone.effective_light_taskbar(),
-                            )
-                        },
-                        |a| (a.dpi, a.light),
-                    );
-                    let docked = !state.docked_parent.is_null();
-                    paint_layered_bar(
-                        hwnd, state, geom.x, geom.y, geom.w, geom.h, dpi, light, docked,
-                    );
+                if state.fill_transitions.is_empty() {
+                    repaint_cached(hwnd, state);
                 }
             }
             0
@@ -2000,24 +1904,7 @@ unsafe extern "system" fn bar_wnd_proc(
             hide_hover_tooltip(hwnd, state);
             if state.hovered_chip.is_some() {
                 state.hovered_chip = None;
-                if let Some(geom) = state.last_geom
-                    && geom.w > 0
-                    && geom.h > 0
-                {
-                    let (dpi, light) = state.last_appearance.as_ref().map_or_else(
-                        || {
-                            (
-                                unsafe { GetDpiForWindow(hwnd).max(96) },
-                                state.taskbar_tone.effective_light_taskbar(),
-                            )
-                        },
-                        |a| (a.dpi, a.light),
-                    );
-                    let is_docked = !state.docked_parent.is_null();
-                    paint_layered_bar(
-                        hwnd, state, geom.x, geom.y, geom.w, geom.h, dpi, light, is_docked,
-                    );
-                }
+                repaint_cached(hwnd, state);
             }
             0
         }

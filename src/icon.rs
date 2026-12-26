@@ -219,12 +219,13 @@ pub fn create_battery_icon(
         } else {
             Rgba::new(125, 211, 252, 255)
         }
-    } else if matches!(percent, Some(p) if p <= 15)
-        && !matches!(
-            status,
-            ChargeStatus::Sleeping | ChargeStatus::Disconnected | ChargeStatus::Paused
-        )
-    {
+    } else if matches!(
+        percent,
+        Some(p) if p <= COLOR_RED_PCT.load(std::sync::atomic::Ordering::Relaxed)
+    ) && !matches!(
+        status,
+        ChargeStatus::Sleeping | ChargeStatus::Disconnected | ChargeStatus::Paused
+    ) {
         if light_taskbar {
             Rgba::new(220, 38, 38, 255)
         } else {

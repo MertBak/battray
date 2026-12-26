@@ -909,10 +909,13 @@ fn connected_bt_classic_devices() -> Vec<ConnectedBtDevice> {
 
 fn match_bt_device_addr(
     devices: &[ConnectedBtDevice],
+    container_id: Option<&str>,
     device_id: &str,
     device_name: &str,
 ) -> Option<u64> {
-    if let Some(cid) = device_id.strip_prefix("bt:")
+    if let Some(cid) = container_id
+        .filter(|s| !s.is_empty())
+        .or_else(|| device_id.strip_prefix("bt:"))
         && let Some(dev) = devices
             .iter()
             .find(|d| d.container_id.eq_ignore_ascii_case(cid))
@@ -930,8 +933,12 @@ fn match_bt_device_addr(
         .map(|d| d.addr)
 }
 
-/// Disconnect a Bluetooth Classic device matched by BatTray device ID or fallback name.
-pub fn disconnect_bt_by_id_or_name(device_id: &str, device_name: &str) -> bool {
+/// Disconnect a Bluetooth Classic device matched by container ID, BatTray device ID, or raw name.
+pub fn disconnect_bt_by_id_or_name(
+    container_id: Option<&str>,
+    device_id: &str,
+    device_name: &str,
+) -> bool {
     if let Some(suffix) = device_id.rsplit(':').next()
         && let Some(addr) = parse_bt_addr_hex(suffix)
         && disconnect_bt_device(addr)
@@ -939,7 +946,7 @@ pub fn disconnect_bt_by_id_or_name(device_id: &str, device_name: &str) -> bool {
         return true;
     }
     let devices = connected_bt_classic_devices();
-    let Some(addr) = match_bt_device_addr(&devices, device_id, device_name) else {
+    let Some(addr) = match_bt_device_addr(&devices, container_id, device_id, device_name) else {
         return false;
     };
     disconnect_bt_device(addr)
@@ -1135,10 +1142,21 @@ mod tests {
                 cod: None,
             },
         ];
-        // Container ID match wins even if device was renamed.
+        // Container ID match wins even after physical ID rewrite (`hid:...`) and rename.
         assert_eq!(
             match_bt_device_addr(
                 &devices,
+                Some("{11111111-2222-3333-4444-555555555555}"),
+                "hid:0123456789abcdef",
+                "My Renamed Headphones"
+            ),
+            Some(0x0011_2233_4455)
+        );
+        // Legacy `bt:` prefix match also works without explicit container_id.
+        assert_eq!(
+            match_bt_device_addr(
+                &devices,
+                None,
                 "bt:{11111111-2222-3333-4444-555555555555}",
                 "My Renamed Headphones"
             ),
@@ -1146,16 +1164,19 @@ mod tests {
         );
         // 12-hex MAC suffix extraction works for vendor IDs.
         assert_eq!(
-            match_bt_device_addr(&devices, "sony:DEADBEEFCAFE", "Unknown"),
+            match_bt_device_addr(&devices, None, "sony:DEADBEEFCAFE", "Unknown"),
             Some(0xDEAD_BEEF_CAFE)
         );
         // Case-insensitive name fallback when ID doesn't match.
         assert_eq!(
-            match_bt_device_addr(&devices, "hid:1234", "dualsense wireless controller"),
+            match_bt_device_addr(&devices, None, "hid:1234", "dualsense wireless controller"),
             Some(0xAABB_CCDD_EEFF)
         );
         // No match returns None.
-        assert_eq!(match_bt_device_addr(&devices, "hid:9999", "Other"), None);
+        assert_eq!(
+            match_bt_device_addr(&devices, None, "hid:9999", "Other"),
+            None
+        );
 
         let mut trk = BtGamepadIdleTracker::new();
         let t0 = Instant::now();

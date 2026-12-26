@@ -647,13 +647,9 @@ fn pick_featured_device<'a>(
         .or_else(|| devices.first())
 }
 
-fn format_single_tooltip(d: &DeviceBattery) -> String {
-    let pct = match d.percent {
-        Some(p) => format_percent(p),
-        None => "—".to_string(),
-    };
+fn format_tooltip_status(d: &DeviceBattery, paren_eta: bool) -> String {
     let s = tr();
-    let extra = match d.status {
+    match d.status {
         ChargeStatus::Charging => match d.eta_minutes {
             Some(eta) => format!(" ⚡ · {}", format_charge_eta(eta)),
             None => " ⚡".to_string(),
@@ -662,24 +658,31 @@ fn format_single_tooltip(d: &DeviceBattery) -> String {
         ChargeStatus::Paused => format!(" ({})", s.polling_paused),
         ChargeStatus::Disconnected => format!(" ({})", s.device_disconnected),
         ChargeStatus::Discharging => match d.eta_minutes {
-            Some(mins) => format!(" ({})", format_eta(mins)),
+            Some(mins) if paren_eta => format!(" ({})", format_eta(mins)),
+            Some(mins) => format!(" · {}", format_eta(mins)),
             None => String::new(),
         },
         _ => String::new(),
+    }
+}
+
+fn format_single_tooltip(d: &DeviceBattery) -> String {
+    let pct = match d.percent {
+        Some(p) => format_percent(p),
+        None => "—".to_string(),
     };
     format!(
         "{}: {}{} ({})",
         d.name,
         pct,
-        extra,
+        format_tooltip_status(d, true),
         connection_label(d.connection)
     )
 }
 
 fn format_summary_tooltip(devices: &[DeviceBattery]) -> String {
-    let s = tr();
     if devices.is_empty() {
-        return s.tray_empty_tip.to_string();
+        return tr().tray_empty_tip.to_string();
     }
     let mut lines = Vec::new();
     for d in devices.iter().take(4) {
@@ -687,22 +690,13 @@ fn format_summary_tooltip(devices: &[DeviceBattery]) -> String {
             Some(p) => format_percent(p),
             None => "—".to_string(),
         };
-        let suffix = match d.status {
-            ChargeStatus::Charging => match d.eta_minutes {
-                Some(eta) => format!(" ⚡ · {}", format_charge_eta(eta)),
-                None => " ⚡".to_string(),
-            },
-            ChargeStatus::Sleeping => format!(" ({})", s.sleeping),
-            ChargeStatus::Paused => format!(" ({})", s.polling_paused),
-            ChargeStatus::Disconnected => format!(" ({})", s.device_disconnected),
-            ChargeStatus::Discharging => match d.eta_minutes {
-                Some(mins) => format!(" · {}", format_eta(mins)),
-                None => String::new(),
-            },
-            _ => String::new(),
-        };
         let short_name: String = d.name.chars().take(24).collect();
-        lines.push(format!("{}: {}{}", short_name, pct, suffix));
+        lines.push(format!(
+            "{}: {}{}",
+            short_name,
+            pct,
+            format_tooltip_status(d, false)
+        ));
     }
     lines.join("\n")
 }

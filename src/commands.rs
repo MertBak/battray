@@ -13,36 +13,23 @@ impl AppState {
 
     fn handle_appearance_command(&mut self, hwnd: HWND, cmd: u32) -> bool {
         match cmd {
-            CMD_STYLE_FULL => {
-                self.config.taskbar_style = TaskbarStyle::Full;
-                self.config.compact_bar = false;
-                self.save_and_refresh();
-            }
-            CMD_STYLE_COMPACT => {
-                self.config.taskbar_style = TaskbarStyle::Compact;
-                self.config.compact_bar = true;
-                self.save_and_refresh();
-            }
-            CMD_STYLE_PERCENT => {
-                self.config.taskbar_style = TaskbarStyle::PercentOnly;
-                self.config.compact_bar = false;
-                self.save_and_refresh();
-            }
-            CMD_STYLE_RING => {
-                self.config.taskbar_style = TaskbarStyle::Ring;
-                self.config.compact_bar = false;
-                self.save_and_refresh();
+            CMD_STYLE_FULL | CMD_STYLE_COMPACT | CMD_STYLE_PERCENT | CMD_STYLE_RING => {
+                self.config.taskbar_style = match cmd {
+                    CMD_STYLE_COMPACT => TaskbarStyle::Compact,
+                    CMD_STYLE_PERCENT => TaskbarStyle::PercentOnly,
+                    CMD_STYLE_RING => TaskbarStyle::Ring,
+                    _ => TaskbarStyle::Full,
+                };
+                self.config.compact_bar = cmd == CMD_STYLE_COMPACT;
             }
             CMD_TOGGLE_BRAND_COLORS => {
                 self.config.brand_colors_bar = !self.config.brand_colors_bar;
                 if self.config.brand_colors_bar {
                     self.config.monochrome_bar = false;
                 }
-                self.save_and_refresh();
             }
             CMD_TOGGLE_THIN_RING => {
                 self.config.thin_ring_bar = !self.config.thin_ring_bar;
-                self.save_and_refresh();
             }
             tray::CMD_OPACITY_50 | tray::CMD_OPACITY_75 | tray::CMD_OPACITY_100 => {
                 self.config.taskbar_opacity_pct = match cmd {
@@ -50,7 +37,6 @@ impl AppState {
                     tray::CMD_OPACITY_75 => 75,
                     _ => 100,
                 };
-                self.save_and_refresh();
             }
             tray::CMD_COLOR_LEVELS_40_15
             | tray::CMD_COLOR_LEVELS_50_20
@@ -63,30 +49,20 @@ impl AppState {
                 self.config.color_yellow_pct = yellow;
                 self.config.color_red_pct = red;
                 icon::set_battery_color_thresholds(red, yellow);
-                self.save_and_refresh();
             }
             CMD_TOGGLE_MONOCHROME => {
                 self.config.monochrome_bar = !self.config.monochrome_bar;
                 if self.config.monochrome_bar {
                     self.config.brand_colors_bar = false;
                 }
-                self.save_and_refresh();
             }
-            CMD_THEME_AUTO => {
-                self.config.theme = ThemePref::Auto;
-                self.save_and_refresh();
-            }
-            CMD_THEME_DARK => {
-                self.config.theme = ThemePref::Dark;
-                self.save_and_refresh();
-            }
-            CMD_THEME_LIGHT => {
-                self.config.theme = ThemePref::Light;
-                self.save_and_refresh();
-            }
-            CMD_THEME_OLED => {
-                self.config.theme = ThemePref::Oled;
-                self.save_and_refresh();
+            CMD_THEME_AUTO | CMD_THEME_DARK | CMD_THEME_LIGHT | CMD_THEME_OLED => {
+                self.config.theme = match cmd {
+                    CMD_THEME_DARK => ThemePref::Dark,
+                    CMD_THEME_LIGHT => ThemePref::Light,
+                    CMD_THEME_OLED => ThemePref::Oled,
+                    _ => ThemePref::Auto,
+                };
             }
             CMD_TONE_AUTO | CMD_TONE_WHITE | CMD_TONE_BLACK => {
                 self.config.taskbar_tone = match cmd {
@@ -94,7 +70,6 @@ impl AppState {
                     CMD_TONE_BLACK => TaskbarTone::Black,
                     _ => TaskbarTone::Auto,
                 };
-                self.save_and_refresh();
             }
             crate::tray::CMD_ANIM_SYSTEM | crate::tray::CMD_ANIM_ON | crate::tray::CMD_ANIM_OFF => {
                 self.config.animations = match cmd {
@@ -102,68 +77,45 @@ impl AppState {
                     crate::tray::CMD_ANIM_OFF => crate::config::AnimationPref::Off,
                     _ => crate::config::AnimationPref::System,
                 };
-                self.save_and_refresh();
             }
-            CMD_ACCENT_AUTO => {
-                self.config.accent = AccentPref::Auto;
-                self.save_and_refresh();
+            CMD_ACCENT_AUTO | CMD_ACCENT_CYAN | CMD_ACCENT_PURPLE | CMD_ACCENT_GREEN
+            | CMD_ACCENT_ORANGE | CMD_ACCENT_ROSE => {
+                self.config.accent = match cmd {
+                    CMD_ACCENT_CYAN => AccentPref::Cyan,
+                    CMD_ACCENT_PURPLE => AccentPref::Purple,
+                    CMD_ACCENT_GREEN => AccentPref::Green,
+                    CMD_ACCENT_ORANGE => AccentPref::Orange,
+                    CMD_ACCENT_ROSE => AccentPref::Rose,
+                    _ => AccentPref::Auto,
+                };
             }
-            CMD_ACCENT_CYAN => {
-                self.config.accent = AccentPref::Cyan;
-                self.save_and_refresh();
-            }
-            CMD_ACCENT_PURPLE => {
-                self.config.accent = AccentPref::Purple;
-                self.save_and_refresh();
-            }
-            CMD_ACCENT_GREEN => {
-                self.config.accent = AccentPref::Green;
-                self.save_and_refresh();
-            }
-            CMD_ACCENT_ORANGE => {
-                self.config.accent = AccentPref::Orange;
-                self.save_and_refresh();
-            }
-            CMD_ACCENT_ROSE => {
-                self.config.accent = AccentPref::Rose;
-                self.save_and_refresh();
-            }
-            CMD_TOGGLE_GLASS => {
-                self.config.glass_effect = !self.config.glass_effect;
-                self.save_and_refresh();
-            }
-            CMD_TOGGLE_BAR_PILL => {
-                self.config.taskbar_pill_bg = !self.config.taskbar_pill_bg;
-                self.save_and_refresh();
-            }
+            CMD_TOGGLE_GLASS => self.config.glass_effect = !self.config.glass_effect,
+            CMD_TOGGLE_BAR_PILL => self.config.taskbar_pill_bg = !self.config.taskbar_pill_bg,
             CMD_TOGGLE_BAR => {
-                if !self.config.hide_tray_icons {
-                    self.config.show_taskbar_bar = !self.config.show_taskbar_bar;
-                    self.save_and_refresh();
+                if self.config.hide_tray_icons {
+                    return true;
                 }
+                self.config.show_taskbar_bar = !self.config.show_taskbar_bar;
             }
             CMD_TOGGLE_HIDE_SLEEPING => {
                 self.config.hide_sleeping_bar = !self.config.hide_sleeping_bar;
-                self.save_and_refresh();
             }
             CMD_TOGGLE_HIDE_DISCONNECTED => {
                 self.config.hide_disconnected_bar = !self.config.hide_disconnected_bar;
-                self.save_and_refresh();
             }
             CMD_TOGGLE_ONLY_LOW_CHARGING_BAR => {
                 self.config.only_low_or_charging_bar = !self.config.only_low_or_charging_bar;
-                self.save_and_refresh();
             }
             CMD_TOGGLE_HIDE_TRAY => {
                 self.config.hide_tray_icons = !self.config.hide_tray_icons;
                 if self.config.hide_tray_icons {
                     self.config.show_taskbar_bar = true;
                 }
-                self.save_and_refresh();
             }
             CMD_FONT_PRESET_BASE..=CMD_FONT_PRESET_MAX => {
                 let face = font::PRESETS[(cmd - CMD_FONT_PRESET_BASE) as usize];
                 self.set_ui_font(face);
+                return true;
             }
             CMD_FONT_CHOOSE => {
                 if let Some(face) = font::choose_family(hwnd, &self.config.ui_font) {
@@ -172,26 +124,21 @@ impl AppState {
                 if let Some(popup) = &mut self.popup {
                     popup.show_settings();
                 }
+                return true;
             }
-            CMD_SCALE_SMALL => {
-                self.config.taskbar_scale = TaskbarScale::Small;
-                self.save_and_refresh();
+            CMD_SCALE_SMALL | CMD_SCALE_NORMAL | CMD_SCALE_LARGE => {
+                self.config.taskbar_scale = match cmd {
+                    CMD_SCALE_SMALL => TaskbarScale::Small,
+                    CMD_SCALE_LARGE => TaskbarScale::Large,
+                    _ => TaskbarScale::Normal,
+                };
             }
-            CMD_SCALE_NORMAL => {
-                self.config.taskbar_scale = TaskbarScale::Normal;
-                self.save_and_refresh();
-            }
-            CMD_SCALE_LARGE => {
-                self.config.taskbar_scale = TaskbarScale::Large;
-                self.save_and_refresh();
-            }
-            CMD_POS_RIGHT => {
-                self.config.taskbar_position = TaskbarPosition::Right;
-                self.save_and_refresh();
-            }
-            CMD_POS_LEFT => {
-                self.config.taskbar_position = TaskbarPosition::Left;
-                self.save_and_refresh();
+            CMD_POS_RIGHT | CMD_POS_LEFT => {
+                self.config.taskbar_position = if cmd == CMD_POS_LEFT {
+                    TaskbarPosition::Left
+                } else {
+                    TaskbarPosition::Right
+                };
             }
             CMD_OFFSET_M50 | CMD_OFFSET_M10 | CMD_OFFSET_0 | CMD_OFFSET_P10 | CMD_OFFSET_P50 => {
                 let next = match cmd {
@@ -205,30 +152,22 @@ impl AppState {
                     -crate::config::TASKBAR_OFFSET_MAX_PX,
                     crate::config::TASKBAR_OFFSET_MAX_PX,
                 );
-                self.save_and_refresh();
             }
-            CMD_MONITOR_ALL => {
-                self.config.taskbar_monitor = crate::config::TASKBAR_MONITOR_ALL;
-                self.save_and_refresh();
-            }
+            CMD_MONITOR_ALL => self.config.taskbar_monitor = crate::config::TASKBAR_MONITOR_ALL,
             CMD_MONITOR_BASE..=CMD_MONITOR_MAX => {
                 self.config.taskbar_monitor = (cmd - CMD_MONITOR_BASE) as u8;
-                self.save_and_refresh();
             }
             _ => return false,
         }
+        self.save_and_refresh();
         true
     }
 
     fn handle_notification_command(&mut self, hwnd: HWND, cmd: u32) -> bool {
         match cmd {
-            CMD_TOGGLE_NOTIFY => {
-                self.config.low_battery_notify = !self.config.low_battery_notify;
-                self.save_and_refresh();
-            }
+            CMD_TOGGLE_NOTIFY => self.config.low_battery_notify = !self.config.low_battery_notify,
             CMD_TOGGLE_FULL_NOTIFY => {
                 self.config.full_battery_notify = !self.config.full_battery_notify;
-                self.save_and_refresh();
             }
             CMD_FULL_TARGET_80 | CMD_FULL_TARGET_90 | CMD_FULL_TARGET_100 => {
                 self.config.full_battery_target = match cmd {
@@ -237,40 +176,23 @@ impl AppState {
                     _ => 100,
                 };
                 self.config.full_battery_notify = true;
-                self.save_and_refresh();
             }
             CMD_TOGGLE_QUIET_GAMES => {
                 self.config.quiet_in_games = !self.config.quiet_in_games;
                 self.sync_poll_control(false);
-                self.save_and_refresh();
             }
-            CMD_TOGGLE_CONNECT_NOTIFY => {
-                self.config.connect_notify = !self.config.connect_notify;
-                self.save_and_refresh();
-            }
+            CMD_TOGGLE_CONNECT_NOTIFY => self.config.connect_notify = !self.config.connect_notify,
             CMD_TOGGLE_REPEAT_CRITICAL => {
                 self.config.repeat_critical_notify = !self.config.repeat_critical_notify;
-                self.save_and_refresh();
             }
-            CMD_TOGGLE_SOUND => {
-                self.config.low_battery_sound = !self.config.low_battery_sound;
-                self.save_and_refresh();
-            }
-            CMD_LOW_THRESH_10 => {
-                self.config.low_battery_threshold = 10;
-                self.save_and_refresh();
-            }
-            CMD_LOW_THRESH_15 => {
-                self.config.low_battery_threshold = 15;
-                self.save_and_refresh();
-            }
-            CMD_LOW_THRESH_20 => {
-                self.config.low_battery_threshold = 20;
-                self.save_and_refresh();
-            }
-            CMD_LOW_THRESH_30 => {
-                self.config.low_battery_threshold = 30;
-                self.save_and_refresh();
+            CMD_TOGGLE_SOUND => self.config.low_battery_sound = !self.config.low_battery_sound,
+            CMD_LOW_THRESH_10 | CMD_LOW_THRESH_15 | CMD_LOW_THRESH_20 | CMD_LOW_THRESH_30 => {
+                self.config.low_battery_threshold = match cmd {
+                    CMD_LOW_THRESH_10 => 10,
+                    CMD_LOW_THRESH_15 => 15,
+                    CMD_LOW_THRESH_30 => 30,
+                    _ => 20,
+                };
             }
             CMD_PICK_SOUND => {
                 let s = tr();
@@ -285,11 +207,9 @@ impl AppState {
                     tray::play_alert_sound(&self.config.custom_sound_path);
                     self.apply_latest_to_ui();
                 }
+                return true;
             }
-            CMD_CLEAR_SOUND => {
-                self.config.custom_sound_path.clear();
-                self.save_and_refresh();
-            }
+            CMD_CLEAR_SOUND => self.config.custom_sound_path.clear(),
             CMD_PICK_LOW_CMD => {
                 let s = tr();
                 if let Some(path) = file_dialog::pick_open_file(
@@ -303,20 +223,20 @@ impl AppState {
                     self.config.low_battery_command = path.to_string_lossy().to_string();
                     self.save_and_refresh();
                 }
+                return true;
             }
-            CMD_CLEAR_LOW_CMD => {
-                self.config.low_battery_command.clear();
-                self.save_and_refresh();
-            }
+            CMD_CLEAR_LOW_CMD => self.config.low_battery_command.clear(),
             CMD_TEST_NOTIFY => {
                 tray::play_alert_sound(&self.config.custom_sound_path);
                 let s = tr();
                 self.last_balloon_release_url = None;
                 self.tray
                     .show_info_balloon(s.test_notify_title, s.test_notify_body);
+                return true;
             }
             _ => return false,
         }
+        self.save_and_refresh();
         true
     }
 
@@ -360,24 +280,34 @@ impl AppState {
                 }
             }
             tray::CMD_DISCONNECT_BT_DEVICE => {
-                if let Some(id) = device_id {
-                    let (all_devs, _) = self.latest_all_devices();
-                    if let Some(dev) = all_devs.iter().find(|d| {
-                        d.id == id
-                            && d.connection == crate::model::ConnectionType::Bluetooth
-                            && !d.is_inactive()
-                    }) {
-                        let dev_id = dev.id.clone();
-                        let dev_name = dev.name.clone();
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static BT_DISC_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+                if let Some(id) = device_id
+                    && !BT_DISC_IN_FLIGHT.swap(true, Ordering::AcqRel)
+                {
+                    let target_dev = self.shared.0.lock().ok().and_then(|ctrl| {
+                        ctrl.latest_devices
+                            .iter()
+                            .find(|d| {
+                                d.id == id
+                                    && d.connection == crate::model::ConnectionType::Bluetooth
+                                    && !d.is_inactive()
+                            })
+                            .map(|d| (d.container_id.clone(), d.id.clone(), d.name.clone()))
+                    });
+                    if let Some((container_id, dev_id, raw_name)) = target_dev {
                         let hwnd_raw = hwnd as usize;
-                        let _ = std::thread::Builder::new()
+                        let spawned = std::thread::Builder::new()
                             .name("battray-bt-disc".to_owned())
                             .spawn(move || {
                                 if crate::providers::bluetooth::disconnect_bt_by_id_or_name(
-                                    &dev_id, &dev_name,
+                                    container_id.as_deref(),
+                                    &dev_id,
+                                    &raw_name,
                                 ) {
                                     std::thread::sleep(std::time::Duration::from_millis(300));
                                 }
+                                BT_DISC_IN_FLIGHT.store(false, Ordering::Release);
                                 let target = hwnd_raw as HWND;
                                 if unsafe { IsWindow(target) != 0 } {
                                     unsafe {
@@ -390,6 +320,11 @@ impl AppState {
                                     }
                                 }
                             });
+                        if spawned.is_err() {
+                            BT_DISC_IN_FLIGHT.store(false, Ordering::Release);
+                        }
+                    } else {
+                        BT_DISC_IN_FLIGHT.store(false, Ordering::Release);
                     }
                 }
             }
@@ -607,20 +542,14 @@ impl AppState {
                 self.config.multi_icon_mode = !self.config.multi_icon_mode;
                 self.save_and_refresh();
             }
-            CMD_INTERVAL_30 => {
-                self.update_poll_interval(30);
-                self.apply_latest_to_ui();
-            }
-            CMD_INTERVAL_60 => {
-                self.update_poll_interval(60);
-                self.apply_latest_to_ui();
-            }
-            CMD_INTERVAL_180 => {
-                self.update_poll_interval(180);
-                self.apply_latest_to_ui();
-            }
-            CMD_INTERVAL_300 => {
-                self.update_poll_interval(300);
+            CMD_INTERVAL_30 | CMD_INTERVAL_60 | CMD_INTERVAL_180 | CMD_INTERVAL_300 => {
+                let secs = match cmd {
+                    CMD_INTERVAL_30 => 30,
+                    CMD_INTERVAL_60 => 60,
+                    CMD_INTERVAL_300 => 300,
+                    _ => 180,
+                };
+                self.update_poll_interval(secs);
                 self.apply_latest_to_ui();
             }
             CMD_LANG_AUTO => self.set_language(LangPref::Auto),
@@ -656,45 +585,55 @@ impl AppState {
         }
     }
 
+    fn export_file_dialog(
+        &mut self,
+        hwnd: HWND,
+        title: &str,
+        default_name: &str,
+        filters: &[(&str, &str)],
+        build_bytes: impl FnOnce(&Self) -> Vec<u8>,
+    ) {
+        let s = tr();
+        if let Some(path) = file_dialog::pick_save_file(hwnd, title, default_name, filters) {
+            self.last_balloon_release_url = None;
+            let data = build_bytes(self);
+            let result = config::write_atomic(&path, &data);
+            let message = if result.is_ok() {
+                s.export_done
+            } else {
+                s.backup_io_failed
+            };
+            self.tray.show_info_balloon(title, message);
+        }
+    }
+
     fn export_config_dialog(&mut self, hwnd: HWND) {
         let s = tr();
-        if let Some(path) = file_dialog::pick_save_file(
+        self.export_file_dialog(
             hwnd,
             s.backup_label,
             "battray-config.ini",
             &[(s.filter_ini, "*.ini"), (s.filter_all, "*.*")],
-        ) {
-            self.last_balloon_release_url = None;
-            let result = config::write_atomic(&path, self.config.to_ini().as_bytes());
-            let message = if result.is_ok() {
-                s.export_done
-            } else {
-                s.backup_io_failed
-            };
-            self.tray.show_info_balloon(s.backup_label, message);
-        }
+            |this| this.config.to_ini().into_bytes(),
+        );
     }
 
     fn export_history_csv_dialog(&mut self, hwnd: HWND) {
         let s = tr();
-        if let Some(path) = file_dialog::pick_save_file(
+        self.export_file_dialog(
             hwnd,
             s.history_export_label,
             "battray-history.csv",
             &[(s.filter_csv, "*.csv"), (s.filter_all, "*.*")],
-        ) {
-            self.last_balloon_release_url = None;
-            let (all_devs, _) = self.latest_all_devices();
-            let csv = polling::export_history_csv(&self.shared, &all_devs)
-                .unwrap_or_else(|| "device_id,device_name,unix_timestamp,percent\r\n".to_owned());
-            let result = config::write_atomic(&path, csv.as_bytes());
-            let message = if result.is_ok() {
-                s.export_done
-            } else {
-                s.backup_io_failed
-            };
-            self.tray.show_info_balloon(s.history_export_label, message);
-        }
+            |this| {
+                let (all_devs, _) = this.latest_all_devices();
+                polling::export_history_csv(&this.shared, &all_devs)
+                    .unwrap_or_else(|| {
+                        "device_id,device_name,unix_timestamp,percent\r\n".to_owned()
+                    })
+                    .into_bytes()
+            },
+        );
     }
 
     fn import_config_dialog(&mut self, hwnd: HWND) {

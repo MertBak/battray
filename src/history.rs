@@ -59,10 +59,15 @@ pub struct BatteryHistory {
 }
 
 fn csv_escape(value: &str) -> String {
-    if value.contains([',', '"', '\r', '\n']) {
-        format!("\"{}\"", value.replace('"', "\"\""))
+    let neutralized = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
     } else {
         value.to_owned()
+    };
+    if neutralized.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", neutralized.replace('"', "\"\""))
+    } else {
+        neutralized
     }
 }
 
@@ -276,8 +281,11 @@ impl BatteryHistory {
     }
 
     pub fn reset_device(&mut self, device_id: &str) -> bool {
-        let key = sanitize_key(device_id);
-        let removed = self.entries.remove(&key).is_some();
+        let prefixed = sanitize_key(&format!("device:{device_id}"));
+        let raw = sanitize_key(device_id);
+        let removed_prefixed = self.entries.remove(&prefixed).is_some();
+        let removed_raw = self.entries.remove(&raw).is_some();
+        let removed = removed_prefixed || removed_raw;
         if removed {
             self.dirty = true;
             self.force_save = true;
@@ -286,17 +294,19 @@ impl BatteryHistory {
     }
 
     pub fn export_csv(&self, devices: &[crate::model::DeviceBattery]) -> String {
-        let name_map: HashMap<String, &str> = devices
-            .iter()
-            .map(|d| (sanitize_key(&d.id), d.name.as_str()))
-            .collect();
+        let mut name_map: HashMap<String, &str> = HashMap::with_capacity(devices.len() * 2);
+        for d in devices {
+            name_map.insert(sanitize_key(&format!("device:{}", d.id)), d.name.as_str());
+            name_map.insert(sanitize_key(&d.id), d.name.as_str());
+        }
         let mut keys: Vec<&String> = self.entries.keys().collect();
         keys.sort();
         let mut out = String::from("device_id,device_name,unix_timestamp,percent\r\n");
         for key in keys {
             let entry = &self.entries[key];
-            let name = name_map.get(key).copied().unwrap_or(key.as_str());
-            let esc_id = csv_escape(key);
+            let display_id = key.strip_prefix("device:").unwrap_or(key.as_str());
+            let name = name_map.get(key).copied().unwrap_or(display_id);
+            let esc_id = csv_escape(display_id);
             let esc_name = csv_escape(name);
             for &(ts, pct) in &entry.samples {
                 out.push_str(&format!("{esc_id},{esc_name},{ts},{pct}\r\n"));
@@ -856,15 +866,27 @@ fn sparkline_from(samples: &[(u64, u8)]) -> Vec<u8> {
     samples[start..].iter().map(|&(_, p)| p).collect()
 }
 
-/// Compute live `% per hour` discharge slope using exact percentage-drop transitions
-/// in the trailing monotonically non-increasing tail (avoiding flat-heartbeat quantization drift).
-fn compute_live_drain_rate(samples: &[(u64, u8)]) -> Option<f32> {
+/// Compute live `% per hour` slope across exact percentage transitions in the trailing
+/// monotonic tail (avoiding flat-heartbeat quantization drift).
+fn compute_live_slope(
+    samples: &[(u64, u8)],
+    rising: bool,
+    min_multi_secs: u64,
+    min_fallback_secs: u64,
+    min_rate: f32,
+    max_rate: f32,
+) -> Option<f32> {
     if samples.len() < 2 {
         return None;
     }
     let mut start_idx = samples.len() - 1;
     while start_idx > 0 {
-        if samples[start_idx - 1].1 < samples[start_idx].1 {
+        let breaks_tail = if rising {
+            samples[start_idx - 1].1 > samples[start_idx].1
+        } else {
+            samples[start_idx - 1].1 < samples[start_idx].1
+        };
+        if breaks_tail {
             break;
         }
         start_idx -= 1;
@@ -872,15 +894,26 @@ fn compute_live_drain_rate(samples: &[(u64, u8)]) -> Option<f32> {
     let tail = &samples[start_idx..];
     let transitions: Vec<(u64, u8)> = tail
         .windows(2)
-        .filter_map(|w| (w[1].1 < w[0].1).then_some(w[1]))
+        .filter_map(|w| {
+            let stepped = if rising {
+                w[1].1 > w[0].1
+            } else {
+                w[1].1 < w[0].1
+            };
+            stepped.then_some(w[1])
+        })
         .collect();
 
-    let (elapsed_secs, drop) = if transitions.len() >= 2 {
+    let (elapsed_secs, delta) = if transitions.len() >= 2 {
         let first = transitions[0];
         let last = transitions[transitions.len() - 1];
         let e = last.0.saturating_sub(first.0);
-        let d = first.1.saturating_sub(last.1);
-        if e < 600 || d < 1 {
+        let d = if rising {
+            last.1.saturating_sub(first.1)
+        } else {
+            first.1.saturating_sub(last.1)
+        };
+        if e < min_multi_secs || d < 1 {
             return None;
         }
         (e, d)
@@ -888,63 +921,41 @@ fn compute_live_drain_rate(samples: &[(u64, u8)]) -> Option<f32> {
         let first = tail.first()?;
         let last = tail.last()?;
         let e = last.0.saturating_sub(first.0);
-        let d = first.1.saturating_sub(last.1);
-        if e < 1200 || d < 3 {
+        let d = if rising {
+            last.1.saturating_sub(first.1)
+        } else {
+            first.1.saturating_sub(last.1)
+        };
+        if e < min_fallback_secs || d < 3 {
             return None;
         }
         (e, d)
     };
 
-    let rate = (drop as f64) * 3600.0 / (elapsed_secs as f64);
-    let rate_f32 = rate as f32;
-    (MIN_RATE_PCT_PER_HR..=MAX_RATE_PCT_PER_HR)
-        .contains(&rate_f32)
-        .then_some(rate_f32)
+    let rate = ((delta as f64) * 3600.0 / (elapsed_secs as f64)) as f32;
+    (min_rate..=max_rate).contains(&rate).then_some(rate)
 }
 
-/// Compute live `% per hour` charging slope using exact percentage-rise transitions.
+fn compute_live_drain_rate(samples: &[(u64, u8)]) -> Option<f32> {
+    compute_live_slope(
+        samples,
+        false,
+        600,
+        1200,
+        MIN_RATE_PCT_PER_HR,
+        MAX_RATE_PCT_PER_HR,
+    )
+}
+
 fn compute_live_charge_rate(samples: &[(u64, u8)]) -> Option<f32> {
-    if samples.len() < 2 {
-        return None;
-    }
-    let mut start_idx = samples.len() - 1;
-    while start_idx > 0 {
-        if samples[start_idx - 1].1 > samples[start_idx].1 {
-            break;
-        }
-        start_idx -= 1;
-    }
-    let tail = &samples[start_idx..];
-    let transitions: Vec<(u64, u8)> = tail
-        .windows(2)
-        .filter_map(|w| (w[1].1 > w[0].1).then_some(w[1]))
-        .collect();
-
-    let (elapsed_secs, rise) = if transitions.len() >= 2 {
-        let first = transitions[0];
-        let last = transitions[transitions.len() - 1];
-        let e = last.0.saturating_sub(first.0);
-        let r = last.1.saturating_sub(first.1);
-        if e < 180 || r < 1 {
-            return None;
-        }
-        (e, r)
-    } else {
-        let first = tail.first()?;
-        let last = tail.last()?;
-        let e = last.0.saturating_sub(first.0);
-        let r = last.1.saturating_sub(first.1);
-        if e < 360 || r < 3 {
-            return None;
-        }
-        (e, r)
-    };
-
-    let rate = (rise as f64) * 3600.0 / (elapsed_secs as f64);
-    let rate_f32 = rate as f32;
-    (MIN_CHARGE_PCT_PER_HR..=MAX_CHARGE_PCT_PER_HR)
-        .contains(&rate_f32)
-        .then_some(rate_f32)
+    compute_live_slope(
+        samples,
+        true,
+        180,
+        360,
+        MIN_CHARGE_PCT_PER_HR,
+        MAX_CHARGE_PCT_PER_HR,
+    )
 }
 
 #[cfg(test)]
@@ -1732,15 +1743,15 @@ mod tests {
     fn export_csv_formats_rows_and_escapes_commas_and_quotes() {
         let mut history = BatteryHistory::ephemeral();
         history.entries.insert(
-            "dev_a".into(),
+            "device:hid:abc".into(),
             DeviceHistoryEntry {
                 samples: vec![(100, 80), (200, 75)],
                 ..Default::default()
             },
         );
         let devs = vec![crate::model::DeviceBattery {
-            id: "dev_a".into(),
-            name: "Mouse, \"Pro\"".into(),
+            id: "hid:abc".into(),
+            name: "=Mouse, \"Pro\"".into(),
             kind: DeviceKind::Mouse,
             connection: crate::model::ConnectionType::Wireless24G,
             percent: Some(75),
@@ -1755,7 +1766,7 @@ mod tests {
         let csv = history.export_csv(&devs);
         assert_eq!(
             csv,
-            "device_id,device_name,unix_timestamp,percent\r\ndev_a,\"Mouse, \"\"Pro\"\"\",100,80\r\ndev_a,\"Mouse, \"\"Pro\"\"\",200,75\r\n"
+            "device_id,device_name,unix_timestamp,percent\r\nhid:abc,\"'=Mouse, \"\"Pro\"\"\",100,80\r\nhid:abc,\"'=Mouse, \"\"Pro\"\"\",200,75\r\n"
         );
     }
 
@@ -1763,7 +1774,7 @@ mod tests {
     fn reset_device_clears_only_target_entry() {
         let mut history = BatteryHistory::ephemeral();
         history.entries.insert(
-            "a".into(),
+            "device:hid:a".into(),
             DeviceHistoryEntry {
                 samples: vec![(100, 80)],
                 drain_pct_per_hour: Some(2.0),
@@ -1771,15 +1782,15 @@ mod tests {
             },
         );
         history.entries.insert(
-            "b".into(),
+            "device:hid:b".into(),
             DeviceHistoryEntry {
                 samples: vec![(100, 60)],
                 ..Default::default()
             },
         );
-        assert!(history.reset_device("a"));
-        assert!(!history.reset_device("a"));
-        assert!(!history.entries.contains_key("a"));
-        assert!(history.entries.contains_key("b"));
+        assert!(history.reset_device("hid:a"));
+        assert!(!history.reset_device("hid:a"));
+        assert!(!history.entries.contains_key("device:hid:a"));
+        assert!(history.entries.contains_key("device:hid:b"));
     }
 }

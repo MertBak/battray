@@ -967,14 +967,123 @@ struct BarLayout<'a> {
     h: i32,
     dpi: u32,
     count: usize,
-    pad_x: i32,
-    chip_gap: i32,
+    metrics: BarMetrics,
     radius: f32,
     light: bool,
-    use_unified_capsule: bool,
-    is_floating_island: bool,
     frame_time: Instant,
     s: &'a dyn Fn(i32) -> i32,
+}
+
+fn draw_chip_bg(
+    canvas: &mut Canvas,
+    r: &RECT,
+    hovered: bool,
+    is_low: bool,
+    is_critical_pulse: bool,
+    state: &BarState,
+    layout: &BarLayout<'_>,
+) {
+    let show_pill_bg = state.pill_bg && !layout.metrics.use_unified_capsule;
+    let is_floating_island =
+        layout.metrics.is_floating_island && !layout.metrics.use_unified_capsule;
+    if !show_pill_bg && !hovered && !is_low {
+        return;
+    }
+    let light = layout.light;
+    let glass_style = state.glass_effect;
+    let (fr, fg, fb, fa) = if is_low {
+        if is_critical_pulse {
+            (239, 68, 68, 72)
+        } else if hovered {
+            (239, 68, 68, 52)
+        } else if is_floating_island {
+            (46, 24, 28, 210)
+        } else {
+            (239, 68, 68, 34)
+        }
+    } else if is_floating_island {
+        match (light, hovered) {
+            (false, false) => (26, 28, 36, 210),
+            (false, true) => (38, 42, 54, 228),
+            (true, false) => (246, 248, 252, 220),
+            (true, true) => (234, 238, 246, 236),
+        }
+    } else if glass_style {
+        match (light, hovered) {
+            (false, false) => (255, 255, 255, 26),
+            (false, true) => (255, 255, 255, 48),
+            (true, false) => (255, 255, 255, 86),
+            (true, true) => (255, 255, 255, 118),
+        }
+    } else {
+        match (light, hovered) {
+            (false, false) => (255, 255, 255, 16),
+            (false, true) => (255, 255, 255, 34),
+            (true, false) => (0, 0, 0, 12),
+            (true, true) => (0, 0, 0, 26),
+        }
+    };
+    let (br, bg, bb, ba) = if is_low {
+        (
+            248,
+            113,
+            113,
+            if is_critical_pulse {
+                185
+            } else if hovered {
+                130
+            } else {
+                90
+            },
+        )
+    } else if is_floating_island {
+        if light {
+            (0, 0, 0, if hovered { 48 } else { 32 })
+        } else {
+            (255, 255, 255, if hovered { 58 } else { 40 })
+        }
+    } else if glass_style {
+        if light {
+            (0, 0, 0, if hovered { 46 } else { 32 })
+        } else {
+            (255, 255, 255, if hovered { 92 } else { 68 })
+        }
+    } else if light {
+        (0, 0, 0, if hovered { 34 } else { 18 })
+    } else {
+        (255, 255, 255, if hovered { 42 } else { 22 })
+    };
+    let (fa, ba) = if is_low {
+        (fa, ba)
+    } else {
+        let op = f32::from(state.bar_opacity_pct.clamp(50, 100)) / 100.0;
+        (
+            (f32::from(fa) * op).round().clamp(0.0, 255.0) as u8,
+            (f32::from(ba) * op).round().clamp(0.0, 255.0) as u8,
+        )
+    };
+    canvas.fill_rounded_rect(
+        r.left as f32,
+        r.top as f32,
+        r.right as f32,
+        r.bottom as f32,
+        layout.radius,
+        fr,
+        fg,
+        fb,
+        fa,
+    );
+    canvas.stroke_rounded_rect(
+        r.left as f32,
+        r.top as f32,
+        r.right as f32,
+        r.bottom as f32,
+        layout.radius,
+        br,
+        bg,
+        bb,
+        ba,
+    );
 }
 
 fn paint_empty_chip(canvas: &mut Canvas, state: &mut BarState, layout: &BarLayout<'_>) {
@@ -983,7 +1092,7 @@ fn paint_empty_chip(canvas: &mut Canvas, state: &mut BarState, layout: &BarLayou
         left: if state.dock_edge.is_vertical() {
             s(2)
         } else {
-            layout.pad_x
+            layout.metrics.pad_x
         },
         top: if state.dock_edge.is_vertical() {
             s(6)
@@ -994,7 +1103,7 @@ fn paint_empty_chip(canvas: &mut Canvas, state: &mut BarState, layout: &BarLayou
             - if state.dock_edge.is_vertical() {
                 s(2)
             } else {
-                layout.pad_x
+                layout.metrics.pad_x
             },
         bottom: layout.h
             - if state.dock_edge.is_vertical() {
@@ -1005,20 +1114,8 @@ fn paint_empty_chip(canvas: &mut Canvas, state: &mut BarState, layout: &BarLayou
     };
     state.chip_rects.push(r);
     let hovered = state.hovered_chip == Some(0);
-    if !layout.use_unified_capsule || hovered {
-        draw_chip_bg(
-            canvas,
-            &r,
-            layout.radius,
-            layout.light,
-            hovered,
-            false,
-            false,
-            state.pill_bg && !layout.use_unified_capsule,
-            layout.is_floating_island && !layout.use_unified_capsule,
-            state.glass_effect,
-            state.bar_opacity_pct,
-        );
+    if !layout.metrics.use_unified_capsule || hovered {
+        draw_chip_bg(canvas, &r, hovered, false, false, state, layout);
     }
     let empty_lbl = if state.dock_edge.is_vertical() {
         "BT"
@@ -1057,12 +1154,8 @@ fn paint_vertical_chips(canvas: &mut Canvas, state: &mut BarState, layout: &BarL
     let style = state.style;
     let compact = style != TaskbarStyle::Full;
     let sf = state.effective_scale;
-    let pad_y = if layout.use_unified_capsule {
-        s(9)
-    } else {
-        s(4)
-    };
-    let v_gap = s(4);
+    let pad_y = layout.metrics.pad_y;
+    let v_gap = layout.metrics.v_gap;
     let (caption_h, chip_h) = vertical_chip_metrics(style, &state.device_captions, s, sf);
     let icon_sz = ((s(if compact { 14 } else { 15 }) as f32) * sf)
         .round()
@@ -1084,22 +1177,18 @@ fn paint_vertical_chips(canvas: &mut Canvas, state: &mut BarState, layout: &BarL
 
         let (is_low, is_critical_pulse) = chip_flags(dev, state);
         let hovered = state.hovered_chip == Some(i);
-        if !layout.use_unified_capsule || hovered || is_low {
+        if !layout.metrics.use_unified_capsule || hovered || is_low {
             draw_chip_bg(
                 canvas,
                 &r,
-                layout.radius,
-                layout.light,
                 hovered,
                 is_low,
                 is_critical_pulse,
-                state.pill_bg && !layout.use_unified_capsule,
-                layout.is_floating_island && !layout.use_unified_capsule,
-                state.glass_effect,
-                state.bar_opacity_pct,
+                state,
+                layout,
             );
         }
-        if layout.use_unified_capsule && i + 1 < layout.count {
+        if layout.metrics.use_unified_capsule && i + 1 < layout.count {
             let sep_y = (r.bottom + v_gap / 2) as f32;
             let sep_w = (layout.w as f32 * 0.56).max(s(16) as f32);
             let sep_x0 = (layout.w as f32 - sep_w) * 0.5;
@@ -1269,7 +1358,7 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
     let icon_sz = icon_sz.clamp(11, (layout.h - s(6)).max(11));
     let font_px = ((s(13) as f32) * sf).round() as i32;
     let font_px = font_px.clamp(9, (layout.h - s(8)).max(9));
-    let mut cursor_x = layout.pad_x;
+    let mut cursor_x = layout.metrics.pad_x;
 
     for (i, dev) in state.devices.iter().take(layout.count).enumerate() {
         let caption = state.device_captions[i].as_deref();
@@ -1280,13 +1369,13 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
             right: cursor_x + chip_w,
             bottom: layout.h - s(1),
         };
-        cursor_x += chip_w + layout.chip_gap;
+        cursor_x += chip_w + layout.metrics.h_gap;
         state.chip_rects.push(r);
 
         let (is_low, is_critical_pulse) = chip_flags(dev, state);
         let hovered = state.hovered_chip == Some(i);
-        if !layout.use_unified_capsule || hovered || is_low {
-            let chip_r = if layout.use_unified_capsule {
+        if !layout.metrics.use_unified_capsule || hovered || is_low {
+            let chip_r = if layout.metrics.use_unified_capsule {
                 RECT {
                     left: r.left,
                     top: s(4),
@@ -1299,19 +1388,15 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
             draw_chip_bg(
                 canvas,
                 &chip_r,
-                layout.radius,
-                layout.light,
                 hovered,
                 is_low,
                 is_critical_pulse,
-                state.pill_bg && !layout.use_unified_capsule,
-                layout.is_floating_island && !layout.use_unified_capsule,
-                state.glass_effect,
-                state.bar_opacity_pct,
+                state,
+                layout,
             );
         }
-        if layout.use_unified_capsule && i + 1 < layout.count {
-            let sep_x = (r.right + layout.chip_gap / 2) as f32;
+        if layout.metrics.use_unified_capsule && i + 1 < layout.count {
+            let sep_x = (r.right + layout.metrics.h_gap / 2) as f32;
             let sep_h = (layout.h as f32 * 0.44).max(s(12) as f32);
             let sep_y0 = (layout.h as f32 - sep_h) * 0.5;
             let (sr, sg, sb, sa) = if layout.light {
@@ -1418,7 +1503,12 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
         canvas.blit_mask_rect(&txt_mask, txt_w, txt_h, txt_x, r.top + s(1), tr, tg, tb, ta);
 
         if style == TaskbarStyle::Full {
-            let bar_y1 = (r.bottom - s(if layout.use_unified_capsule { 5 } else { 3 })) as f32;
+            let bar_y1 = (r.bottom
+                - s(if layout.metrics.use_unified_capsule {
+                    5
+                } else {
+                    3
+                })) as f32;
             paint_battery_bar(
                 canvas,
                 dev,
@@ -1458,33 +1548,29 @@ pub(super) fn paint_layered_bar(
         return;
     };
 
-    let compact = state.style != TaskbarStyle::Full;
-    let is_floating_island = !is_docked && !state.has_backdrop;
-    let use_unified_capsule =
-        !is_docked && state.pill_bg && (!state.has_backdrop || state.glass_effect);
-    let pad_x = if use_unified_capsule && is_floating_island {
-        s(11)
-    } else if use_unified_capsule {
-        s(6)
-    } else {
-        s(2)
-    };
-    let chip_gap = s(if compact { 4 } else { 6 });
-    let capsule_radius = if use_unified_capsule && is_floating_island {
+    let metrics = BarMetrics::compute(
+        is_docked,
+        state.has_backdrop,
+        state.pill_bg,
+        state.glass_effect,
+        state.style,
+        &s,
+    );
+    let capsule_radius = if metrics.use_unified_capsule && metrics.is_floating_island {
         let min_dim = if state.dock_edge.is_vertical() { w } else { h };
         (min_dim as f32 * 0.5).min(s(22) as f32)
-    } else if use_unified_capsule {
+    } else if metrics.use_unified_capsule {
         (s(9) as f32).min(w.min(h) as f32 * 0.5)
     } else {
         s(7) as f32
     };
-    let radius = if use_unified_capsule {
+    let radius = if metrics.use_unified_capsule {
         s(8) as f32
     } else {
         capsule_radius
     };
 
-    if use_unified_capsule {
+    if metrics.use_unified_capsule {
         canvas.draw_glass_capsule(
             0.5,
             0.5,
@@ -1502,12 +1588,9 @@ pub(super) fn paint_layered_bar(
         h,
         dpi,
         count: state.layout_count,
-        pad_x,
-        chip_gap,
+        metrics,
         radius,
         light,
-        use_unified_capsule,
-        is_floating_island,
         frame_time: Instant::now(),
         s: &s,
     };
