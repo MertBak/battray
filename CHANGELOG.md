@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.24.1] - 2026-12-26
+
+### Added
+- **Keychron G6 HE / TurboLink 8K Support (#56):** Added support for the Keychron TurboLink 8K 2.4 GHz receiver (`3434:D05A`, `0xFFC1:0x0001` on `mi_01`) and wired Keychron G6 HE 8K (`3434:D09D`), plus bit-7 charging/full and sleeping (`0x00`) decoding on the `0xB4 0x06` 8K status report.
+
 ## [2.24.0] - 2026-12-26
 
 ### Added

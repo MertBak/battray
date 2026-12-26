@@ -175,30 +175,53 @@ pub(crate) fn parse_keychron_mouse_reply(buf: &[u8]) -> Option<(u8, ChargeStatus
     Some((pct, status))
 }
 
-fn parse_keychron_8k_mouse_reply(report: &[u8]) -> Option<u8> {
+fn parse_keychron_8k_mouse_reply(report: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
     let payload = report.strip_prefix(&[0]).unwrap_or(report);
     if !payload.starts_with(&[0xB4, 0x06]) {
         return None;
     }
-    payload.get(20).copied().filter(|percent| *percent <= 100)
+    let raw = *payload.get(20)?;
+    let pct = raw & 0x7F;
+    let charging = (raw & 0x80) != 0;
+    if pct > 100 || (charging && pct == 0) {
+        return None;
+    }
+    if raw == 0 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    let status = if charging {
+        if pct >= 100 {
+            ChargeStatus::Full
+        } else {
+            ChargeStatus::Charging
+        }
+    } else {
+        ChargeStatus::Unknown
+    };
+    Some((Some(pct), status))
 }
 
 pub(super) fn keychron_8k_connection(pid: u16) -> Option<ConnectionType> {
     match pid {
-        0xD048 | 0xD049 => Some(ConnectionType::Usb),
-        0xD028 => Some(ConnectionType::Wireless24G),
+        0xD048 | 0xD049 | 0xD09D => Some(ConnectionType::Usb),
+        0xD028 | 0xD05A => Some(ConnectionType::Wireless24G),
         _ => None,
     }
 }
 
 pub(super) fn is_keychron_8k_collection(entry: &HidDeviceEntry) -> bool {
-    entry.usage_page == 0xFFC1
-        && entry.usage == 1
-        && entry.input_len == 64
-        && entry.output_len == 64
-        && crate::diagnostics::interface_name(&entry.path_str)
-            .split('&')
-            .any(|component| component == "mi_04")
+    if entry.usage_page != 0xFFC1
+        || entry.usage != 1
+        || entry.input_len != 64
+        || entry.output_len != 64
+    {
+        return false;
+    }
+    let iface = crate::diagnostics::interface_name(&entry.path_str);
+    let allow_mi01 = matches!(entry.pid, 0xD05A | 0xD09D);
+    iface
+        .split('&')
+        .any(|component| component == "mi_04" || (allow_mi01 && component == "mi_01"))
 }
 
 pub(super) fn is_keychron_mouse_name(name: &str) -> bool {
@@ -212,6 +235,8 @@ pub(super) fn is_keychron_mouse_name(name: &str) -> bool {
         || l.contains("m6")
         || l.contains("m7")
         || l.contains("lemokey")
+        || l.contains("turbolink")
+        || l.contains("ultra-link")
 }
 
 pub(super) fn poll_endgame_gear(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
@@ -459,29 +484,30 @@ pub(super) fn poll_keychron_mouse(
     let mut req = vec![0; usize::from(entry.output_len).max(64)];
     req[..2].copy_from_slice(&[0xB3, 0x06]);
     let mut resp = vec![0; usize::from(entry.input_len).max(64)];
-    let (pct, status) = if eight_k.is_some() {
-        let pct = super::super::oem::interrupt_query(
+    let (percent, status) = if eight_k.is_some() {
+        super::super::oem::interrupt_query(
             &handle,
             &req,
             &mut resp,
             500,
             parse_keychron_8k_mouse_reply,
-        )?;
-        // The 8K battery reply has no verified charging field.
-        (pct, ChargeStatus::Unknown)
+        )?
     } else {
         handle.flush_queue();
         if !handle.write_overlapped(&req, 150) {
             return None;
         }
         let n = handle.read_overlapped(&mut resp, 180)?;
-        parse_keychron_mouse_reply(&resp[..n])?
+        let (pct, st) = parse_keychron_mouse_reply(&resp[..n])?;
+        (Some(pct), st)
     };
     let name = if entry.product.trim().is_empty() {
         match entry.pid {
             0xD048 => "Keychron M5 8K",
             0xD049 => "Keychron M6 8K",
             0xD028 => "Keychron Ultra-Link 8K",
+            0xD05A => "Keychron TurboLink 8K",
+            0xD09D => "Keychron G6 HE 8K",
             _ => "Keychron Wireless Mouse",
         }
         .to_owned()
@@ -493,7 +519,7 @@ pub(super) fn poll_keychron_mouse(
         name,
         kind: DeviceKind::Mouse,
         connection: eight_k.unwrap_or(ConnectionType::Wireless24G),
-        percent: Some(pct),
+        percent,
         status,
         container_id: entry.container_id.clone(),
         eta_minutes: None,
@@ -667,13 +693,35 @@ mod tests {
         let mut packet = [0; 21];
         packet[..2].copy_from_slice(&[0xB4, 0x06]);
         packet[20] = 100;
-        assert_eq!(parse_keychron_8k_mouse_reply(&packet), Some(100));
+        assert_eq!(
+            parse_keychron_8k_mouse_reply(&packet),
+            Some((Some(100), ChargeStatus::Unknown))
+        );
         assert_eq!(parse_keychron_8k_mouse_reply(&packet[..20]), None);
         assert_eq!(
             parse_keychron_8k_mouse_reply(&[&[0], &packet[..]].concat()),
-            Some(100)
+            Some((Some(100), ChargeStatus::Unknown))
         );
+        packet[20] = 0x80 | 73;
+        assert_eq!(
+            parse_keychron_8k_mouse_reply(&packet),
+            Some((Some(73), ChargeStatus::Charging))
+        );
+        packet[20] = 0x80 | 100;
+        assert_eq!(
+            parse_keychron_8k_mouse_reply(&packet),
+            Some((Some(100), ChargeStatus::Full))
+        );
+        packet[20] = 0;
+        assert_eq!(
+            parse_keychron_8k_mouse_reply(&packet),
+            Some((None, ChargeStatus::Sleeping))
+        );
+        packet[20] = 0x80;
+        assert_eq!(parse_keychron_8k_mouse_reply(&packet), None);
         packet[20] = 101;
+        assert_eq!(parse_keychron_8k_mouse_reply(&packet), None);
+        packet[20] = 0x80 | 101;
         assert_eq!(parse_keychron_8k_mouse_reply(&packet), None);
         packet[20] = 50;
         packet[1] = 0x07;
@@ -702,9 +750,29 @@ mod tests {
             keychron_8k_connection(0xD028),
             Some(ConnectionType::Wireless24G)
         );
+        assert_eq!(
+            keychron_8k_connection(0xD05A),
+            Some(ConnectionType::Wireless24G)
+        );
+        assert_eq!(keychron_8k_connection(0xD09D), Some(ConnectionType::Usb));
         assert_eq!(keychron_8k_connection(0xD047), None);
         entry.path_str = entry.path_str.replace("mi_04", "mi_02");
         assert!(!is_keychron_8k_collection(&entry));
+
+        // TurboLink 8K receiver (3434:D05A) exposes 0xFFC1:0x0001 on mi_01.
+        entry.pid = 0xD05A;
+        entry.product = "Keychron TurboLink 8K".into();
+        entry.path_str = r"\\?\hid#vid_3434&pid_d05a&mi_01#synthetic".into();
+        assert!(is_keychron_8k_collection(&entry));
+        entry.path_str = r"\\?\hid#vid_3434&pid_d05a&mi_02#synthetic".into();
+        assert!(!is_keychron_8k_collection(&entry));
+
+        // Wired G6 HE 8K (3434:D09D) accepts mi_01 and mi_04.
+        entry.pid = 0xD09D;
+        entry.path_str = r"\\?\hid#vid_3434&pid_d09d&mi_01#synthetic".into();
+        assert!(is_keychron_8k_collection(&entry));
+        entry.path_str = r"\\?\hid#vid_3434&pid_d09d&mi_04#synthetic".into();
+        assert!(is_keychron_8k_collection(&entry));
     }
 
     #[test]

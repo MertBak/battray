@@ -41,7 +41,7 @@ For a confirmation, include the BatTray version, connection mode, VID:PID if app
 | **Sony PlayStation** | DualSense, DualSense Edge, DualShock 4 (USB & Bluetooth) | Sony HID Input/Feature (`0x054C`) |
 | **Microsoft & Nintendo** | Xbox Series / One Wireless Controllers, Nintendo Switch Pro Controller | XInput & Switch HID (`0x057E`) |
 | **CompX / Nordic / Telink OEM** | Lamzu, Pulsar (X2/X3/Xlite), WLMouse (`0x36A7`), MCHOSE (`0x352D`), ATK / VXE / VGN, Ajazz, AULA (F75/F87), Attack Shark, Darmoshark, Zaopin, Scyrox, Ninjutso, Incott, Hitscan, Glorious Model O/D Wireless | CompX (`0xFF02`), Aurora (`0xFFFF`), Glorious & Telink (`0x248A`) |
-| **Enthusiast Keyboards & Mice** | Keychron (Q/K Max, HE, M1–M7 mice), NuPhy (`0x19F5`), Akko / MonsGeek / EPOMAKER (`0x3151`), Endgame Gear (`0x3367`), Finalmouse ULX (`0x361D`), Apple Magic Mouse / Keyboard / Trackpad | Native Vendor HID Feature Reports |
+| **Enthusiast Keyboards & Mice** | Keychron (Q/K Max, HE, M1–M7, G6 HE / TurboLink 8K mice), NuPhy (`0x19F5`), Akko / MonsGeek / EPOMAKER (`0x3151`), Endgame Gear (`0x3367`), Finalmouse ULX (`0x361D`), Apple Magic Mouse / Keyboard / Trackpad | Native Vendor HID Feature Reports |
 | **System & Power** | Laptop internal batteries & USB HID UPS units (optional in Settings → System) | Win32 Power Status & HID UPS (`0x84`/`0x85`) |
 
 ---
@@ -91,7 +91,7 @@ The BatTray test suite uses protocol examples to exercise report decoding and de
 | Nothing Ear / CMF Buds | NT Link RFCOMM battery command on connected earbuds. The lower available earbud is displayed. [Device support][batteryhub] |
 | Android via Phone Link | Reads a recent, connected Start menu card locally. English and Japanese card formats are recognized. [Phone Link coverage][batteryhub] |
 
-For the Keychron M5/M6 8K wired interfaces (`3434:D048/D049`) and the documented Ultra-Link 8K receiver (`3434:D028`), BatTray validates the battery percentage in the 8K status report. Charging status on these interfaces is currently unknown. The SteelSeries Arctis Nova 5 and 5X receivers (`1038:2232/2253`) use a separate status layout.
+For the Keychron M5/M6 8K wired interfaces (`3434:D048/D049`), the Ultra-Link 8K receiver (`3434:D028`), the TurboLink 8K receiver (`3434:D05A`), and the wired G6 HE 8K (`3434:D09D`), BatTray validates the battery percentage, bit-7 charging flag, and sleeping state (`0x00`) in the `0xB4 0x06` 8K status report. The SteelSeries Arctis Nova 5 and 5X receivers (`1038:2232/2253`) use a separate status layout.
 
 ### BatteryHub coverage still pending
 
