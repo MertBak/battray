@@ -743,7 +743,6 @@ unsafe extern "system" {
 }
 
 /// Parse a 12-hex-digit Bluetooth device address (`BTHENUM\DEV_AABBCCDDEEFF`) into a `u64`.
-#[cfg(test)]
 pub(crate) fn parse_bt_addr_hex(hex: &str) -> Option<u64> {
     let clean: String = hex.chars().filter(|c| c.is_ascii_hexdigit()).collect();
     if clean.len() != 12 {
@@ -809,8 +808,14 @@ struct BtGamepadCandidate {
     connected: bool,
 }
 
-/// Return `(name, addr)` for all currently connected Bluetooth Classic gamepads.
-pub fn connected_bt_gamepad_addresses() -> Vec<(String, u64)> {
+struct ConnectedBtDevice {
+    container_id: String,
+    name: String,
+    addr: u64,
+    cod: Option<u32>,
+}
+
+fn connected_bt_classic_devices() -> Vec<ConnectedBtDevice> {
     let mut groups: HashMap<String, BtGamepadCandidate> = HashMap::new();
     let enumerator = crate::to_wide("BTHENUM");
     let dev_info = unsafe {
@@ -885,19 +890,67 @@ pub fn connected_bt_gamepad_addresses() -> Vec<(String, u64)> {
         SetupDiDestroyDeviceInfoList(dev_info);
     }
     groups
-        .into_values()
-        .filter_map(|c| {
+        .into_iter()
+        .filter_map(|(container_id, c)| {
             if !c.connected {
                 return None;
             }
             let addr = c.addr?;
             let name = c.primary.or(c.fallback)?;
-            if classify_bt_device(&name, c.cod, false) == DeviceKind::Gamepad {
-                Some((name, addr))
-            } else {
-                None
-            }
+            Some(ConnectedBtDevice {
+                container_id,
+                name,
+                addr,
+                cod: c.cod,
+            })
         })
+        .collect()
+}
+
+fn match_bt_device_addr(
+    devices: &[ConnectedBtDevice],
+    device_id: &str,
+    device_name: &str,
+) -> Option<u64> {
+    if let Some(cid) = device_id.strip_prefix("bt:")
+        && let Some(dev) = devices
+            .iter()
+            .find(|d| d.container_id.eq_ignore_ascii_case(cid))
+    {
+        return Some(dev.addr);
+    }
+    if let Some(suffix) = device_id.rsplit(':').next()
+        && let Some(addr) = parse_bt_addr_hex(suffix)
+    {
+        return Some(addr);
+    }
+    devices
+        .iter()
+        .find(|d| d.name.eq_ignore_ascii_case(device_name))
+        .map(|d| d.addr)
+}
+
+/// Disconnect a Bluetooth Classic device matched by BatTray device ID or fallback name.
+pub fn disconnect_bt_by_id_or_name(device_id: &str, device_name: &str) -> bool {
+    if let Some(suffix) = device_id.rsplit(':').next()
+        && let Some(addr) = parse_bt_addr_hex(suffix)
+        && disconnect_bt_device(addr)
+    {
+        return true;
+    }
+    let devices = connected_bt_classic_devices();
+    let Some(addr) = match_bt_device_addr(&devices, device_id, device_name) else {
+        return false;
+    };
+    disconnect_bt_device(addr)
+}
+
+/// Return `(name, addr)` for all currently connected Bluetooth Classic gamepads.
+pub fn connected_bt_gamepad_addresses() -> Vec<(String, u64)> {
+    connected_bt_classic_devices()
+        .into_iter()
+        .filter(|d| classify_bt_device(&d.name, d.cod, false) == DeviceKind::Gamepad)
+        .map(|d| (d.name, d.addr))
         .collect()
 }
 
@@ -1067,6 +1120,42 @@ mod tests {
         );
         assert_eq!(parse_bt_addr_hex("000000000000"), None);
         assert_eq!(parse_bt_addr_hex("short"), None);
+
+        let devices = vec![
+            ConnectedBtDevice {
+                container_id: "{11111111-2222-3333-4444-555555555555}".into(),
+                name: "WH-1000XM5".into(),
+                addr: 0x0011_2233_4455,
+                cod: None,
+            },
+            ConnectedBtDevice {
+                container_id: "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}".into(),
+                name: "DualSense Wireless Controller".into(),
+                addr: 0xAABB_CCDD_EEFF,
+                cod: None,
+            },
+        ];
+        // Container ID match wins even if device was renamed.
+        assert_eq!(
+            match_bt_device_addr(
+                &devices,
+                "bt:{11111111-2222-3333-4444-555555555555}",
+                "My Renamed Headphones"
+            ),
+            Some(0x0011_2233_4455)
+        );
+        // 12-hex MAC suffix extraction works for vendor IDs.
+        assert_eq!(
+            match_bt_device_addr(&devices, "sony:DEADBEEFCAFE", "Unknown"),
+            Some(0xDEAD_BEEF_CAFE)
+        );
+        // Case-insensitive name fallback when ID doesn't match.
+        assert_eq!(
+            match_bt_device_addr(&devices, "hid:1234", "dualsense wireless controller"),
+            Some(0xAABB_CCDD_EEFF)
+        );
+        // No match returns None.
+        assert_eq!(match_bt_device_addr(&devices, "hid:9999", "Other"), None);
 
         let mut trk = BtGamepadIdleTracker::new();
         let t0 = Instant::now();

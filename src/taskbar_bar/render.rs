@@ -865,7 +865,38 @@ fn paint_ring_chip_content(
             .get(&dev.id)
             .map_or(f32::from(p), |t| t.value(frame_time));
         let (br, bg_c, bb) = palette.bar_rgb;
-        canvas.stroke_ring_arc(rcx, rcy, rad, thick, level / 100.0, br, bg_c, bb, 245);
+        if dev.status == ChargeStatus::Charging
+            && state.animations.enabled()
+            && let Some(epoch) = state.charge_breath_epoch
+        {
+            let b = super::animation::charge_breath_factor(epoch, frame_time);
+            let halo_alpha = (18.0 + 48.0 * b).round().clamp(0.0, 255.0) as u8;
+            canvas.stroke_ring_arc(
+                rcx,
+                rcy,
+                rad,
+                thick + 2.2,
+                level / 100.0,
+                br,
+                bg_c,
+                bb,
+                halo_alpha,
+            );
+            let lift = 0.28 * b;
+            let ar = (f32::from(br) + (255.0 - f32::from(br)) * lift)
+                .round()
+                .min(255.0) as u8;
+            let ag = (f32::from(bg_c) + (255.0 - f32::from(bg_c)) * lift)
+                .round()
+                .min(255.0) as u8;
+            let ab = (f32::from(bb) + (255.0 - f32::from(bb)) * lift)
+                .round()
+                .min(255.0) as u8;
+            let arc_alpha = (185.0 + 70.0 * b).round().clamp(0.0, 255.0) as u8;
+            canvas.stroke_ring_arc(rcx, rcy, rad, thick, level / 100.0, ar, ag, ab, arc_alpha);
+        } else {
+            canvas.stroke_ring_arc(rcx, rcy, rad, thick, level / 100.0, br, bg_c, bb, 245);
+        }
     }
     let inner_sz = ((rad * 1.15).round() as i32).clamp(10, max_icon_sz);
     let icon_mask = render_icon_mask(inner_sz, dev.kind, &dev.name);

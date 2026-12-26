@@ -275,6 +275,7 @@ pub const CMD_TOGGLE_THIN_RING: u32 = 1173;
 pub const CMD_TOGGLE_AUTO_INSTALL: u32 = 1174;
 pub const CMD_LANG_PT: u32 = 1175;
 pub const CMD_LANG_PL: u32 = 1176;
+pub const CMD_DISCONNECT_BT_DEVICE: u32 = 1177;
 pub const CMD_TOGGLE_PROVIDER_BASE: u32 = 1190;
 pub const CMD_TOGGLE_PROVIDER_MAX: u32 =
     CMD_TOGGLE_PROVIDER_BASE + crate::config::PROVIDER_GROUPS.len() as u32 - 1;
@@ -1002,6 +1003,7 @@ mod tests {
             ("CMD_LANG_KO", CMD_LANG_KO),
             ("CMD_LANG_PT", CMD_LANG_PT),
             ("CMD_LANG_PL", CMD_LANG_PL),
+            ("CMD_DISCONNECT_BT_DEVICE", CMD_DISCONNECT_BT_DEVICE),
             ("CMD_THEME_AUTO", CMD_THEME_AUTO),
             ("CMD_THEME_DARK", CMD_THEME_DARK),
             ("CMD_THEME_LIGHT", CMD_THEME_LIGHT),

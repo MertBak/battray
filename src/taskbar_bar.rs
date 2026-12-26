@@ -70,6 +70,7 @@ use crate::model::{ChargeStatus, DeviceBattery, DeviceKind};
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_HOVER_TIP: usize = 101;
 const TIMER_FILL: usize = 102;
+const TIMER_BREATHE: usize = 103;
 const SW_SHOWNOACTIVATE: i32 = 4;
 
 pub const WM_APP_BAR_LEFT_CLICK: u32 = 0x8000 + 30;
@@ -142,6 +143,7 @@ struct BarState {
     pulse_phase: bool,
     animations: crate::config::AnimationPref,
     fill_transitions: HashMap<String, FillTransition>,
+    charge_breath_epoch: Option<Instant>,
     visible: bool,
     hovered_chip: Option<usize>,
     tracking_mouse: bool,
@@ -282,6 +284,7 @@ impl TaskbarWidget {
                 pulse_phase: false,
                 animations: crate::config::AnimationPref::System,
                 fill_transitions: HashMap::new(),
+                charge_breath_epoch: None,
                 visible: false,
                 hovered_chip: None,
                 tracking_mouse: false,
@@ -436,6 +439,10 @@ impl TaskbarWidget {
                 KillTimer(self.hwnd, TIMER_FILL);
             }
         }
+        {
+            let mut st = unsafe { (*self.state).borrow_mut() };
+            sync_breathe_timer(self.hwnd, &mut st);
+        }
         if let Some(idx) = tip_idx {
             let mut st = unsafe { (*self.state).borrow_mut() };
             show_hover_tooltip(self.hwnd, &mut st, idx);
@@ -585,6 +592,8 @@ impl TaskbarWidget {
             theme_changed || was_pulsing != st.pulse_phase
         };
         self.redraw_and_anchor(force_redraw, snapshot, exact_monitor, desired);
+        let mut st = unsafe { (*self.state).borrow_mut() };
+        sync_breathe_timer(self.hwnd, &mut st);
     }
 
     /// Ultra-fast Z-order guard triggered immediately by WinEvent hook.
@@ -675,10 +684,12 @@ impl TaskbarWidget {
     fn hide_single(&mut self) {
         unsafe {
             KillTimer(self.hwnd, TIMER_FILL);
+            KillTimer(self.hwnd, TIMER_BREATHE);
         }
         let was_visible = {
             let mut st = unsafe { (*self.state).borrow_mut() };
             st.fill_transitions.clear();
+            st.charge_breath_epoch = None;
             hide_hover_tooltip(self.hwnd, &mut st);
             let vis = st.visible;
             st.visible = false;
@@ -1105,6 +1116,33 @@ impl TaskbarWidget {
             paint_layered_bar(
                 self.hwnd, &mut st, geom.x, geom.y, geom.w, geom.h, dpi, light, is_docked,
             );
+        }
+    }
+}
+
+fn has_charging_ring(state: &BarState) -> bool {
+    state.visible
+        && state.enabled
+        && state.style == TaskbarStyle::Ring
+        && state.animations.enabled()
+        && state
+            .devices
+            .iter()
+            .take(5)
+            .any(|d| d.status == ChargeStatus::Charging && d.percent.is_some())
+}
+
+fn sync_breathe_timer(hwnd: HWND, state: &mut BarState) {
+    if has_charging_ring(state) {
+        if state.charge_breath_epoch.is_none() {
+            state.charge_breath_epoch = Some(Instant::now());
+            unsafe {
+                SetTimer(hwnd, TIMER_BREATHE, 80, None);
+            }
+        }
+    } else if state.charge_breath_epoch.take().is_some() {
+        unsafe {
+            KillTimer(hwnd, TIMER_BREATHE);
         }
     }
 }
@@ -1880,6 +1918,33 @@ unsafe extern "system" fn bar_wnd_proc(
                     }
                 }
                 if let Some(geom) = state.last_geom
+                    && geom.w > 0
+                    && geom.h > 0
+                {
+                    let (dpi, light) = state.last_appearance.as_ref().map_or_else(
+                        || {
+                            (
+                                unsafe { GetDpiForWindow(hwnd).max(96) },
+                                state.taskbar_tone.effective_light_taskbar(),
+                            )
+                        },
+                        |a| (a.dpi, a.light),
+                    );
+                    let docked = !state.docked_parent.is_null();
+                    paint_layered_bar(
+                        hwnd, state, geom.x, geom.y, geom.w, geom.h, dpi, light, docked,
+                    );
+                }
+            } else if wparam == TIMER_BREATHE {
+                if !has_charging_ring(state) || unsafe { IsWindowVisible(hwnd) } == 0 {
+                    state.charge_breath_epoch = None;
+                    unsafe {
+                        KillTimer(hwnd, TIMER_BREATHE);
+                    }
+                    return 0;
+                }
+                if state.fill_transitions.is_empty()
+                    && let Some(geom) = state.last_geom
                     && geom.w > 0
                     && geom.h > 0
                 {

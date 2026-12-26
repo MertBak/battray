@@ -1,6 +1,13 @@
 use std::time::{Duration, Instant};
 
 const DURATION: Duration = Duration::from_millis(240);
+pub(super) const BREATHE_PERIOD_SECS: f32 = 2.8;
+
+pub(super) fn charge_breath_factor(epoch: Instant, now: Instant) -> f32 {
+    let secs = now.saturating_duration_since(epoch).as_secs_f32();
+    let phase = (secs / BREATHE_PERIOD_SECS) * std::f32::consts::TAU;
+    0.5 - 0.5 * phase.cos()
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct FillTransition {
@@ -48,5 +55,22 @@ mod tests {
         assert!(!next.finished(midway));
         assert_eq!(next.value(midway + DURATION), 10.0);
         assert!(next.finished(midway + DURATION));
+    }
+
+    #[test]
+    fn charge_breath_factor_oscillates_smoothly_between_zero_and_one() {
+        let epoch = Instant::now();
+        assert!(charge_breath_factor(epoch, epoch).abs() < 1e-4);
+        let peak = charge_breath_factor(
+            epoch,
+            epoch + Duration::from_secs_f32(BREATHE_PERIOD_SECS * 0.5),
+        );
+        assert!((peak - 1.0).abs() < 1e-4);
+        let end = charge_breath_factor(epoch, epoch + Duration::from_secs_f32(BREATHE_PERIOD_SECS));
+        assert!(end.abs() < 1e-4);
+        for i in 0..=28 {
+            let f = charge_breath_factor(epoch, epoch + Duration::from_millis(i * 100));
+            assert!((0.0..=1.0).contains(&f), "factor out of range: {f}");
+        }
     }
 }

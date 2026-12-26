@@ -1111,6 +1111,27 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
                 s,
             );
         }
+        if can_disconnect_bt(dev) {
+            let disc_rc = RECT {
+                left: card_rc.left + s(12),
+                right: card_rc.right - s(12),
+                top: button_top + s(26),
+                bottom: button_top + s(48),
+            };
+            detail_hits.push((disc_rc, idx, crate::tray::CMD_DISCONNECT_BT_DEVICE));
+            draw_pill_btn(
+                mem_dc,
+                &disc_rc,
+                s_tr.btn_disconnect,
+                false,
+                hover.amount(HoverTarget::CardDetail(
+                    idx,
+                    crate::tray::CMD_DISCONNECT_BT_DEVICE,
+                )),
+                theme,
+                s,
+            );
+        }
         if !ready {
             detail_hits.truncate(detail_begin);
         }

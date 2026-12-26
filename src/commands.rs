@@ -332,6 +332,40 @@ impl AppState {
                     self.toggle_device_polling(id);
                 }
             }
+            tray::CMD_DISCONNECT_BT_DEVICE => {
+                if let Some(id) = device_id {
+                    let (all_devs, _) = self.latest_all_devices();
+                    if let Some(dev) = all_devs.iter().find(|d| {
+                        d.id == id
+                            && d.connection == crate::model::ConnectionType::Bluetooth
+                            && !d.is_inactive()
+                    }) {
+                        let dev_id = dev.id.clone();
+                        let dev_name = dev.name.clone();
+                        let hwnd_raw = hwnd as usize;
+                        let _ = std::thread::Builder::new()
+                            .name("battray-bt-disc".to_owned())
+                            .spawn(move || {
+                                if crate::providers::bluetooth::disconnect_bt_by_id_or_name(
+                                    &dev_id, &dev_name,
+                                ) {
+                                    std::thread::sleep(std::time::Duration::from_millis(300));
+                                }
+                                let target = hwnd_raw as HWND;
+                                if unsafe { IsWindow(target) != 0 } {
+                                    unsafe {
+                                        PostMessageW(
+                                            target,
+                                            WM_APP_POPUP_COMMAND,
+                                            CMD_REFRESH as usize,
+                                            0,
+                                        );
+                                    }
+                                }
+                            });
+                    }
+                }
+            }
             CMD_UNPIN => {
                 self.config.pinned_device_id = None;
                 self.save_and_refresh();

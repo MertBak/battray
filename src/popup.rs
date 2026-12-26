@@ -1115,12 +1115,16 @@ impl Drop for PopupWindow {
     }
 }
 
+pub(super) fn can_disconnect_bt(device: &DeviceBattery) -> bool {
+    device.connection == crate::model::ConnectionType::Bluetooth && !device.is_inactive()
+}
+
 fn expanded_extra(device: &DeviceBattery) -> i32 {
     156 + if device.battery_parts.is_some() {
         20
     } else {
         0
-    }
+    } + if can_disconnect_bt(device) { 26 } else { 0 }
 }
 
 fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i32) {
@@ -2997,6 +3001,7 @@ mod tests {
                 ("style_ring", s.style_ring, 50),
                 ("pos_left", s.pos_left, 62),
                 ("pos_right", s.pos_right, 62),
+                ("btn_disconnect", s.btn_disconnect, 120),
             ] {
                 let width =
                     gdi_text_width(crate::font::DEFAULT_FACE, 11, FW_SEMIBOLD as i32, label);
