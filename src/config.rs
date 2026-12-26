@@ -263,6 +263,12 @@ pub fn normalize_taskbar_opacity(pct: u8) -> u8 {
     }
 }
 
+pub fn normalize_color_thresholds(red: u8, yellow: u8) -> (u8, u8) {
+    let red = red.clamp(5, 80);
+    let yellow = yellow.clamp(red.saturating_add(5).min(95), 95);
+    (red, yellow)
+}
+
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub poll_interval_secs: u64,
@@ -273,6 +279,8 @@ pub struct AppConfig {
     pub taskbar_tone: TaskbarTone,
     pub thin_ring_bar: bool,
     pub taskbar_opacity_pct: u8,
+    pub color_yellow_pct: u8,
+    pub color_red_pct: u8,
     pub ui_font: String,
     pub taskbar_pill_bg: bool,
     pub monochrome_bar: bool,
@@ -331,6 +339,8 @@ impl Default for AppConfig {
             taskbar_tone: TaskbarTone::Auto,
             thin_ring_bar: false,
             taskbar_opacity_pct: 100,
+            color_yellow_pct: 50,
+            color_red_pct: 20,
             ui_font: crate::font::DEFAULT_FACE.to_owned(),
             taskbar_pill_bg: true,
             monochrome_bar: false,
@@ -688,6 +698,16 @@ impl AppConfig {
                         cfg.taskbar_opacity_pct = normalize_taskbar_opacity(pct);
                     }
                 }
+                "color_yellow_pct" => {
+                    if let Ok(pct) = v.parse::<u8>() {
+                        cfg.color_yellow_pct = pct;
+                    }
+                }
+                "color_red_pct" => {
+                    if let Ok(pct) = v.parse::<u8>() {
+                        cfg.color_red_pct = pct;
+                    }
+                }
                 "auto_install_updates" => {
                     cfg.auto_install_updates = v == "1" || v.eq_ignore_ascii_case("true");
                 }
@@ -851,6 +871,9 @@ impl AppConfig {
                 }
             }
         }
+        let (red, yellow) = normalize_color_thresholds(cfg.color_red_pct, cfg.color_yellow_pct);
+        cfg.color_red_pct = red;
+        cfg.color_yellow_pct = yellow;
         let persistent = crate::model::is_persistent_device_id;
         cfg.hidden_devices.retain(|id| persistent(id));
         cfg.device_aliases.retain(|id, _| persistent(id));
@@ -892,6 +915,9 @@ impl AppConfig {
             "taskbar_opacity_pct={}\n",
             normalize_taskbar_opacity(self.taskbar_opacity_pct)
         ));
+        let (cr, cy) = normalize_color_thresholds(self.color_red_pct, self.color_yellow_pct);
+        out.push_str(&format!("color_yellow_pct={cy}\n"));
+        out.push_str(&format!("color_red_pct={cr}\n"));
         out.push_str(&format!("ui_font={}\n", self.ui_font));
         out.push_str(&format!(
             "taskbar_pill_bg={}\n",
@@ -1990,6 +2016,8 @@ mod tests {
         let mut cfg = AppConfig {
             thin_ring_bar: true,
             taskbar_opacity_pct: 75,
+            color_yellow_pct: 60,
+            color_red_pct: 30,
             auto_install_updates: true,
             ..AppConfig::default()
         };
@@ -2002,6 +2030,10 @@ mod tests {
         let parsed = AppConfig::parse_ini(&ini);
         assert!(parsed.thin_ring_bar);
         assert_eq!(parsed.taskbar_opacity_pct, 75);
+        assert_eq!(parsed.color_yellow_pct, 60);
+        assert_eq!(parsed.color_red_pct, 30);
+        assert_eq!(normalize_color_thresholds(50, 40), (50, 55));
+        assert_eq!(normalize_color_thresholds(0, 100), (5, 95));
         assert_eq!(normalize_taskbar_opacity(40), 50);
         assert_eq!(normalize_taskbar_opacity(70), 75);
         assert_eq!(normalize_taskbar_opacity(95), 100);

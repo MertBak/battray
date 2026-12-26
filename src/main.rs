@@ -868,6 +868,7 @@ fn main() {
     let was_initialized = config.autostart_initialized;
     ensure_default_autostart(&mut config);
     set_lang_pref(config.language);
+    icon::set_battery_color_thresholds(config.color_red_pct, config.color_yellow_pct);
 
     let shared = PollControl::new_shared(&config);
 

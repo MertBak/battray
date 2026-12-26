@@ -79,7 +79,21 @@ impl Rgba {
     }
 }
 
-pub fn battery_bar_rgb(percent: Option<u8>, status: ChargeStatus) -> (u8, u8, u8) {
+static COLOR_RED_PCT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(20);
+static COLOR_YELLOW_PCT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(50);
+
+pub fn set_battery_color_thresholds(red_pct: u8, yellow_pct: u8) {
+    let (red, yellow) = crate::config::normalize_color_thresholds(red_pct, yellow_pct);
+    COLOR_RED_PCT.store(red, std::sync::atomic::Ordering::Relaxed);
+    COLOR_YELLOW_PCT.store(yellow, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn battery_bar_rgb_with_thresholds(
+    percent: Option<u8>,
+    status: ChargeStatus,
+    red_pct: u8,
+    yellow_pct: u8,
+) -> (u8, u8, u8) {
     match status {
         ChargeStatus::Charging => (56, 189, 248), // Sky blue
         ChargeStatus::Full => (52, 211, 153),     // Emerald
@@ -87,12 +101,21 @@ pub fn battery_bar_rgb(percent: Option<u8>, status: ChargeStatus) -> (u8, u8, u8
             (148, 163, 184)
         } // Slate gray
         _ => match percent {
-            Some(p) if p <= 20 => (239, 68, 68),  // Vibrant Red
-            Some(p) if p <= 49 => (245, 158, 11), // Warm Amber
-            Some(_) => (34, 197, 94),             // Crisp Green
+            Some(p) if p <= red_pct => (239, 68, 68),    // Vibrant Red
+            Some(p) if p < yellow_pct => (245, 158, 11), // Warm Amber
+            Some(_) => (34, 197, 94),                    // Crisp Green
             None => (148, 163, 184),
         },
     }
+}
+
+pub fn battery_bar_rgb(percent: Option<u8>, status: ChargeStatus) -> (u8, u8, u8) {
+    battery_bar_rgb_with_thresholds(
+        percent,
+        status,
+        COLOR_RED_PCT.load(std::sync::atomic::Ordering::Relaxed),
+        COLOR_YELLOW_PCT.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 pub fn kind_accent_rgb(kind: DeviceKind) -> (u8, u8, u8) {
@@ -383,5 +406,33 @@ fn build_hicon_from_grid(grid: &Grid16, size: i32) -> HICON {
         }
 
         hicon
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn battery_color_thresholds_respect_custom_boundaries() {
+        let red = (239, 68, 68);
+        let amber = (245, 158, 11);
+        let green = (34, 197, 94);
+        assert_eq!(
+            battery_bar_rgb_with_thresholds(Some(25), ChargeStatus::Discharging, 20, 50),
+            amber
+        );
+        assert_eq!(
+            battery_bar_rgb_with_thresholds(Some(25), ChargeStatus::Discharging, 30, 60),
+            red
+        );
+        assert_eq!(
+            battery_bar_rgb_with_thresholds(Some(45), ChargeStatus::Discharging, 15, 40),
+            green
+        );
+        assert_eq!(
+            battery_bar_rgb_with_thresholds(Some(45), ChargeStatus::Discharging, 20, 50),
+            amber
+        );
     }
 }

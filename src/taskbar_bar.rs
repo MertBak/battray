@@ -109,6 +109,8 @@ struct BarAppearance {
     brand_colors: bool,
     thin_ring: bool,
     bar_opacity_pct: u8,
+    color_red_pct: u8,
+    color_yellow_pct: u8,
     low_thresh: u8,
     position: TaskbarPosition,
     offset_px: i32,
@@ -129,6 +131,8 @@ struct BarState {
     brand_colors: bool,
     thin_ring: bool,
     bar_opacity_pct: u8,
+    color_red_pct: u8,
+    color_yellow_pct: u8,
     low_battery_threshold: u8,
     device_thresholds: HashMap<String, u8>,
     position: TaskbarPosition,
@@ -278,6 +282,8 @@ impl TaskbarWidget {
                 taskbar_tone: TaskbarTone::Auto,
                 thin_ring: false,
                 bar_opacity_pct: 100,
+                color_red_pct: 20,
+                color_yellow_pct: 50,
                 ui_font: crate::font::DEFAULT_FACE.to_owned(),
                 effective_scale: 1.0,
                 has_backdrop: true,
@@ -400,6 +406,12 @@ impl TaskbarWidget {
             st.thin_ring = config.thin_ring_bar;
             st.bar_opacity_pct =
                 crate::config::normalize_taskbar_opacity(config.taskbar_opacity_pct);
+            let (cr, cy) = crate::config::normalize_color_thresholds(
+                config.color_red_pct,
+                config.color_yellow_pct,
+            );
+            st.color_red_pct = cr;
+            st.color_yellow_pct = cy;
             st.ui_font = effective_font;
             st.pill_bg = config.taskbar_pill_bg;
             st.glass_effect = config.glass_effect;
@@ -1051,6 +1063,8 @@ impl TaskbarWidget {
                     brand_colors: st.brand_colors,
                     thin_ring: st.thin_ring,
                     bar_opacity_pct: st.bar_opacity_pct,
+                    color_red_pct: st.color_red_pct,
+                    color_yellow_pct: st.color_yellow_pct,
                     low_thresh: st.low_battery_threshold,
                     position: st.position,
                     offset_px: st.offset_px,

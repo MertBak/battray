@@ -584,6 +584,35 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
+        // Battery Color Thresholds row (40/15, 50/20, 60/30)
+        let (cy, cr) = (state.config.color_yellow_pct, state.config.color_red_pct);
+        y = ctx.draw_pill_row(
+            y,
+            28,
+            s_tr.color_levels_label,
+            174,
+            &[
+                (
+                    crate::tray::CMD_COLOR_LEVELS_60_30,
+                    cy == 60 && cr == 30,
+                    "60/30",
+                    50,
+                ),
+                (
+                    crate::tray::CMD_COLOR_LEVELS_50_20,
+                    cy == 50 && cr == 20,
+                    "50/20",
+                    50,
+                ),
+                (
+                    crate::tray::CMD_COLOR_LEVELS_40_15,
+                    cy == 40 && cr == 15,
+                    "40/15",
+                    50,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
         // Theme row (Auto / Dark / Light / OLED)
         y = ctx.draw_pill_row(
             y,

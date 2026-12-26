@@ -1185,7 +1185,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
         s(34)
     };
     match state.settings_tab {
-        SettingsTab::Appearance => s(916) + extra_mon,
+        SettingsTab::Appearance => s(948) + extra_mon,
         SettingsTab::Notifications => s(418),
         SettingsTab::System => s(652) + extra_hidden,
     }

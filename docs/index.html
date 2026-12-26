@@ -135,6 +135,86 @@
     .demo-controls select { width: 100%; font: inherit; padding: 8px; border: 1px solid var(--border); color: var(--text); background: #121a28; border-radius: 8px; }
     .demo-controls input { width: 100%; accent-color: var(--accent); }
     .demo-caption { color: var(--muted); font-size: .85rem; margin-bottom: 14px; }
+    .compat-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .compat-search {
+      flex: 1 1 260px;
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #090d16;
+      color: var(--text);
+      font: inherit;
+      font-size: 0.95rem;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .compat-search:focus { border-color: var(--accent); }
+    .compat-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+    .compat-pill {
+      padding: 7px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--muted);
+      font: inherit;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s, background-color 0.15s;
+    }
+    .compat-pill:hover { border-color: var(--border-hover); color: var(--text); }
+    .compat-pill[aria-pressed="true"] {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: var(--accent);
+      color: var(--text);
+    }
+    .compat-meta { font-size: 0.86rem; color: var(--muted); margin-bottom: 14px; }
+    .compat-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .compat-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: grid;
+      gap: 6px;
+    }
+    .compat-card h3 { font-size: 0.98rem; margin: 0; }
+    .compat-card p { font-size: 0.85rem; color: var(--muted); margin: 0; line-height: 1.45; }
+    .compat-badges { display: flex; flex-wrap: wrap; gap: 5px; }
+    .compat-badge {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      background: rgba(56, 189, 248, 0.08);
+      color: var(--accent);
+    }
+    .compat-badge.cat {
+      border-color: rgba(148, 163, 184, 0.25);
+      background: rgba(148, 163, 184, 0.08);
+      color: var(--muted);
+    }
+    .compat-empty {
+      background: var(--bg-card);
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+      padding: 20px;
+      display: grid;
+      gap: 10px;
+      justify-items: start;
+    }
+    .compat-empty p { color: var(--muted); font-size: 0.9rem; margin: 0; }
     @media (max-width: 650px) { .demo { grid-template-columns: 1fr; } .demo-screen { min-height: 250px; } header { flex-wrap: wrap; gap: 12px; } nav { flex-wrap: wrap; gap: 12px; } }
     @media (prefers-reduced-motion: reduce) { .demo-fill, .btn, .card { transition: none; } .btn:hover { transform: none; } }
     .metrics {
@@ -212,6 +292,7 @@
       </a>
       <nav>
         <a href="#features">Features</a>
+        <a href="#devices">Devices</a>
         <a href="#demo">Demo</a>
         <a href="#install">Install</a>
         <a href="https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md">Supported Devices</a>
@@ -279,6 +360,25 @@
             <p>Direct HID &amp; BLE telemetry for Razer, ASUS ROG, Logitech HID++, SteelSeries, Corsair, HyperX, Sony PlayStation, Xbox, MCHOSE, WLMouse, Keychron, Aula &amp; more.</p>
           </div>
         </div>
+      </section>
+
+      <section id="devices" aria-labelledby="devices-title">
+        <h2 id="devices-title">Is My Device Supported?</h2>
+        <p class="demo-caption">Search by brand, model, transport, or USB VID:PID (for example <code>G915</code>, <code>Viper</code>, <code>03F0</code>, <code>DualSense</code>, or <code>AirPods</code>).</p>
+        <div class="compat-bar">
+          <input id="compat-search" class="compat-search" type="search" placeholder="Search brand, model, or VID:PID..." aria-label="Search supported devices" />
+          <div class="compat-filters" id="compat-filters" role="group" aria-label="Filter by device category">
+            <button type="button" class="compat-pill" data-cat="All" aria-pressed="true">All</button>
+            <button type="button" class="compat-pill" data-cat="Mice" aria-pressed="false">Mice</button>
+            <button type="button" class="compat-pill" data-cat="Keyboards" aria-pressed="false">Keyboards</button>
+            <button type="button" class="compat-pill" data-cat="Headsets" aria-pressed="false">Headsets</button>
+            <button type="button" class="compat-pill" data-cat="Earbuds" aria-pressed="false">Earbuds</button>
+            <button type="button" class="compat-pill" data-cat="Controllers" aria-pressed="false">Controllers</button>
+            <button type="button" class="compat-pill" data-cat="System" aria-pressed="false">System</button>
+          </div>
+        </div>
+        <p id="compat-meta" class="compat-meta" aria-live="polite"></p>
+        <div id="compat-grid" class="compat-grid"></div>
       </section>
 
       <section id="demo" aria-labelledby="demo-title">
@@ -363,6 +463,113 @@ battray.exe --dump-hid</pre>
     demoLevel.addEventListener("input", updateDemo);
     demoState.addEventListener("change", updateDemo);
     demoEdge.addEventListener("change", updateDemo);
+
+    const COMPAT_DEVICES = [
+      { brand: "Razer", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Viper V2/V3 Pro, DeathAdder V2 X / V3 / V4 Pro, Basilisk V3 Pro / X HyperSpeed, Naga, Cobra Pro (1532)." },
+      { brand: "Razer", cat: "Keyboards", modes: ["2.4 GHz", "USB"], info: "BlackWidow V3 Pro / Mini, DeathStalker V2 Pro / TKL (1532)." },
+      { brand: "Razer", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "BlackShark (incl. V3 X), Barracuda (1532)." },
+      { brand: "Logitech HID++", cat: "Mice", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "G Pro X Superlight / 2, G305, G502 X, MX Master (Bolt / Unifying / Lightspeed, 046D)." },
+      { brand: "Logitech HID++", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "G915 / G915 X (sleep/wake & 0xB5 paired-slot check), MX Keys (046D)." },
+      { brand: "Logitech / ASTRO", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "G733, G Pro X 2, ASTRO A50 X / Gen 5 (046D:0B0B/0B1C)." },
+      { brand: "ASUS ROG", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Harpe Ace, Keris II Ace, Gladius III Wireless, Chakram, Omni Receiver (0B05:1ACE)." },
+      { brand: "ASUS ROG", cat: "Keyboards", modes: ["2.4 GHz", "USB"], info: "Azoth & Omni Receiver wireless keyboards (0B05)." },
+      { brand: "ASUS ROG", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "ROG Delta, Cetra (0B05)." },
+      { brand: "SteelSeries", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Arctis Nova Pro Wireless / X (1038:12E0/12E5/225D), Nova 3X (1038:226D), Nova 5 / 5X (2232/2253), Nova 7 / Gen 2." },
+      { brand: "SteelSeries", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Aerox 3/5/9 Wireless, Rival Wireless (1038)." },
+      { brand: "Corsair", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Void Pro / Elite, HS70 / HS80, Virtuoso (1B1C Bragi & Void HID)." },
+      { brand: "Corsair", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Dark Core, Sabre, Katar, M75 Wireless (1B1C)." },
+      { brand: "HyperX", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Cloud II Wireless, Cloud III / III S (03F0:06BE/02CC/05B7), Cloud Alpha 2, Flight, Stinger 2 (03F0:0D93)." },
+      { brand: "HyperX", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Pulsefire Haste / Haste 2 / Core (03F0), Pulsefire Dart (0951:16E1)." },
+      { brand: "JBL Quantum", cat: "Headsets", modes: ["2.4 GHz"], info: "Quantum 350 / 360 / 610 / 800 / 810 / 910 (0ECB:206B/2115/205C/203E/2069/2088)." },
+      { brand: "Audeze / AKG", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Audeze Maxwell / Maxwell 2 (3329:4B18-4B29/4B1A/4B1E), AKG N9 Hybrid (0ECB:20D9)." },
+      { brand: "Jabra / Alienware", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Jabra Link 380 / 390, Evolve3 75 (0B0E), Alienware AW920H (413C:A515)." },
+      { brand: "Sony PlayStation", cat: "Controllers", modes: ["USB", "Bluetooth"], info: "DualSense (054C:0CE6), DualSense Edge, DualShock 4." },
+      { brand: "Sony PULSE / Audio", cat: "Earbuds", modes: ["2.4 GHz", "Bluetooth"], info: "PULSE Explore (054C:0ECC), WH / WF / LinkBuds / MDR (RFCOMM MDR v1/v2)." },
+      { brand: "Xbox", cat: "Controllers", modes: ["2.4 GHz", "Bluetooth"], info: "Xbox Series & Xbox One Wireless Controllers (XInput)." },
+      { brand: "Nintendo Switch", cat: "Controllers", modes: ["USB", "Bluetooth"], info: "Switch Pro Controller (057E:2009)." },
+      { brand: "8BitDo", cat: "Controllers", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Ultimate / Ultimate 2 (2DC8:310B), Pro, SN30 / SF30 (D-input & Bluetooth)." },
+      { brand: "GameSir / Flydigi", cat: "Controllers", modes: ["2.4 GHz", "USB"], info: "G7 Pro 8K, Cyclone 2 (3537:100B), Super Nova / Tarantula Pro (SAPJoy), Flydigi (37D7)." },
+      { brand: "CompX / Aurora OEM", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Lamzu, Pulsar (X2/X3/Xlite/Feinmann), WLMouse (36A7), MCHOSE (352D/5253), ATK / VXE / VGN, Ninjutso, Scyrox, Zaopin, Darmoshark, Incott, Hitscan, Glorious." },
+      { brand: "AULA / Attack Shark", cat: "Mice", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "AULA SC900 Pro (093A:522C/622C), Attack Shark X11 / X6 (1D57:FA60/FA55), Inphic IN10 (FA65), DARKRIM, Machenike L7 Mix." },
+      { brand: "VAXEE / EWEADN / RK", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "VAXEE / ZYGEN (3057), EWEADN S7/S9 & Royal Kludge M3 (372E), NZXT Lift Elite (1E71), ROCCAT Kone / Syn (1E7D)." },
+      { brand: "Finalmouse / Waizowl", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Finalmouse ULX (361D), Waizowl OGM Pro V2 (1915:0728/07A0), Endgame Gear (3367), Rapoo VT (24AE), Redragon M915 (25A7)." },
+      { brand: "MCHOSE / XIBERIA / Dark Project", cat: "Headsets", modes: ["2.4 GHz"], info: "MCHOSE V9 / V9 Turbo / S9 / G9 / X9 (3837), XIBERIA K03S / K05S (36F9:C001), AULA A7Pro, Dark Project HS5 V2 (10D6:B011), Fractal Scape (36BC)." },
+      { brand: "Keychron / NuPhy / Wobkey", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Keychron Q/K Max, HE, M1-M7 (3434), NuPhy (19F5), Wobkey Rainy75 (320F:5088), 8BitDo Retro 87 (2DC8:2028/202E)." },
+      { brand: "Akko / MonsGeek / SONiX", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Akko, MonsGeek, EPOMAKER (3151), AULA F75/F87, AJAZZ, CHERRY MX 3.0S/LP (046A), Lofree Flow2 (388D:0002), SONiX FF60." },
+      { brand: "Apple / Galaxy Buds / Nothing", cat: "Earbuds", modes: ["Bluetooth"], info: "AirPods, Beats, Samsung Galaxy Buds (RFCOMM), Nothing Ear / CMF Buds (NT Link), Apple Magic Mouse / Keyboard / Trackpad." },
+      { brand: "Generic BLE GATT & HID", cat: "System", modes: ["BLE GATT", "Bluetooth", "USB"], info: "Any Bluetooth LE device exposing Battery Service 0x180F / 0x2A19, Windows PnP battery property, or standard HID Battery Strength (06:20 / 85:64)." },
+      { brand: "Laptop / UPS / Phone Link", cat: "System", modes: ["Internal", "USB", "Phone Link"], info: "Internal laptop batteries, USB HID UPS units (0x84/0x85), and Android via Windows Phone Link (optional in Settings)." }
+    ];
+
+    let activeCat = "All";
+    const compatSearch = document.getElementById("compat-search");
+    const compatGrid = document.getElementById("compat-grid");
+    const compatMeta = document.getElementById("compat-meta");
+    const compatFilters = document.getElementById("compat-filters");
+
+    function renderCompat() {
+      const q = (compatSearch.value || "").trim().toLowerCase();
+      const tokens = q ? q.split(/\s+/) : [];
+      const matches = COMPAT_DEVICES.filter(d => {
+        if (activeCat !== "All" && d.cat !== activeCat) return false;
+        if (!tokens.length) return true;
+        const hay = (d.brand + " " + d.cat + " " + d.modes.join(" ") + " " + d.info).toLowerCase();
+        return tokens.every(tok => hay.includes(tok));
+      });
+      compatMeta.textContent = `Showing ${matches.length} of ${COMPAT_DEVICES.length} device families` + (q ? ` matching "${q}"` : "") + ".";
+      compatGrid.textContent = "";
+      if (!matches.length) {
+        const empty = document.createElement("div");
+        empty.className = "compat-empty";
+        const p = document.createElement("p");
+        p.textContent = "No direct match in the list above. Standard Bluetooth LE devices (GATT Battery Service) and custom HID profiles (custom-devices.ini) may still work out of the box.";
+        const link = document.createElement("a");
+        link.className = "btn btn-primary";
+        const raw = (compatSearch.value || "").trim();
+        link.href = "https://github.com/MertBak/battray/issues/new?template=device_request.yml&title=" + encodeURIComponent("[Device]: " + raw);
+        link.textContent = raw ? `Request support for "${raw}"` : "Request Device Support";
+        empty.appendChild(p);
+        empty.appendChild(link);
+        compatGrid.appendChild(empty);
+        return;
+      }
+      for (const d of matches) {
+        const card = document.createElement("div");
+        card.className = "compat-card";
+        const h3 = document.createElement("h3");
+        h3.textContent = d.brand;
+        const badges = document.createElement("div");
+        badges.className = "compat-badges";
+        const cat = document.createElement("span");
+        cat.className = "compat-badge cat";
+        cat.textContent = d.cat;
+        badges.appendChild(cat);
+        for (const m of d.modes) {
+          const b = document.createElement("span");
+          b.className = "compat-badge";
+          b.textContent = m;
+          badges.appendChild(b);
+        }
+        const p = document.createElement("p");
+        p.textContent = d.info;
+        card.appendChild(h3);
+        card.appendChild(badges);
+        card.appendChild(p);
+        compatGrid.appendChild(card);
+      }
+    }
+
+    compatSearch.addEventListener("input", renderCompat);
+    compatFilters.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-cat]");
+      if (!btn) return;
+      activeCat = btn.dataset.cat;
+      for (const el of compatFilters.querySelectorAll("button[data-cat]")) {
+        el.setAttribute("aria-pressed", el === btn ? "true" : "false");
+      }
+      renderCompat();
+    });
+    renderCompat();
 
     fetch("https://api.github.com/repos/MertBak/battray/releases/latest")
       .then(r => r.ok ? r.json() : null)

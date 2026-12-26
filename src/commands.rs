@@ -52,6 +52,19 @@ impl AppState {
                 };
                 self.save_and_refresh();
             }
+            tray::CMD_COLOR_LEVELS_40_15
+            | tray::CMD_COLOR_LEVELS_50_20
+            | tray::CMD_COLOR_LEVELS_60_30 => {
+                let (yellow, red) = match cmd {
+                    tray::CMD_COLOR_LEVELS_40_15 => (40, 15),
+                    tray::CMD_COLOR_LEVELS_60_30 => (60, 30),
+                    _ => (50, 20),
+                };
+                self.config.color_yellow_pct = yellow;
+                self.config.color_red_pct = red;
+                icon::set_battery_color_thresholds(red, yellow);
+                self.save_and_refresh();
+            }
             CMD_TOGGLE_MONOCHROME => {
                 self.config.monochrome_bar = !self.config.monochrome_bar;
                 if self.config.monochrome_bar {
@@ -722,6 +735,7 @@ impl AppState {
         }
         self.config = imported;
         set_lang_pref(self.config.language);
+        icon::set_battery_color_thresholds(self.config.color_red_pct, self.config.color_yellow_pct);
         self.set_hotkey_registration(hwnd, self.config.global_hotkey_enabled);
         self.sync_poll_control(true);
         self.apply_latest_to_ui();
