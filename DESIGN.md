@@ -1,46 +1,40 @@
 # BatTray Design Specification
 
 ## Design Read
-BatTray is a **Windows-native hardware telemetry instrument** written in pure Rust + `windows-sys` (Win32, GDI, DWM). Both its website (`docs/index.html`) and its native desktop UI (popup flyout and Settings) should feel like a calm, precise system utility — quiet at rest, dense when inspecting a device, and never styled like a generic SaaS landing page.
+BatTray is a **Swiss / Hardware Instrument** (Braun / Teenage Engineering discipline) written in pure Rust + `windows-sys` (Win32, GDI, DWM). Zero nested rounded card soup, zero cyan pill walls, zero decorative glow. Every pixel serves hardware telemetry.
 
 ## Dials
-- **`ENERGY: 2`** — Composed utility. Low visual noise, crisp 1px structural borders, restrained contrast.
-- **`RHYTHM: 3`** — Deliberate density variation. Active devices get full telemetry cards (`92px`); inactive devices (`Sleeping`, `Disconnected`, `Paused`) collapse to compact rows (`56px`). The website alternates between asymmetric split hero, hairline spec strip, split capabilities, interactive workbench, searchable directory, and flat install panels.
-- **`MOTION: 2`** — Purposeful motion only. DWM VSync flyout slide, smooth card expand/collapse, hover blend, and charging progress shimmer. Respects reduced-motion / Windows animation preferences. Zero decorative floating or idle pulse loops.
+- **`ENERGY: 2`** — Calm, matte, industrial precision. High contrast typography and crisp 1px hairlines.
+- **`RHYTHM: 3`** — Strict structural contrast: full-bleed `92px` active telemetry rows with a 20-segment discrete meter vs. quiet `56px` inactive rows.
+- **`MOTION: 2`** — Purposeful motion only: DWM VSync flyout slide, expand/collapse, hover wash, charging sweep, and ring breath.
 
-## Palette (Light & Dark Parity)
-Both themes are first-class citizens. Dark mode must never be forced without a full light mode equivalent.
+## Palette (95% Monochrome + 1 Signal Accent)
+Both themes are first-class citizens. Active controls use **inverted monochrome ink**, never saturated pill floods.
 
-| Token | Dark | Light | Usage |
+| Token | Dark (Matte Carbon) | Light (Warm Alabaster) | OLED |
 | --- | --- | --- | --- |
-| Canvas (`--bg`) | `#111318` | `#f6f7fa` | Page background / flyout backdrop |
-| Surface (`--surface`) | `#191c24` | `#ffffff` | Cards, panels, recessed blocks |
-| Elevated (`--elevated`) | `#212530` | `#edf0f6` | Hover state, controls, inactive chip fill |
-| Border (`--border`) | `rgba(255, 255, 255, 0.09)` | `#d9dee8` | Hairlines, structural 1px outlines |
-| Text Primary | `#eef1f6` | `#14171f` | Headings, device names, primary values |
-| Text Secondary | `#a3acb9` | `#4b5565` | Body copy, subtitles, descriptions |
-| Text Muted | `#788296` | `#6b7280` | Metadata, inactive labels, section headers |
-| Accent | `#38bdf8` | `#0284c7` | Active controls, pinned stripe, charging state |
+| Canvas (`bg`) | `#0F0F11` | `#F4F3EF` | `#050506` |
+| Surface / Detail Band (`card_bg`) | `#151518` | `#ECEAE3` | `#0D0D10` |
+| Hover Wash (`card_hover`) | `#1D1D21` | `#E5E3DB` | `#16161A` |
+| Hairline (`divider`) | `#26262B` | `#D6D3C9` | `#1E1E24` |
+| Strong Rule (`card_border`) | `#323238` | `#C7C3B7` | `#282830` |
+| Primary Ink | `#F3F2EE` | `#141413` | `#F3F2EE` |
+| Secondary Ink | `#9A9891` | `#595750` | `#9A9891` |
+| Muted Ink | `#63625D` | `#858278` | `#63625D` |
+| Meter Track (`track_bg`) | `#242429` | `#DDDAD0` | `#1E1E24` |
+| Active Keycap (`pill_active_bg/fg`) | `#F3F2EE` / `#0F0F11` | `#141413` / `#F4F3EF` | `#F3F2EE` / `#050506` |
+| Signal Accent (`accent`) | `#E8501A` | `#D4400E` | `#E8501A` |
 
-Semantic battery colors are **data-only** (never decorative):
-- Healthy / Full: `#22c55e` (dark) / `#16a34a` (light)
-- Caution / Moderate: `#eab308` (dark) / `#ca8a04` (light)
-- Low / Critical: `#f87171` (dark) / `#dc2626` (light)
+Semantic battery colors are **data-only** (segments, rings, status dots — never chrome fills):
+- Healthy / Full: `#22C55E` (dark) / `#16A34A` (light)
+- Caution: `#EAB308` (dark) / `#CA8A04` (light)
+- Low / Critical: `#EF4444` (dark) / `#DC2626` (light)
 
-## Typography
-- **UI & Prose**: `"Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif`
-- **Technical / Monospace**: `"Cascadia Code", "Consolas", ui-monospace, monospace` for USB `VID:PID` identifiers, CLI flags, release tags, and checksums.
-- **Numerals**: `font-variant-numeric: tabular-nums` on all battery percentages, drain rates, and durations so values never jitter as numbers update.
-
-## Identity Motif
-A **horizontal telemetry bar** paired with a **right-aligned tabular readout** and a crisp **`3px` vertical left accent stripe** on pinned/focused items. Used consistently across the taskbar bar, native device cards, and interactive web workbench.
-
-## Anti-Slop Ruleset
-1. **No decorative radial orbs or glowing blobs (`R-01`)** — Flat tonal surfaces with clean 1px hairlines.
-2. **No marketing pill badge parked above `<h1>` (`R-09`)** — Release version belongs in plain release metadata alongside download links.
-3. **No uniform 6-card feature grid (`R-14`)** — Use asymmetric architectural blocks and numbered hairline-divided rows.
-4. **No pill-everything chrome (`R-11`)** — Use `4px`–`10px` structural radii for cards, tags, buttons, and inputs; reserve full rounding for toggles and battery bars.
-5. **No generic AI buzzwords or fabricated metrics (`R-16`, `C-5`)** — Report only verifiable measurements (`~1.16 MiB` binary, `11` languages, `0` extra crates).
-6. **Full Light & Dark theme parity (`R-21`)** — Website follows `prefers-color-scheme` with a persisted manual toggle; native popup honors Windows theme, Light, Dark, OLED, and rustyfiles theme sync.
-7. **Quiet native cards at rest** — Inactive devices collapse to `56px` with muted styling; secondary quick-action icons (`✕`, `↑`, `↓`, `✎`) reveal on card hover or expansion while preserving full click targets.
-8. **Sectioned Settings rhythm** — Group Appearance, Notifications, and System controls under hairline-separated localized section headers instead of one flat uniform stack.
+## Structural Rules
+1. **No nested rounded card boxes:** Full-bleed edge-to-edge rows separated by crisp `1px` hairlines.
+2. **Bare vector icons directly on canvas:** No square icon containers or pastel badge fills.
+3. **20-segment discrete hardware meter:** Signature telemetry motif across popup, taskbar bar, and web demo.
+4. **3px architectural keycap radius:** Option buttons, tabs, and tactile slide switches use sharp industrial geometry.
+5. **Underline tabs in Settings:** Full-width 3-column tab bar with a `2px` signal accent underline beneath the active tab.
+6. **Custom hardware right-click menu:** Replaces legacy Win32 cascading submenus with inline monochrome checkboxes and vector chrome icons.
+7. **Monochrome active controls:** Active pills, language chips, and provider chips invert ink (`bg`/`text_primary`) — reserve International Signal Orange (`#E8501A` / `#D4400E`) for active tab underline, pinned stripe, active switch track, LED dot, and update indicator.

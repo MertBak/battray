@@ -26,13 +26,22 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
     fn draw_section_header(&self, canvas: &mut PopupCanvas<'_>, y_pos: i32, title: &str) -> i32 {
         let s = self.s;
         let theme = self.theme;
+        canvas.fill_rect(
+            &RECT {
+                left: 0,
+                top: y_pos,
+                right: self.w,
+                bottom: y_pos + 1,
+            },
+            theme.card_border,
+        );
         unsafe {
             SelectObject(canvas.hdc(), self.font_pill);
             let mut lbl_rc = RECT {
-                left: self.pad_x + s(2),
-                top: y_pos + s(4),
+                left: self.pad_x,
+                top: y_pos + s(6),
                 right: self.w - self.pad_x,
-                bottom: y_pos + s(20),
+                bottom: y_pos + s(23),
             };
             draw_text(
                 canvas.hdc(),
@@ -42,35 +51,28 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
         }
-        y_pos + s(22)
-    }
-
-    fn begin_group_panel(&self, canvas: &mut PopupCanvas<'_>, top: i32, height: i32) {
-        let s = self.s;
-        let rect = RECT {
-            left: self.pad_x,
-            top,
-            right: self.w - self.pad_x,
-            bottom: top + height,
-        };
-        draw_round_box(
-            canvas,
-            &rect,
-            s(8) as f32,
-            self.theme.card_bg,
-            Some(self.theme.card_border),
+        canvas.fill_rect(
+            &RECT {
+                left: 0,
+                top: y_pos + s(25),
+                right: self.w,
+                bottom: y_pos + s(26),
+            },
+            theme.divider,
         );
+        y_pos + s(26)
     }
 
     fn draw_row_divider(&self, canvas: &mut PopupCanvas<'_>, y_pos: i32) {
-        let s = self.s;
-        let rc = RECT {
-            left: self.pad_x + s(10),
-            top: y_pos,
-            right: self.w - self.pad_x - s(10),
-            bottom: y_pos + 1,
-        };
-        canvas.fill_rect(&rc, self.theme.divider);
+        canvas.fill_rect(
+            &RECT {
+                left: self.pad_x,
+                top: y_pos,
+                right: self.w - self.pad_x,
+                bottom: y_pos + 1,
+            },
+            self.theme.divider,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -92,9 +94,9 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
             self.draw_row_divider(canvas, y_pos);
         }
         let row_rc = RECT {
-            left: self.pad_x,
+            left: 0,
             top: y_pos,
-            right: self.w - self.pad_x,
+            right: self.w,
             bottom: y_pos + h,
         };
         let enabled = cmd_id != 0;
@@ -106,27 +108,20 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
             0.0
         };
         if enabled && hov > 0.004 {
-            let hrc = RECT {
-                left: row_rc.left + s(2),
-                top: row_rc.top + s(2),
-                right: row_rc.right - s(2),
-                bottom: row_rc.bottom - s(2),
-            };
-            draw_hover_box(
-                canvas,
-                &hrc,
-                s(6) as f32,
-                theme.card_bg,
-                theme.card_hover,
-                hov,
+            canvas.fill_rect(
+                &RECT {
+                    top: row_rc.top + 1,
+                    ..row_rc
+                },
+                blend_color(theme.bg, theme.card_hover, hov),
             );
         }
         unsafe {
             SelectObject(canvas.hdc(), self.font_row);
             let mut l_rc = RECT {
-                left: row_rc.left + s(10),
+                left: self.pad_x,
                 top: row_rc.top,
-                right: row_rc.right - s(56),
+                right: self.w - self.pad_x - s(48),
                 bottom: row_rc.bottom,
             };
             draw_text(
@@ -144,9 +139,9 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
         let sw_h = s(18);
         let sw_top = row_rc.top + (h - sw_h) / 2;
         let sw_rc = RECT {
-            left: row_rc.right - s(46),
+            left: self.w - self.pad_x - s(36),
             top: sw_top,
-            right: row_rc.right - s(10),
+            right: self.w - self.pad_x,
             bottom: sw_top + sw_h,
         };
         if enabled {
@@ -155,18 +150,27 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
             draw_round_box(
                 canvas,
                 &sw_rc,
-                sw_h as f32 * 0.5,
+                s(3) as f32,
                 theme.pill_bg,
                 Some(theme.card_border),
             );
-            let knob_r = ((sw_h - s(6)) as f32 * 0.5).max(s(4) as f32);
-            let kx = if is_on {
-                sw_rc.right as f32 - s(3) as f32 - knob_r
+            let pad = s(3);
+            let th = (sw_h - pad * 2).max(s(8));
+            let tx = if is_on {
+                sw_rc.right - pad - th
             } else {
-                sw_rc.left as f32 + s(3) as f32 + knob_r
+                sw_rc.left + pad
             };
-            let ky = (sw_rc.top + sw_rc.bottom) as f32 * 0.5;
-            canvas.fill_circle(kx, ky, knob_r, theme.text_muted);
+            canvas.fill_round_rect(
+                &RECT {
+                    left: tx,
+                    top: sw_rc.top + pad,
+                    right: tx + th,
+                    bottom: sw_rc.top + pad + th,
+                },
+                s(2) as f32,
+                theme.text_muted,
+            );
         }
         y_pos + h
     }
@@ -189,19 +193,13 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
         if divider {
             self.draw_row_divider(canvas, y_pos);
         }
-        let row_rc = RECT {
-            left: self.pad_x,
-            top: y_pos,
-            right: self.w - self.pad_x,
-            bottom: y_pos + h,
-        };
         unsafe {
             SelectObject(canvas.hdc(), self.font_row);
             let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: row_rc.right - s(label_right_inset),
-                bottom: row_rc.bottom,
+                left: self.pad_x,
+                top: y_pos,
+                right: self.w - self.pad_x - s(label_right_inset),
+                bottom: y_pos + h,
             };
             draw_text(
                 canvas.hdc(),
@@ -211,13 +209,13 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             SelectObject(canvas.hdc(), self.font_pill);
-            let mut rx = row_rc.right - s(10);
+            let mut rx = self.w - self.pad_x;
             for &(cmd, active, lbl, width) in pills {
                 let pr = RECT {
                     left: rx - s(width),
-                    top: row_rc.top + s(4),
+                    top: y_pos + s(4),
                     right: rx,
-                    bottom: row_rc.bottom - s(4),
+                    bottom: y_pos + h - s(4),
                 };
                 let idx = push_hit(hits, pr, cmd, false);
                 draw_pill_btn(
@@ -252,21 +250,15 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
         if divider {
             self.draw_row_divider(canvas, y_pos);
         }
-        let row_rc = RECT {
-            left: self.pad_x,
-            top: y_pos,
-            right: self.w - self.pad_x,
-            bottom: y_pos + h,
-        };
         unsafe {
             SelectObject(canvas.hdc(), self.font_pill);
-            let mut rx = row_rc.right - s(10);
+            let mut rx = self.w - self.pad_x;
             for &(cmd, lbl, width, hides_popup) in buttons {
                 let br = RECT {
                     left: rx - s(width),
-                    top: row_rc.top + s(4),
+                    top: y_pos + s(4),
                     right: rx,
-                    bottom: row_rc.bottom - s(4),
+                    bottom: y_pos + h - s(4),
                 };
                 let idx = push_hit(hits, br, cmd, hides_popup);
                 draw_pill_btn(
@@ -282,10 +274,10 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
             }
             SelectObject(canvas.hdc(), self.font_row);
             let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: (rx - s(2)).max(row_rc.left + s(10)),
-                bottom: row_rc.bottom,
+                left: self.pad_x,
+                top: y_pos,
+                right: (rx - s(2)).max(self.pad_x),
+                bottom: y_pos + h,
             };
             draw_text(
                 canvas.hdc(),
@@ -318,18 +310,12 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
         if divider {
             self.draw_row_divider(canvas, y_pos);
         }
-        let row_rc = RECT {
-            left: self.pad_x,
-            top: y_pos,
-            right: self.w - self.pad_x,
-            bottom: y_pos + h,
-        };
         let sw_h = s(18);
-        let sw_top = row_rc.top + (h - sw_h) / 2;
+        let sw_top = y_pos + (h - sw_h) / 2;
         let sw_rc = RECT {
-            left: row_rc.right - s(46),
+            left: self.w - self.pad_x - s(36),
             top: sw_top,
-            right: row_rc.right - s(10),
+            right: self.w - self.pad_x,
             bottom: sw_top + sw_h,
         };
         let sw_idx = push_hit(hits, sw_rc, toggle_cmd, false);
@@ -347,9 +333,9 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
             for &(cmd, val, width) in pills {
                 let pr = RECT {
                     left: rx - s(width),
-                    top: row_rc.top + s(6),
+                    top: y_pos + s(6),
                     right: rx,
-                    bottom: row_rc.bottom - s(6),
+                    bottom: y_pos + h - s(6),
                 };
                 let idx = push_hit(hits, pr, cmd, false);
                 draw_pill_btn(
@@ -365,10 +351,10 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
             }
             SelectObject(canvas.hdc(), self.font_row);
             let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
+                left: self.pad_x,
+                top: y_pos,
                 right: rx - s(4),
-                bottom: row_rc.bottom,
+                bottom: y_pos + h,
             };
             draw_text(
                 canvas.hdc(),
@@ -394,25 +380,32 @@ pub(super) unsafe fn paint_settings_view(
     unsafe {
         let ui_font =
             crate::rustyfiles_sync::effective_ui_font(&state.config.ui_font, !theme.light);
-        let font_title = create_ui_font(&ui_font, s(15), FW_SEMIBOLD as i32);
+        let font_title = create_ui_font(&ui_font, s(14), FW_SEMIBOLD as i32);
         let font_row = create_ui_font(&ui_font, s(13), FW_NORMAL as i32);
         let font_pill = create_ui_font(&ui_font, s(11), FW_SEMIBOLD as i32);
 
         let s_tr = tr();
         let hover_blend = state.hover_blend();
-        let pad_x = s(14);
-        let header_h = s(48);
+        let pad_x = s(16);
+        let header_h = s(46);
 
-        // Header: Vector back arrow + "Settings" + version tag
+        // Header: bare vector back arrow + title + version
         let bbtn = RECT {
-            left: pad_x,
-            top: s(10),
-            right: pad_x + s(28),
-            bottom: s(38),
+            left: pad_x - s(4),
+            top: s(9),
+            right: pad_x + s(24),
+            bottom: s(37),
         };
         state.back_rect = bbtn;
         let b_hov = hover_blend.amount(HoverTarget::BackBtn);
-        draw_hover_box(canvas, &bbtn, s(6) as f32, theme.bg, theme.btn_hover, b_hov);
+        draw_hover_box(
+            canvas,
+            &bbtn,
+            s(3) as f32,
+            theme.bg,
+            theme.card_hover,
+            b_hov,
+        );
         draw_chrome_icon(
             canvas,
             (bbtn.left + bbtn.right) as f32 * 0.5,
@@ -424,10 +417,10 @@ pub(super) unsafe fn paint_settings_view(
 
         let old_font = SelectObject(canvas.hdc(), font_title);
         let mut t_rc = RECT {
-            left: bbtn.right + s(8),
-            top: s(10),
+            left: bbtn.right + s(6),
+            top: s(9),
             right: w - s(70),
-            bottom: s(38),
+            bottom: s(37),
         };
         draw_text(
             canvas.hdc(),
@@ -440,9 +433,9 @@ pub(super) unsafe fn paint_settings_view(
         SelectObject(canvas.hdc(), font_pill);
         let mut v_rc = RECT {
             left: w - s(84),
-            top: s(10),
-            right: w - pad_x - s(2),
-            bottom: s(38),
+            top: s(9),
+            right: w - pad_x,
+            bottom: s(37),
         };
         draw_text(
             canvas.hdc(),
@@ -452,36 +445,23 @@ pub(super) unsafe fn paint_settings_view(
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
 
-        let div_rc = RECT {
-            left: pad_x,
-            top: header_h - 1,
-            right: w - pad_x,
-            bottom: header_h,
-        };
-        canvas.fill_rect(&div_rc, theme.divider);
+        canvas.fill_rect(
+            &RECT {
+                left: 0,
+                top: header_h - 1,
+                right: w,
+                bottom: header_h,
+            },
+            theme.divider,
+        );
 
         state.setting_hits.clear();
-        let mut y = header_h + s(8);
+        let mut y = header_h;
 
-        // Unified recessed segmented tab strip (elevated active tab, not neon cyan)
+        // Flat Swiss underline tab bar with 2px signal accent indicator
         {
-            let tab_container = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(28),
-            };
-            draw_round_box(
-                canvas,
-                &tab_container,
-                s(7) as f32,
-                theme.pill_bg,
-                Some(theme.card_border),
-            );
-            let inner_pad = s(3);
-            let tab_gap = s(2);
-            let inner_w = (tab_container.right - tab_container.left - inner_pad * 2).max(90);
-            let tab_w = (inner_w - tab_gap * 2) / 3;
+            let tab_h = s(32);
+            let tab_w = w / 3;
             SelectObject(canvas.hdc(), font_pill);
             for (i, (tab, lbl)) in [
                 (SettingsTab::Appearance, s_tr.tab_appearance),
@@ -491,37 +471,19 @@ pub(super) unsafe fn paint_settings_view(
             .into_iter()
             .enumerate()
             {
-                let left = tab_container.left + inner_pad + (i as i32) * (tab_w + tab_gap);
+                let left = (i as i32) * tab_w;
+                let right = if i == 2 { w } else { left + tab_w };
                 let tr = RECT {
                     left,
-                    top: tab_container.top + inner_pad,
-                    right: if i == 2 {
-                        tab_container.right - inner_pad
-                    } else {
-                        left + tab_w
-                    },
-                    bottom: tab_container.bottom - inner_pad,
+                    top: y,
+                    right,
+                    bottom: y + tab_h,
                 };
                 state.tab_rects[i] = tr;
                 let active = state.settings_tab == tab;
                 let hov = hover_blend.amount(HoverTarget::SettingsTab(tab));
-                if active {
-                    draw_round_box(
-                        canvas,
-                        &tr,
-                        s(5) as f32,
-                        theme.card_bg,
-                        Some(theme.card_border),
-                    );
-                } else if hov > 0.004 {
-                    draw_hover_box(
-                        canvas,
-                        &tr,
-                        s(5) as f32,
-                        theme.pill_bg,
-                        theme.card_hover,
-                        hov,
-                    );
+                if !active && hov > 0.004 {
+                    canvas.fill_rect(&tr, blend_color(theme.bg, theme.card_hover, hov));
                 }
                 let mut txt_rc = tr;
                 draw_text(
@@ -531,12 +493,32 @@ pub(super) unsafe fn paint_settings_view(
                     if active {
                         theme.text_primary
                     } else {
-                        blend_color(theme.text_secondary, theme.text_primary, hov)
+                        blend_color(theme.text_muted, theme.text_primary, hov)
                     },
                     DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
+                if active {
+                    canvas.fill_rect(
+                        &RECT {
+                            left: tr.left + s(12),
+                            top: tr.bottom - s(2),
+                            right: tr.right - s(12),
+                            bottom: tr.bottom,
+                        },
+                        theme.accent,
+                    );
+                }
             }
-            y += s(34);
+            y += tab_h;
+            canvas.fill_rect(
+                &RECT {
+                    left: 0,
+                    top: y - 1,
+                    right: w,
+                    bottom: y,
+                },
+                theme.card_border,
+            );
         }
 
         let body_top = y;
@@ -572,8 +554,8 @@ pub(super) unsafe fn paint_settings_view(
 
         let total_content_h = (content_bottom + state.scroll_y - body_top).max(1);
         if state.max_scroll_y > 0 {
-            let track_top = body_top + s(6);
-            let track_bot = (body_bottom - s(6)).max(track_top + s(24));
+            let track_top = body_top + s(4);
+            let track_bot = (body_bottom - s(4)).max(track_top + s(24));
             let track_h = (track_bot - track_top).max(s(24));
             let viewport_h = (body_bottom - body_top).max(1);
             let thumb_h = ((viewport_h as f32 / total_content_h as f32) * track_h as f32)
@@ -583,18 +565,19 @@ pub(super) unsafe fn paint_settings_view(
             let thumb_y = track_top
                 + ((state.scroll_y as f32 / state.max_scroll_y as f32) * travel as f32).round()
                     as i32;
-            let sb_rc = RECT {
-                left: w - s(6),
-                top: thumb_y,
-                right: w - s(3),
-                bottom: thumb_y + thumb_h,
-            };
-            draw_round_box(canvas, &sb_rc, s(3) as f32, theme.text_muted, None);
+            canvas.fill_rect(
+                &RECT {
+                    left: w - s(3),
+                    top: thumb_y,
+                    right: w - s(1),
+                    bottom: thumb_y + thumb_h,
+                },
+                theme.text_muted,
+            );
         }
         canvas.restore_clip(prev_clip);
         RestoreDC(canvas.hdc(), saved_dc);
 
-        // Keep hit boxes in the visible portion of the scrollable settings.
         for hit in &mut state.setting_hits {
             hit.rect.top = hit.rect.top.max(body_top);
             hit.rect.bottom = hit.rect.bottom.min(body_bottom);
@@ -634,13 +617,11 @@ unsafe fn paint_font_panel<S: Fn(i32) -> i32>(
     let s = ctx.s;
     let theme = ctx.theme;
     let rows = (crate::font::PRESETS.len() as i32 + 2) / 3;
-    let panel_h = 34 + rows * 29 + 7;
-    ctx.begin_group_panel(canvas, y, s(panel_h));
     unsafe {
         let preview_font = create_ui_font(crate::font::DEFAULT_FACE, s(12), FW_NORMAL as i32);
         SelectObject(canvas.hdc(), preview_font);
         let mut label = RECT {
-            left: ctx.pad_x + s(10),
+            left: ctx.pad_x,
             top: y + s(4),
             right: ctx.w - ctx.pad_x - s(76),
             bottom: y + s(30),
@@ -654,9 +635,9 @@ unsafe fn paint_font_panel<S: Fn(i32) -> i32>(
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
         let more = RECT {
-            left: ctx.w - ctx.pad_x - s(72),
+            left: ctx.w - ctx.pad_x - s(64),
             top: y + s(6),
-            right: ctx.w - ctx.pad_x - s(10),
+            right: ctx.w - ctx.pad_x,
             bottom: y + s(28),
         };
         let more_idx = push_hit(&mut state.setting_hits, more, CMD_FONT_CHOOSE, true);
@@ -672,13 +653,13 @@ unsafe fn paint_font_panel<S: Fn(i32) -> i32>(
         );
         SelectObject(canvas.hdc(), preview_font);
         let grid_y = y + s(34);
-        let gap = s(5);
-        let available = ctx.w - 2 * ctx.pad_x - s(20) - 2 * gap;
+        let gap = s(4);
+        let available = ctx.w - 2 * ctx.pad_x - 2 * gap;
         let cell_w = available / 3;
         for (index, face) in crate::font::PRESETS.iter().enumerate() {
             let col = (index % 3) as i32;
             let row = (index / 3) as i32;
-            let left = ctx.pad_x + s(10) + col * (cell_w + gap);
+            let left = ctx.pad_x + col * (cell_w + gap);
             let top = grid_y + row * s(29);
             let rect = RECT {
                 left,
@@ -701,7 +682,7 @@ unsafe fn paint_font_panel<S: Fn(i32) -> i32>(
         SelectObject(canvas.hdc(), ctx.font_row);
         DeleteObject(preview_font);
     }
-    y + s(panel_h + 6)
+    y + s(34 + rows * 29 + 8)
 }
 
 unsafe fn paint_taskbar_group<S: Fn(i32) -> i32>(
@@ -710,10 +691,8 @@ unsafe fn paint_taskbar_group<S: Fn(i32) -> i32>(
     state: &mut PopupState,
     y: i32,
 ) -> i32 {
-    let s = ctx.s;
     let s_tr = ctx.s_tr;
     let mut y = ctx.draw_section_header(canvas, y, s_tr.menu_taskbar_bar);
-    ctx.begin_group_panel(canvas, y, s(242));
     unsafe {
         y = ctx.draw_toggle_row(
             canvas,
@@ -744,7 +723,7 @@ unsafe fn paint_taskbar_group<S: Fn(i32) -> i32>(
             y,
             32,
             s_tr.style_label,
-            244,
+            234,
             true,
             &[
                 (
@@ -779,7 +758,7 @@ unsafe fn paint_taskbar_group<S: Fn(i32) -> i32>(
             y,
             30,
             s_tr.scale_label,
-            194,
+            184,
             true,
             &[
                 (
@@ -822,7 +801,7 @@ unsafe fn paint_taskbar_group<S: Fn(i32) -> i32>(
             y,
             30,
             s_tr.bar_opacity_label,
-            176,
+            166,
             true,
             &[
                 (crate::tray::CMD_OPACITY_100, op_pct == 100, &op100, 50),
@@ -847,7 +826,7 @@ unsafe fn paint_taskbar_group<S: Fn(i32) -> i32>(
             y,
             30,
             s_tr.color_levels_label,
-            176,
+            166,
             true,
             &[
                 (
@@ -885,14 +864,13 @@ unsafe fn paint_theme_group<S: Fn(i32) -> i32>(
     let s_tr = ctx.s_tr;
     let theme = ctx.theme;
     let mut y = ctx.draw_section_header(canvas, y, s_tr.theme_label);
-    ctx.begin_group_panel(canvas, y, s(216));
     unsafe {
         y = ctx.draw_pill_row(
             canvas,
             y,
             32,
             s_tr.theme_label,
-            226,
+            216,
             false,
             &[
                 (
@@ -927,7 +905,7 @@ unsafe fn paint_theme_group<S: Fn(i32) -> i32>(
             y,
             30,
             s_tr.taskbar_tone_label,
-            214,
+            204,
             true,
             &[
                 (
@@ -956,7 +934,7 @@ unsafe fn paint_theme_group<S: Fn(i32) -> i32>(
             y,
             32,
             s_tr.animations_label,
-            182,
+            172,
             true,
             &[
                 (
@@ -980,14 +958,14 @@ unsafe fn paint_theme_group<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-        // Accent swatches with anti-aliased circles + outer selection ring
+        // Accent swatches (crisp monochrome/signal dots)
         ctx.draw_row_divider(canvas, y);
         let row_h = s(32);
         SelectObject(canvas.hdc(), ctx.font_row);
         let mut l_rc = RECT {
-            left: ctx.pad_x + s(10),
+            left: ctx.pad_x,
             top: y,
-            right: ctx.pad_x + s(122),
+            right: ctx.pad_x + s(120),
             bottom: y + row_h,
         };
         draw_text(
@@ -998,7 +976,7 @@ unsafe fn paint_theme_group<S: Fn(i32) -> i32>(
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
         let d = s(18);
-        let mut rx = ctx.w - ctx.pad_x - s(10);
+        let mut rx = ctx.w - ctx.pad_x;
         let cy = (y + row_h / 2) as f32;
         for (cmd, apref) in [
             (CMD_ACCENT_ROSE, AccentPref::Rose),
@@ -1075,10 +1053,8 @@ unsafe fn paint_devices_filter_group<S: Fn(i32) -> i32>(
     state: &mut PopupState,
     y: i32,
 ) -> i32 {
-    let s = ctx.s;
     let s_tr = ctx.s_tr;
     let mut y = ctx.draw_section_header(canvas, y, s_tr.menu_devices);
-    ctx.begin_group_panel(canvas, y, s(90));
     unsafe {
         y = ctx.draw_toggle_row(
             canvas,
@@ -1123,29 +1099,13 @@ unsafe fn paint_position_group<S: Fn(i32) -> i32>(
     let s = ctx.s;
     let s_tr = ctx.s_tr;
     let mut y = ctx.draw_section_header(canvas, y, s_tr.pos_label);
-    let mon_row_h = if state.monitor_count > 1 {
-        let mcount = state
-            .monitor_count
-            .min((CMD_MONITOR_MAX - CMD_MONITOR_BASE + 1) as usize);
-        let total_pills = mcount + 1;
-        if total_pills > 8 {
-            88
-        } else if total_pills > 4 {
-            60
-        } else {
-            32
-        }
-    } else {
-        0
-    };
-    ctx.begin_group_panel(canvas, y, s(64 + mon_row_h));
     unsafe {
         y = ctx.draw_pill_row(
             canvas,
             y,
             32,
             s_tr.pos_label,
-            142,
+            132,
             false,
             &[
                 (
@@ -1174,7 +1134,7 @@ unsafe fn paint_position_group<S: Fn(i32) -> i32>(
             y,
             32,
             s_tr.offset_label,
-            214,
+            204,
             true,
             &[
                 (CMD_OFFSET_P50, false, "+50", 34),
@@ -1190,15 +1150,23 @@ unsafe fn paint_position_group<S: Fn(i32) -> i32>(
             let mcount = state
                 .monitor_count
                 .min((CMD_MONITOR_MAX - CMD_MONITOR_BASE + 1) as usize);
+            let total_pills = mcount + 1;
+            let mon_row_h = if total_pills > 8 {
+                88
+            } else if total_pills > 4 {
+                60
+            } else {
+                32
+            };
             let gap = s(4);
-            let right = ctx.w - ctx.pad_x - s(10);
-            let left = (ctx.pad_x + s(110)).min(right - s(96));
+            let right = ctx.w - ctx.pad_x;
+            let left = (ctx.pad_x + s(100)).min(right - s(96));
             let bw = (right - left - 3 * gap) / 4;
             SelectObject(canvas.hdc(), ctx.font_row);
             let mut l_rc = RECT {
-                left: ctx.pad_x + s(10),
+                left: ctx.pad_x,
                 top: y,
-                right: (left - s(6)).max(ctx.pad_x + s(10)),
+                right: (left - s(6)).max(ctx.pad_x),
                 bottom: y + s(32),
             };
             draw_text(
@@ -1270,7 +1238,6 @@ unsafe fn paint_notifications_tab<S: Fn(i32) -> i32>(
 ) -> i32 {
     let s = ctx.s;
     let s_tr = ctx.s_tr;
-    ctx.begin_group_panel(canvas, y, s(188));
     unsafe {
         y = ctx.draw_toggle_pct_row(
             canvas,
@@ -1347,8 +1314,16 @@ unsafe fn paint_notifications_tab<S: Fn(i32) -> i32>(
         );
     }
 
-    y += s(10);
-    ctx.begin_group_panel(canvas, y, s(64));
+    canvas.fill_rect(
+        &RECT {
+            left: 0,
+            top: y + s(6),
+            right: ctx.w,
+            bottom: y + s(7),
+        },
+        ctx.theme.card_border,
+    );
+    y += s(14);
     unsafe {
         let has_custom = !state.config.custom_sound_path.trim().is_empty();
         let sound_lbl = if has_custom {
@@ -1434,14 +1409,13 @@ unsafe fn paint_system_general_group<S: Fn(i32) -> i32>(
 ) -> i32 {
     let s = ctx.s;
     let s_tr = ctx.s_tr;
-    ctx.begin_group_panel(canvas, y, s(240));
     unsafe {
         y = ctx.draw_pill_row(
             canvas,
             y,
             32,
             s_tr.menu_interval,
-            204,
+            194,
             false,
             &[
                 (
@@ -1471,7 +1445,6 @@ unsafe fn paint_system_general_group<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-        // Language pills (2x6 grid: Auto + 11 languages)
         ctx.draw_row_divider(canvas, y);
         SelectObject(canvas.hdc(), ctx.font_pill);
         let langs = [
@@ -1489,14 +1462,14 @@ unsafe fn paint_system_general_group<S: Fn(i32) -> i32>(
             (CMD_LANG_ZH, LangPref::Zh, "ZH"),
         ];
         let cols = 6i32;
-        let inner_w = (ctx.w - 2 * ctx.pad_x - s(20)).max(100);
+        let inner_w = (ctx.w - 2 * ctx.pad_x).max(100);
         let gap = s(4);
         let pill_w = (inner_w - gap * (cols - 1)) / cols;
         let pill_h = s(22);
         for (slot, (cmd, pref, lbl)) in langs.into_iter().enumerate() {
             let col = slot as i32 % cols;
             let row = slot as i32 / cols;
-            let lx = ctx.pad_x + s(10) + col * (pill_w + gap);
+            let lx = ctx.pad_x + col * (pill_w + gap);
             let ly = y + s(5) + row * s(26);
             let pr = RECT {
                 left: lx,
@@ -1580,10 +1553,8 @@ unsafe fn paint_system_backup_group<S: Fn(i32) -> i32>(
     state: &mut PopupState,
     y: i32,
 ) -> i32 {
-    let s = ctx.s;
     let s_tr = ctx.s_tr;
     let mut y = ctx.draw_section_header(canvas, y, s_tr.backup_label);
-    ctx.begin_group_panel(canvas, y, s(94));
     unsafe {
         y = ctx.draw_toggle_row(
             canvas,
@@ -1634,7 +1605,6 @@ unsafe fn paint_system_providers_group<S: Fn(i32) -> i32>(
     let s = ctx.s;
     let s_tr = ctx.s_tr;
     let mut y = ctx.draw_section_header(canvas, y, s_tr.providers_label);
-    ctx.begin_group_panel(canvas, y, s(122));
     unsafe {
         y = ctx.draw_toggle_row(
             canvas,
@@ -1651,7 +1621,7 @@ unsafe fn paint_system_providers_group<S: Fn(i32) -> i32>(
             y,
             32,
             s_tr.bt_idle_label,
-            200,
+            190,
             true,
             &[
                 (
@@ -1681,18 +1651,17 @@ unsafe fn paint_system_providers_group<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-        // Provider toggle chips (2x4 grid)
         ctx.draw_row_divider(canvas, y);
         SelectObject(canvas.hdc(), ctx.font_pill);
         let cols = 4i32;
-        let inner_w = (ctx.w - 2 * ctx.pad_x - s(20)).max(100);
+        let inner_w = (ctx.w - 2 * ctx.pad_x).max(100);
         let gap = s(4);
         let pill_w = (inner_w - gap * (cols - 1)) / cols;
         let pill_h = s(22);
         for (i, (key, label)) in crate::config::PROVIDER_GROUPS.iter().enumerate() {
             let col = i as i32 % cols;
             let row = i as i32 / cols;
-            let lx = ctx.pad_x + s(10) + col * (pill_w + gap);
+            let lx = ctx.pad_x + col * (pill_w + gap);
             let ly = y + s(6) + row * s(26);
             let pr = RECT {
                 left: lx,
@@ -1722,8 +1691,7 @@ unsafe fn paint_system_providers_group<S: Fn(i32) -> i32>(
     }
 
     if !state.config.hidden_devices.is_empty() {
-        y += s(8);
-        ctx.begin_group_panel(canvas, y, s(32));
+        ctx.draw_row_divider(canvas, y);
         let hid_lbl = format!(
             "{}: {}",
             s_tr.hidden_devices_label,
@@ -1732,7 +1700,7 @@ unsafe fn paint_system_providers_group<S: Fn(i32) -> i32>(
         unsafe {
             y = ctx.draw_action_row(
                 canvas,
-                y,
+                y + s(4),
                 32,
                 &hid_lbl,
                 false,
@@ -1751,19 +1719,28 @@ unsafe fn paint_settings_footer<S: Fn(i32) -> i32>(
     state: &mut PopupState,
 ) {
     let s = ctx.s;
+    canvas.fill_rect(
+        &RECT {
+            left: 0,
+            top: h - s(44),
+            right: ctx.w,
+            bottom: h - s(43),
+        },
+        ctx.theme.card_border,
+    );
     let footer_gap = s(8);
     let rep_w = s(112);
     let rep_btn = RECT {
         left: ctx.pad_x,
-        top: h - s(40),
+        top: h - s(35),
         right: ctx.pad_x + rep_w,
-        bottom: h - s(10),
+        bottom: h - s(9),
     };
     let upd_btn = RECT {
         left: rep_btn.right + footer_gap,
-        top: h - s(40),
+        top: h - s(35),
         right: ctx.w - ctx.pad_x,
-        bottom: h - s(10),
+        bottom: h - s(9),
     };
     unsafe {
         SelectObject(canvas.hdc(), ctx.font_pill);

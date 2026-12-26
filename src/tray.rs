@@ -151,19 +151,14 @@ pub fn run_low_battery_command(template: &str, dev: &DeviceBattery, pct: u8) {
         .spawn();
 }
 
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_STATE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NIS_HIDDEN, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, HICON, MF_CHECKED,
-    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, SM_CXSMICON,
-    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_NULL,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON, SM_CXSMICON};
 
 use crate::config::{AppConfig, promote_unconfigured_tray_icons};
 use crate::i18n::{connection_label, format_charge_eta, format_eta, format_percent, tr};
@@ -521,7 +516,7 @@ impl TrayManager {
         }
     }
 
-    /// Clean, compact right-click menu; rich controls live inside the modern Fluent Settings flyout.
+    /// Custom Swiss / Hardware Instrument right-click menu.
     pub fn show_context_menu(
         &self,
         cfg: &AppConfig,
@@ -530,91 +525,14 @@ impl TrayManager {
         checking_updates: bool,
         installing_update: bool,
     ) -> u32 {
-        let s = tr();
-        unsafe {
-            let hmenu = CreatePopupMenu();
-            if hmenu.is_null() {
-                return 0;
-            }
-
-            let add_item = |menu, id: u32, label: &str, checked: bool| {
-                let w = to_wide(label);
-                let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
-                AppendMenuW(menu, flags, id as usize, w.as_ptr());
-            };
-
-            if installing_update {
-                let label = to_wide(s.menu_installing_update);
-                AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, label.as_ptr());
-                AppendMenuW(hmenu, MF_SEPARATOR, 0, null_mut());
-            } else if let Some(info) = available_update.filter(|_| !checking_updates) {
-                let label = format!("{} ({})", s.menu_update_available, info.tag);
-                add_item(hmenu, CMD_OPEN_UPDATE, &label, false);
-                AppendMenuW(hmenu, MF_SEPARATOR, 0, null_mut());
-            }
-
-            add_item(hmenu, CMD_REFRESH, s.menu_refresh, false);
-            if cfg.pinned_device_id.is_some() {
-                add_item(hmenu, CMD_UNPIN, s.menu_unpin, false);
-            }
-            add_item(hmenu, CMD_OPEN_SETTINGS, s.menu_settings, false);
-
-            // Simple 1-level Visible Devices submenu
-            let dev_sub = CreatePopupMenu();
-            if !dev_sub.is_null() {
-                if all_devices.is_empty() {
-                    let w = to_wide(s.menu_no_devices_item);
-                    AppendMenuW(dev_sub, MF_STRING | MF_GRAYED, 0, w.as_ptr());
-                } else {
-                    for (idx, d) in all_devices.iter().take(16).enumerate() {
-                        if !d.has_stable_identity() {
-                            let label = to_wide(&d.name);
-                            AppendMenuW(dev_sub, MF_STRING | MF_GRAYED, 0, label.as_ptr());
-                            continue;
-                        }
-                        let visible = !cfg.hidden_devices.contains(&d.id);
-                        add_item(
-                            dev_sub,
-                            CMD_TOGGLE_DEVICE_BASE + idx as u32,
-                            &d.name,
-                            visible,
-                        );
-                    }
-                }
-                let dev_label = to_wide(s.menu_devices);
-                if AppendMenuW(hmenu, MF_POPUP, dev_sub as usize, dev_label.as_ptr()) == 0 {
-                    DestroyMenu(dev_sub);
-                }
-            }
-
-            if installing_update {
-                // Top of the menu already shows grayed `menu_installing_update`.
-            } else if checking_updates {
-                let w = to_wide(s.menu_checking_updates);
-                AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, w.as_ptr());
-            } else {
-                add_item(hmenu, CMD_CHECK_UPDATES, s.menu_check_updates, false);
-            }
-
-            AppendMenuW(hmenu, MF_SEPARATOR, 0, null_mut());
-            add_item(hmenu, CMD_EXIT, s.menu_exit, false);
-
-            let mut pt = POINT { x: 0, y: 0 };
-            GetCursorPos(&mut pt);
-
-            SetForegroundWindow(self.hwnd);
-            let command = TrackPopupMenuEx(
-                hmenu,
-                TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
-                pt.x,
-                pt.y,
-                self.hwnd,
-                null_mut(),
-            );
-            PostMessageW(self.hwnd, WM_NULL, 0, 0);
-            DestroyMenu(hmenu);
-            command as u32
-        }
+        crate::popup::show_context_menu(
+            self.hwnd,
+            cfg,
+            all_devices,
+            available_update,
+            checking_updates,
+            installing_update,
+        )
     }
 
     pub fn remove_all(&mut self) {

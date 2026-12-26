@@ -775,7 +775,6 @@ fn resolve_chip_palette(
         battery_bar_rgb(dev.percent, dev.status)
     };
     let label = match dev.percent {
-        Some(p) if dev.is_charging() => format!("⚡{}", format_percent(p)),
         Some(p) => format_percent(p),
         None => "—".to_string(),
     };
@@ -793,9 +792,9 @@ fn resolve_chip_palette(
         }
     } else if dev.is_charging() && !state.monochrome {
         if light {
-            (2, 132, 199, 255)
+            (212, 64, 14, 255)
         } else {
-            (125, 211, 252, 255)
+            (232, 80, 26, 255)
         }
     } else if light {
         (24, 24, 28, 255)
@@ -820,7 +819,7 @@ fn resolve_chip_palette(
     } else if let Some((cr, cg, cb)) = brand {
         (cr, cg, cb, 255)
     } else if dev.is_charging() && !state.monochrome {
-        (56, 189, 248, 255)
+        (232, 80, 26, 255)
     } else if light {
         (28, 28, 34, 245)
     } else {
@@ -928,37 +927,39 @@ fn paint_battery_bar(
     bar_y0: f32,
     bar_x1: f32,
     bar_y1: f32,
-    bar_radius: f32,
+    _bar_radius: f32,
     light: bool,
     bar_rgb: (u8, u8, u8),
 ) {
+    // Segmented Swiss hardware meter matching the popup flyout.
+    const SEGMENTS: usize = 8;
+    let total_w = (bar_x1 - bar_x0).max(SEGMENTS as f32);
+    let gap = if total_w >= 26.0 { 1.5 } else { 1.0 };
+    let seg_w = ((total_w - gap * (SEGMENTS - 1) as f32) / SEGMENTS as f32).max(1.0);
+    let seg_r = ((bar_y1 - bar_y0) * 0.25).clamp(0.5, 1.2);
     let (tkr, tkg, tkb, tka) = if light {
         (0, 0, 0, 38)
     } else {
-        (255, 255, 255, 42)
+        (255, 255, 255, 40)
     };
-    canvas.fill_rounded_rect(
-        bar_x0, bar_y0, bar_x1, bar_y1, bar_radius, tkr, tkg, tkb, tka,
-    );
-    if let Some(p) = dev.percent {
-        let full_w = bar_x1 - bar_x0;
+    let filled = dev.percent.map_or(0, |p| {
         let level = state
             .fill_transitions
             .get(&dev.id)
             .map_or(f32::from(p), |t| t.value(frame_time));
-        let fill_w = (full_w * (level / 100.0)).max(3.0).min(full_w);
-        let (br, bg_c, bb) = bar_rgb;
-        canvas.fill_rounded_rect(
-            bar_x0,
-            bar_y0,
-            bar_x0 + fill_w,
-            bar_y1,
-            bar_radius,
-            br,
-            bg_c,
-            bb,
-            245,
-        );
+        let count = ((level / 100.0) * SEGMENTS as f32).round() as usize;
+        count.clamp(usize::from(p > 0), SEGMENTS)
+    });
+    let (br, bg_c, bb) = bar_rgb;
+    for i in 0..SEGMENTS {
+        let x0 = bar_x0 + i as f32 * (seg_w + gap);
+        let x1 = (x0 + seg_w).min(bar_x1);
+        let (r, g, b, a) = if i < filled {
+            (br, bg_c, bb, 245)
+        } else {
+            (tkr, tkg, tkb, tka)
+        };
+        canvas.fill_rounded_rect(x0, bar_y0, x1, bar_y1, seg_r, r, g, b, a);
     }
 }
 

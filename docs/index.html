@@ -51,72 +51,72 @@
   <style>
     :root {
       color-scheme: dark light;
-      --bg: #111318;
-      --surface: #191c24;
-      --elevated: #212530;
-      --code-bg: #0d0f14;
-      --border: rgba(255, 255, 255, 0.09);
-      --border-strong: rgba(255, 255, 255, 0.18);
-      --text: #eef1f6;
-      --secondary: #a3acb9;
-      --muted: #788296;
-      --accent: #38bdf8;
-      --accent-ink: #082f49;
-      --accent-soft: rgba(56, 189, 248, 0.12);
+      --bg: #0f0f11;
+      --surface: #151518;
+      --elevated: #1d1d21;
+      --code-bg: #0a0a0c;
+      --border: #26262b;
+      --border-strong: #323238;
+      --text: #f3f2ee;
+      --secondary: #9a9891;
+      --muted: #63625d;
+      --accent: #e8501a;
+      --accent-ink: #f3f2ee;
+      --accent-soft: rgba(232, 80, 26, 0.14);
       --green: #22c55e;
       --amber: #eab308;
-      --red: #f87171;
-      --shadow: 0 18px 42px rgba(0, 0, 0, 0.42);
-      --desk-bg: #161a23;
-      --desk-grid: rgba(255, 255, 255, 0.04);
-      --dock-bg: rgba(22, 26, 35, 0.94);
+      --red: #ef4444;
+      --shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
+      --desk-bg: #141416;
+      --desk-grid: rgba(255, 255, 255, 0.035);
+      --dock-bg: rgba(18, 18, 20, 0.96);
     }
 
     @media (prefers-color-scheme: light) {
       :root:not([data-theme="dark"]) {
-        --bg: #f6f7fa;
-        --surface: #ffffff;
-        --elevated: #edf0f6;
-        --code-bg: #eef1f6;
-        --border: #d9dee8;
-        --border-strong: #bcc5d4;
-        --text: #14171f;
-        --secondary: #4b5565;
-        --muted: #6b7280;
-        --accent: #0284c7;
-        --accent-ink: #ffffff;
-        --accent-soft: rgba(2, 132, 199, 0.1);
+        --bg: #f4f3ef;
+        --surface: #eceae3;
+        --elevated: #e5e3db;
+        --code-bg: #e8e5dc;
+        --border: #d6d3c9;
+        --border-strong: #c7c3b7;
+        --text: #141413;
+        --secondary: #595750;
+        --muted: #858278;
+        --accent: #d4400e;
+        --accent-ink: #f4f3ef;
+        --accent-soft: rgba(212, 64, 14, 0.12);
         --green: #16a34a;
         --amber: #ca8a04;
         --red: #dc2626;
-        --shadow: 0 14px 32px rgba(15, 23, 42, 0.1);
-        --desk-bg: #e7ebf2;
-        --desk-grid: rgba(15, 23, 42, 0.05);
-        --dock-bg: rgba(255, 255, 255, 0.94);
+        --shadow: 0 14px 30px rgba(20, 20, 19, 0.1);
+        --desk-bg: #e8e5dc;
+        --desk-grid: rgba(20, 20, 19, 0.05);
+        --dock-bg: rgba(244, 243, 239, 0.96);
       }
     }
 
     :root[data-theme="light"] {
       color-scheme: light;
-      --bg: #f6f7fa;
-      --surface: #ffffff;
-      --elevated: #edf0f6;
-      --code-bg: #eef1f6;
-      --border: #d9dee8;
-      --border-strong: #bcc5d4;
-      --text: #14171f;
-      --secondary: #4b5565;
-      --muted: #6b7280;
-      --accent: #0284c7;
-      --accent-ink: #ffffff;
-      --accent-soft: rgba(2, 132, 199, 0.1);
+      --bg: #f4f3ef;
+      --surface: #eceae3;
+      --elevated: #e5e3db;
+      --code-bg: #e8e5dc;
+      --border: #d6d3c9;
+      --border-strong: #c7c3b7;
+      --text: #141413;
+      --secondary: #595750;
+      --muted: #858278;
+      --accent: #d4400e;
+      --accent-ink: #f4f3ef;
+      --accent-soft: rgba(212, 64, 14, 0.12);
       --green: #16a34a;
       --amber: #ca8a04;
       --red: #dc2626;
-      --shadow: 0 14px 32px rgba(15, 23, 42, 0.1);
-      --desk-bg: #e7ebf2;
-      --desk-grid: rgba(15, 23, 42, 0.05);
-      --dock-bg: rgba(255, 255, 255, 0.94);
+      --shadow: 0 14px 30px rgba(20, 20, 19, 0.1);
+      --desk-bg: #e8e5dc;
+      --desk-grid: rgba(20, 20, 19, 0.05);
+      --dock-bg: rgba(244, 243, 239, 0.96);
     }
 
     :root[data-theme="dark"] {
@@ -258,14 +258,14 @@
       text-decoration: none;
     }
     .btn-primary {
-      background: var(--accent);
-      color: var(--accent-ink);
-      border-color: var(--accent);
+      background: var(--text);
+      color: var(--bg);
+      border-color: var(--text);
     }
     .btn-primary:hover {
-      filter: brightness(1.06);
-      background: var(--accent);
-      border-color: var(--accent);
+      opacity: 0.9;
+      background: var(--text);
+      border-color: var(--text);
     }
 
     .release-meta {
@@ -563,9 +563,9 @@
     }
     .compat-pill:hover { border-color: var(--border-strong); color: var(--text); }
     .compat-pill[aria-pressed="true"] {
-      background: var(--accent-soft);
-      border-color: var(--accent);
-      color: var(--text);
+      background: var(--text);
+      border-color: var(--text);
+      color: var(--bg);
     }
     .compat-meta {
       font-size: 0.82rem;

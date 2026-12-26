@@ -1,10 +1,12 @@
 mod canvas;
+mod context_menu;
 mod device_view;
 mod icons;
 mod motion;
 mod settings_view;
 
 use canvas::{PopupCanvas, PopupSurface};
+pub use context_menu::show_context_menu;
 use device_view::paint_devices_view;
 use icons::{ChromeIcon, draw_chrome_icon, draw_device_icon};
 use motion::{CardTransition, HoverBlend, HoverTransition, Slide, ThemeTransition};
@@ -254,9 +256,9 @@ fn resolve_accent_rgb(pref: AccentPref, is_light: bool) -> (u8, u8, u8) {
                     (rgb24 & 0xFF) as u8,
                 )
             } else if is_light {
-                (37, 99, 235)
+                (212, 64, 14) // International Signal Orange (light)
             } else {
-                (56, 189, 248)
+                (232, 80, 26) // International Signal Orange (dark)
             }
         }
         AccentPref::Cyan => {
@@ -282,9 +284,9 @@ fn resolve_accent_rgb(pref: AccentPref, is_light: bool) -> (u8, u8, u8) {
         }
         AccentPref::Orange => {
             if is_light {
-                (217, 119, 6)
+                (212, 64, 14)
             } else {
-                (251, 146, 60)
+                (232, 80, 26)
             }
         }
         AccentPref::Rose => {
@@ -316,69 +318,66 @@ impl ThemeColors {
             resolve_accent_rgb(accent_pref, is_light)
         };
         let accent = rgb(ar, ag, ab);
-        let luma = (ar as u32 * 299 + ag as u32 * 587 + ab as u32 * 114) / 1000;
-        let pill_active_fg = if luma >= 150 {
-            rgb(15, 23, 42)
-        } else {
-            rgb(255, 255, 255)
-        };
         let mut colors = if is_light {
+            // Warm Alabaster Paper (Swiss / Braun light)
             Self {
                 light: true,
-                bg: rgb(246, 247, 250),
-                card_bg: rgb(255, 255, 255),
-                card_hover: rgb(239, 243, 250),
+                bg: rgb(244, 243, 239),
+                card_bg: rgb(236, 234, 227),
+                card_hover: rgb(229, 227, 219),
                 card_pinned_border: accent,
-                card_border: rgb(226, 228, 235),
-                text_primary: rgb(24, 24, 27),
-                text_secondary: rgb(82, 82, 91),
-                text_muted: rgb(113, 113, 122),
-                track_bg: rgb(226, 228, 235),
-                divider: rgb(228, 230, 236),
-                btn_hover: rgb(229, 233, 242),
-                pill_bg: rgb(236, 238, 244),
-                pill_active_bg: accent,
-                pill_active_fg,
+                card_border: rgb(199, 195, 183),
+                text_primary: rgb(20, 20, 19),
+                text_secondary: rgb(89, 87, 80),
+                text_muted: rgb(133, 130, 120),
+                track_bg: rgb(221, 218, 208),
+                divider: rgb(214, 211, 201),
+                btn_hover: rgb(226, 223, 214),
+                pill_bg: rgb(236, 234, 227),
+                pill_active_bg: rgb(20, 20, 19),
+                pill_active_fg: rgb(244, 243, 239),
                 accent,
                 eta_fg: rgb(22, 163, 74),
             }
         } else if pref == ThemePref::Oled {
+            // True Obsidian Hardware Instrument
             Self {
                 light: false,
-                bg: rgb(9, 10, 14),
-                card_bg: rgb(20, 22, 29),
-                card_hover: rgb(29, 32, 42),
+                bg: rgb(5, 5, 6),
+                card_bg: rgb(13, 13, 16),
+                card_hover: rgb(22, 22, 26),
                 card_pinned_border: accent,
-                card_border: rgb(42, 46, 58),
-                text_primary: rgb(244, 244, 247),
-                text_secondary: rgb(166, 168, 182),
-                text_muted: rgb(124, 126, 140),
-                track_bg: rgb(38, 42, 54),
-                divider: rgb(32, 35, 46),
-                btn_hover: rgb(44, 48, 62),
-                pill_bg: rgb(30, 33, 44),
-                pill_active_bg: accent,
-                pill_active_fg,
+                card_border: rgb(40, 40, 48),
+                text_primary: rgb(243, 242, 238),
+                text_secondary: rgb(154, 152, 145),
+                text_muted: rgb(99, 98, 93),
+                track_bg: rgb(30, 30, 36),
+                divider: rgb(30, 30, 36),
+                btn_hover: rgb(28, 28, 34),
+                pill_bg: rgb(17, 17, 20),
+                pill_active_bg: rgb(243, 242, 238),
+                pill_active_fg: rgb(5, 5, 6),
                 accent,
-                eta_fg: rgb(74, 222, 128),
+                eta_fg: rgb(34, 197, 94),
             }
         } else {
+            // Matte Carbon (Swiss / Teenage Engineering dark)
             Self {
                 light: false,
-                bg: rgb(17, 19, 24),
-                card_bg: rgb(25, 28, 36),
-                card_hover: rgb(33, 37, 48),
+                bg: rgb(15, 15, 17),
+                card_bg: rgb(21, 21, 24),
+                card_hover: rgb(29, 29, 33),
                 card_pinned_border: accent,
-                card_border: rgb(42, 46, 58),
-                text_primary: rgb(238, 241, 246),
-                text_secondary: rgb(163, 172, 185),
-                text_muted: rgb(120, 130, 150),
-                track_bg: rgb(46, 51, 64),
-                divider: rgb(36, 40, 50),
-                btn_hover: rgb(44, 49, 62),
-                pill_bg: rgb(38, 42, 54),
-                pill_active_bg: accent,
-                pill_active_fg,
+                card_border: rgb(50, 50, 56),
+                text_primary: rgb(243, 242, 238),
+                text_secondary: rgb(154, 152, 145),
+                text_muted: rgb(99, 98, 93),
+                track_bg: rgb(36, 36, 41),
+                divider: rgb(38, 38, 43),
+                btn_hover: rgb(34, 34, 39),
+                pill_bg: rgb(24, 24, 28),
+                pill_active_bg: rgb(243, 242, 238),
+                pill_active_fg: rgb(15, 15, 17),
                 accent,
                 eta_fg: rgb(34, 197, 94),
             }
@@ -1146,16 +1145,14 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
     let width = s(368);
     match state.view {
         PopupView::Devices => {
-            let header_h = s(48);
+            let header_h = s(46);
             let footer_h = s(42);
-            let pad_v = s(12);
-            let gap = s(8);
             let count = state.devices.len();
             let now = Instant::now();
             let body_h = if count == 0 {
                 s(84)
             } else {
-                let sum_cards: i32 = state
+                state
                     .devices
                     .iter()
                     .map(|d| {
@@ -1163,11 +1160,10 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
                             + (s(expanded_extra(d)) as f32 * state.card_level(&d.id, now)).round()
                                 as i32
                     })
-                    .sum();
-                sum_cards + ((count as i32 - 1).max(0)) * gap
+                    .sum()
             };
             let cap = s(740).min(max_h_limit.max(1));
-            let total_h = (header_h + pad_v + body_h + pad_v + footer_h).min(cap);
+            let total_h = (header_h + body_h + footer_h).min(cap);
             (width, total_h)
         }
         PopupView::Settings => (
@@ -1190,9 +1186,9 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
         s(40)
     };
     match state.settings_tab {
-        SettingsTab::Appearance => s(994) + extra_mon,
-        SettingsTab::Notifications => s(412),
-        SettingsTab::System => s(652) + extra_hidden,
+        SettingsTab::Appearance => s(978) + extra_mon,
+        SettingsTab::Notifications => s(404),
+        SettingsTab::System => s(646) + extra_hidden,
     }
 }
 
@@ -1898,30 +1894,37 @@ fn draw_fluent_toggle(
     theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
 ) {
-    let h = (r.bottom - r.top) as f32;
+    // Tactile Swiss hardware slide switch: crisp 3px rounded track + inner thumb.
+    let rad = s(3) as f32;
     let fill = if is_on {
         theme.accent
     } else {
         blend_color(theme.track_bg, theme.btn_hover, hovered)
     };
     let border = if is_on { None } else { Some(theme.card_border) };
-    canvas.draw_round_box(r, h * 0.5, fill, border);
-    let pad = s(3) as f32;
-    let knob_r = ((h - pad * 2.0) * 0.5).max(s(4) as f32);
-    let cx = if is_on {
-        r.right as f32 - pad - knob_r
+    canvas.draw_round_box(r, rad, fill, border);
+    let pad = s(3);
+    let thumb_h = (r.bottom - r.top - pad * 2).max(s(8));
+    let thumb_w = (thumb_h + s(1)).min((r.right - r.left) / 2);
+    let tx = if is_on {
+        r.right - pad - thumb_w
     } else {
-        r.left as f32 + pad + knob_r
+        r.left + pad
     };
-    let cy = (r.top + r.bottom) as f32 * 0.5;
-    let knob_col = if is_on {
-        rgb(255, 255, 255)
+    let thumb_rc = RECT {
+        left: tx,
+        top: r.top + pad,
+        right: tx + thumb_w,
+        bottom: r.top + pad + thumb_h,
+    };
+    let thumb_col = if is_on {
+        rgb(248, 247, 244)
     } else if theme.light {
-        rgb(100, 110, 125)
+        rgb(96, 94, 86)
     } else {
-        rgb(205, 212, 224)
+        rgb(212, 210, 202)
     };
-    canvas.fill_circle(cx, cy, knob_r, knob_col);
+    canvas.fill_round_rect(&thumb_rc, s(2) as f32, thumb_col);
 }
 
 unsafe fn draw_pill_btn(
@@ -1933,10 +1936,11 @@ unsafe fn draw_pill_btn(
     theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
 ) {
+    // Crisp 3px monochrome hardware keycap: active inverts ink, inactive uses hairline.
     let bg = if active {
         theme.pill_active_bg
     } else {
-        blend_color(theme.pill_bg, theme.btn_hover, hovered)
+        blend_color(theme.pill_bg, theme.card_hover, hovered)
     };
     let fg = if active {
         theme.pill_active_fg
@@ -1946,9 +1950,9 @@ unsafe fn draw_pill_btn(
     let border = if active {
         None
     } else {
-        Some(theme.card_border)
+        Some(blend_color(theme.divider, theme.card_border, 0.7))
     };
-    canvas.draw_round_box(r, s(5) as f32, bg, border);
+    canvas.draw_round_box(r, s(3) as f32, bg, border);
     let mut txt_rc = *r;
     unsafe {
         draw_text(
@@ -1966,15 +1970,15 @@ fn draw_sparkline(
     r: &RECT,
     points: &[u8],
     color: COLORREF,
-    theme: &ThemeColors,
+    _theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
 ) {
+    // Borderless inline telemetry trace directly on canvas.
     if points.len() < 2 {
         return;
     }
-    canvas.draw_round_box(r, s(4) as f32, theme.bg, Some(theme.divider));
-    let pad_x = s(4) as f32;
-    let pad_y = s(3) as f32;
+    let pad_x = s(2) as f32;
+    let pad_y = s(2) as f32;
     let w = ((r.right - r.left) as f32 - pad_x * 2.0).max(4.0);
     let h = ((r.bottom - r.top) as f32 - pad_y * 2.0).max(4.0);
     let min_p = points.iter().copied().min().unwrap_or(0).saturating_sub(5);
@@ -1992,7 +1996,7 @@ fn draw_sparkline(
             (px, py)
         })
         .collect();
-    canvas.draw_polyline(&coords, (s(1) as f32).max(1.3), color);
+    canvas.draw_polyline(&coords, (s(1) as f32).max(1.25), color);
 }
 
 fn nearest_chart_sample(
@@ -2033,25 +2037,20 @@ fn draw_detail_chart(
     theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
 ) -> Option<(u64, u8)> {
+    // Borderless architectural chart with 100% / 50% / 0% horizontal hairlines.
     let (color, hover_x) = appearance;
-    canvas.draw_round_box(r, s(6) as f32, theme.bg, Some(theme.card_border));
-    let pad_x = s(8) as f32;
-    let pad_y = s(8) as f32;
+    let pad_x = s(2) as f32;
+    let pad_y = s(4) as f32;
     let cw = ((r.right - r.left) as f32 - pad_x * 2.0).max(10.0);
-    let plot_top = (r.top + s(25)) as f32;
+    let plot_top = (r.top + s(24)) as f32;
     let bottom_y = r.bottom as f32 - pad_y;
     let ch = (bottom_y - plot_top).max(10.0);
+    let x0 = r.left as f32 + pad_x;
+    let x1 = r.right as f32 - pad_x;
 
-    // Subtle 50% horizontal guide line
-    let mid_y = plot_top + ch * 0.5;
-    canvas.draw_line(
-        r.left as f32 + pad_x,
-        mid_y,
-        r.right as f32 - pad_x,
-        mid_y,
-        1.0,
-        theme.divider,
-    );
+    for gy in [plot_top, plot_top + ch * 0.5, bottom_y] {
+        canvas.draw_line(x0, gy, x1, gy, 1.0, theme.divider);
+    }
 
     let (now, span) = time_window;
     let selected = hover_x.and_then(|x| {
@@ -2059,7 +2058,7 @@ fn draw_detail_chart(
             points,
             now,
             span,
-            f64::from(x - r.left - s(8)) / f64::from(cw),
+            f64::from(x - r.left - s(2)) / f64::from(cw),
         )
     });
     if !points.is_empty() {
@@ -2068,27 +2067,24 @@ fn draw_detail_chart(
             .iter()
             .map(|&(at, val)| {
                 let elapsed = at.saturating_sub(start).min(span);
-                let px = r.left as f32
-                    + pad_x
-                    + (elapsed as f64 / span.max(1) as f64 * f64::from(cw)) as f32;
+                let px = x0 + (elapsed as f64 / span.max(1) as f64 * f64::from(cw)) as f32;
                 let norm = (val.min(100) as f32 / 100.0).clamp(0.0, 1.0);
                 let py = bottom_y - norm * ch;
                 (px, py)
             })
             .collect();
-        canvas.fill_area_under_polyline(&coords, bottom_y, color, 0.14);
-        canvas.draw_polyline(&coords, (s(2) as f32).max(1.8), color);
+        canvas.fill_area_under_polyline(&coords, bottom_y, color, 0.10);
+        canvas.draw_polyline(&coords, (s(2) as f32).max(1.75), color);
 
         let (mut last_px, mut last_py) = *coords.last().unwrap();
         if let Some((at, val)) = selected {
-            last_px = r.left as f32
-                + pad_x
+            last_px = x0
                 + (at.saturating_sub(start).min(span) as f64 / span.max(1) as f64 * f64::from(cw))
                     as f32;
             last_py = bottom_y - (f32::from(val.min(100)) / 100.0) * ch;
             canvas.draw_line(last_px, plot_top, last_px, bottom_y, 1.0, theme.text_muted);
         }
-        canvas.fill_circle(last_px, last_py, (s(3) as f32).max(2.6), color);
+        canvas.fill_circle(last_px, last_py, (s(3) as f32).max(2.5), color);
     }
     selected
 }
