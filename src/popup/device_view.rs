@@ -1,20 +1,19 @@
 use super::*;
-use windows_sys::Win32::Graphics::Gdi::{HBRUSH, HFONT};
+use windows_sys::Win32::Graphics::Gdi::HFONT;
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn paint_devices_header(
-    mem_dc: HDC,
+    canvas: &mut PopupCanvas<'_>,
     w: i32,
     pad_x: i32,
     header_h: i32,
-    font_sym: HFONT,
-    div_brush: HBRUSH,
     s_tr: &crate::i18n::Strings,
     hover: &HoverBlend,
     s: &impl Fn(i32) -> i32,
     theme: &ThemeColors,
     state: &mut PopupState,
 ) {
+    let icon_scale = s(100) as f32 / 100.0;
     unsafe {
         let mut title_rc = RECT {
             left: pad_x,
@@ -33,83 +32,71 @@ unsafe fn paint_devices_header(
             format!("{}  ·  {} {}", s_tr.title, state.devices.len(), unit)
         };
         draw_text(
-            mem_dc,
+            canvas.hdc(),
             &header_title,
             &mut title_rc,
             theme.text_primary,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-
-        // Settings gear button
-        let sbtn = RECT {
-            left: w - pad_x - s(28),
-            top: s(10),
-            right: w - pad_x,
-            bottom: s(38),
-        };
-        state.settings_rect = sbtn;
-        draw_hover_box(
-            mem_dc,
-            &sbtn,
-            s(8),
-            theme.bg,
-            theme.btn_hover,
-            hover.amount(HoverTarget::SettingsBtn),
-        );
-        SelectObject(mem_dc, font_sym);
-        let mut sbtn_txt = sbtn;
-        draw_text(
-            mem_dc,
-            "⚙",
-            &mut sbtn_txt,
-            theme.text_primary,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        // Refresh button
-        let rbtn = RECT {
-            left: sbtn.left - s(32),
-            top: s(10),
-            right: sbtn.left - s(4),
-            bottom: s(38),
-        };
-        state.refresh_rect = rbtn;
-        draw_hover_box(
-            mem_dc,
-            &rbtn,
-            s(8),
-            theme.bg,
-            theme.btn_hover,
-            hover.amount(HoverTarget::RefreshBtn),
-        );
-        let mut rbtn_txt = rbtn;
-        draw_text(
-            mem_dc,
-            "↻",
-            &mut rbtn_txt,
-            theme.text_primary,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        // Divider
-        let div_rc = RECT {
-            left: pad_x,
-            top: header_h - 1,
-            right: w - pad_x,
-            bottom: header_h,
-        };
-        FillRect(mem_dc, &div_rc, div_brush);
     }
+
+    // Settings sliders button
+    let sbtn = RECT {
+        left: w - pad_x - s(28),
+        top: s(10),
+        right: w - pad_x,
+        bottom: s(38),
+    };
+    state.settings_rect = sbtn;
+    let s_hov = hover.amount(HoverTarget::SettingsBtn);
+    draw_hover_box(canvas, &sbtn, s(6) as f32, theme.bg, theme.btn_hover, s_hov);
+    draw_chrome_icon(
+        canvas,
+        (sbtn.left + sbtn.right) as f32 * 0.5,
+        (sbtn.top + sbtn.bottom) as f32 * 0.5,
+        icon_scale,
+        ChromeIcon::Settings,
+        blend_color(theme.text_secondary, theme.text_primary, s_hov),
+    );
+
+    // Refresh button
+    let rbtn = RECT {
+        left: sbtn.left - s(32),
+        top: s(10),
+        right: sbtn.left - s(4),
+        bottom: s(38),
+    };
+    state.refresh_rect = rbtn;
+    let r_hov = hover.amount(HoverTarget::RefreshBtn);
+    draw_hover_box(canvas, &rbtn, s(6) as f32, theme.bg, theme.btn_hover, r_hov);
+    draw_chrome_icon(
+        canvas,
+        (rbtn.left + rbtn.right) as f32 * 0.5,
+        (rbtn.top + rbtn.bottom) as f32 * 0.5,
+        icon_scale,
+        ChromeIcon::Refresh,
+        blend_color(theme.text_secondary, theme.text_primary, r_hov),
+    );
+
+    // Header hairline divider
+    let div_rc = RECT {
+        left: pad_x,
+        top: header_h - 1,
+        right: w - pad_x,
+        bottom: header_h,
+    };
+    canvas.fill_rect(&div_rc, theme.divider);
 }
 
 pub(super) unsafe fn paint_devices_view(
-    mem_dc: HDC,
+    canvas: &mut PopupCanvas<'_>,
     w: i32,
     h: i32,
     s: &impl Fn(i32) -> i32,
     theme: &ThemeColors,
     state: &mut PopupState,
 ) {
+    let icon_scale = s(100) as f32 / 100.0;
     unsafe {
         let ui_font =
             crate::rustyfiles_sync::effective_ui_font(&state.config.ui_font, !theme.light);
@@ -118,18 +105,14 @@ pub(super) unsafe fn paint_devices_view(
         let font_pct = create_ui_font(&ui_font, s(18), FW_BOLD as i32);
         let font_sub = create_ui_font(&ui_font, s(12), FW_NORMAL as i32);
         let font_small = create_ui_font(&ui_font, s(11), FW_NORMAL as i32);
-        let font_sym = create_ui_font(crate::font::DEFAULT_FACE, s(15), FW_SEMIBOLD as i32);
 
         let pad_x = s(14);
         let header_h = s(48);
 
-        let old_font = SelectObject(mem_dc, font_title);
+        let old_font = SelectObject(canvas.hdc(), font_title);
         let s_tr = tr();
         let hover = state.hover_blend();
-        let div_brush = CreateSolidBrush(theme.divider);
-        paint_devices_header(
-            mem_dc, w, pad_x, header_h, font_sym, div_brush, s_tr, &hover, s, theme, state,
-        );
+        paint_devices_header(canvas, w, pad_x, header_h, s_tr, &hover, s, theme, state);
 
         // Device cards (clipped & scrollable between header and footer)
         let footer_top = h - s(42);
@@ -160,8 +143,15 @@ pub(super) unsafe fn paint_devices_view(
         state.max_scroll_y = (total_cards_h - viewport_h).max(0);
         state.scroll_y = state.scroll_y.clamp(0, state.max_scroll_y);
 
-        let saved_dc = SaveDC(mem_dc);
-        IntersectClipRect(mem_dc, 0, header_h, w, footer_top);
+        let saved_dc = SaveDC(canvas.hdc());
+        IntersectClipRect(canvas.hdc(), 0, header_h, w, footer_top);
+        let prev_clip = canvas.clip_rect();
+        canvas.set_clip(RECT {
+            left: 0,
+            top: header_h,
+            right: w,
+            bottom: footer_top,
+        });
         let mut y = header_h + s(12) - state.scroll_y;
 
         if state.devices.is_empty() {
@@ -172,16 +162,16 @@ pub(super) unsafe fn paint_devices_view(
                 bottom: y + s(78),
             };
             draw_round_box(
-                mem_dc,
+                canvas,
                 &empty_rc,
-                s(10),
+                s(8) as f32,
                 theme.card_bg,
                 Some(theme.card_border),
             );
-            SelectObject(mem_dc, font_sub);
+            SelectObject(canvas.hdc(), font_sub);
             let mut msg_rc = empty_rc;
             draw_text(
-                mem_dc,
+                canvas.hdc(),
                 s_tr.no_devices,
                 &mut msg_rc,
                 theme.text_secondary,
@@ -202,7 +192,6 @@ pub(super) unsafe fn paint_devices_view(
                     bottom: y + this_card_h,
                 };
                 // Only the fixed portion of the card selects/pins the device.
-                // Animated details must not fall through to the pin action.
                 let mut hit = CardHitRects {
                     device_id: dev.id.clone(),
                     pin: RECT {
@@ -228,7 +217,7 @@ pub(super) unsafe fn paint_devices_view(
                 });
                 let action_vis = if is_expanded { 1.0 } else { hover_amount };
                 let base_bg = if is_inactive {
-                    blend_color(theme.bg, theme.card_bg, 0.65)
+                    blend_color(theme.bg, theme.card_bg, 0.6)
                 } else {
                     theme.card_bg
                 };
@@ -238,19 +227,20 @@ pub(super) unsafe fn paint_devices_view(
                 } else {
                     theme.card_border
                 };
-                draw_round_box(mem_dc, &card_rc, s(10), fill, Some(border));
+                draw_round_box(canvas, &card_rc, s(8) as f32, fill, Some(border));
 
                 // Identity motif: 3px vertical left accent stripe on pinned cards.
                 if is_pinned {
                     let stripe_rc = RECT {
                         left: card_rc.left + s(2),
-                        top: card_rc.top + s(9),
+                        top: card_rc.top + s(10),
                         right: card_rc.left + s(5),
-                        bottom: card_rc.top + card_h - s(9),
+                        bottom: card_rc.top + card_h - s(10),
                     };
-                    draw_round_box(mem_dc, &stripe_rc, s(2), theme.accent, None);
+                    draw_round_box(canvas, &stripe_rc, s(2) as f32, theme.accent, None);
                 }
 
+                // Calm neutral tonal icon tile (no rainbow pastel squares).
                 let icon_box = if is_inactive {
                     RECT {
                         left: card_rc.left + s(10),
@@ -266,45 +256,49 @@ pub(super) unsafe fn paint_devices_view(
                         bottom: card_rc.top + s(47),
                     }
                 };
-                let (kr, kg, kb) = if state.config.brand_colors_bar {
-                    crate::taskbar_bar::brand_color_rgb_for_device(&dev.name, &dev.id, theme.light)
-                        .unwrap_or_else(|| kind_accent_rgb(dev.kind))
+                let glyph_col = if state.config.brand_colors_bar {
+                    if let Some((kr, kg, kb)) = crate::taskbar_bar::brand_color_rgb_for_device(
+                        &dev.name,
+                        &dev.id,
+                        theme.light,
+                    ) {
+                        let raw = rgb(kr, kg, kb);
+                        if is_inactive {
+                            blend_color(theme.text_muted, raw, 0.5)
+                        } else {
+                            raw
+                        }
+                    } else if is_inactive {
+                        theme.text_muted
+                    } else {
+                        theme.text_primary
+                    }
+                } else if is_inactive {
+                    theme.text_muted
                 } else {
-                    kind_accent_rgb(dev.kind)
-                };
-                let raw_accent = rgb(kr, kg, kb);
-                let glyph_col = if is_inactive {
-                    blend_color(theme.text_muted, raw_accent, 0.55)
-                } else {
-                    raw_accent
+                    theme.text_primary
                 };
                 let badge_bg = if is_inactive {
-                    blend_color(fill, glyph_col, 0.14)
-                } else if theme.light {
-                    rgb(
-                        ((kr as u16 + 255 * 4) / 5) as u8,
-                        ((kg as u16 + 255 * 4) / 5) as u8,
-                        ((kb as u16 + 255 * 4) / 5) as u8,
-                    )
+                    blend_color(theme.bg, theme.pill_bg, 0.55)
                 } else {
-                    rgb(
-                        ((kr as u16 + 38 * 4) / 5) as u8,
-                        ((kg as u16 + 38 * 4) / 5) as u8,
-                        ((kb as u16 + 38 * 4) / 5) as u8,
-                    )
+                    theme.pill_bg
                 };
                 let icon_border = if state.hover == HoverTarget::CardIcon(idx) {
-                    Some(glyph_col)
+                    Some(theme.accent)
                 } else {
-                    None
+                    Some(theme.divider)
                 };
-                draw_round_box(mem_dc, &icon_box, s(8), badge_bg, icon_border);
+                draw_round_box(canvas, &icon_box, s(6) as f32, badge_bg, icon_border);
                 hit.icon = dev.has_stable_identity().then_some(icon_box);
-                draw_device_glyph(
-                    mem_dc,
-                    (icon_box.left + icon_box.right) / 2,
-                    (icon_box.top + icon_box.bottom) / 2,
-                    s,
+                draw_device_icon(
+                    canvas,
+                    (icon_box.left + icon_box.right) as f32 * 0.5,
+                    (icon_box.top + icon_box.bottom) as f32 * 0.5,
+                    if is_inactive {
+                        icon_scale * 0.88
+                    } else {
+                        icon_scale
+                    },
                     dev.kind,
                     &dev.name,
                     glyph_col,
@@ -314,7 +308,7 @@ pub(super) unsafe fn paint_devices_view(
                 let bar_color = rgb(br, bg_c, bb);
 
                 // Device name
-                SelectObject(mem_dc, font_name);
+                SelectObject(canvas.hdc(), font_name);
                 let mut name_rc = RECT {
                     left: icon_box.right + s(10),
                     top: card_rc.top + s(8),
@@ -327,14 +321,14 @@ pub(super) unsafe fn paint_devices_view(
                     theme.text_primary
                 };
                 draw_text(
-                    mem_dc,
+                    canvas.hdc(),
                     &dev.name,
                     &mut name_rc,
                     name_col,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
 
-                // Subtitle with prominent ETA / status
+                // Clean subtitle (no Unicode emoji clutter)
                 let mut sub = format!(
                     "{} · {}",
                     connection_label(dev.connection),
@@ -342,7 +336,7 @@ pub(super) unsafe fn paint_devices_view(
                 );
                 let sub_col = match dev.status {
                     ChargeStatus::Charging => {
-                        sub.push_str(" · ⚡ ");
+                        sub.push_str(" · ");
                         if let Some(eta) = dev.eta_minutes {
                             sub.push_str(&format_charge_eta(eta));
                         } else {
@@ -351,7 +345,7 @@ pub(super) unsafe fn paint_devices_view(
                         theme.accent
                     }
                     ChargeStatus::Full => {
-                        sub.push_str(" · ✓ ");
+                        sub.push_str(" · ");
                         sub.push_str(s_tr.full);
                         theme.eta_fg
                     }
@@ -385,17 +379,15 @@ pub(super) unsafe fn paint_devices_view(
                     }
                     ChargeStatus::Unknown => theme.text_secondary,
                 };
-                if is_pinned {
-                    sub.push_str(" · ★");
-                }
 
-                // Percentage
+                // Restrained percentage color: neutral primary for healthy levels,
+                // semantic color only for Charging or Low/Caution thresholds.
                 let pct_str = match dev.percent {
                     Some(p) => format_percent(p),
                     None => "—".to_string(),
                 };
                 if is_inactive {
-                    SelectObject(mem_dc, font_name);
+                    SelectObject(canvas.hdc(), font_name);
                     let mut pct_rc = RECT {
                         left: card_rc.right - s(66),
                         top: card_rc.top + s(8),
@@ -403,14 +395,25 @@ pub(super) unsafe fn paint_devices_view(
                         bottom: card_rc.top + s(26),
                     };
                     draw_text(
-                        mem_dc,
+                        canvas.hdc(),
                         &pct_str,
                         &mut pct_rc,
                         theme.text_muted,
                         DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
                     );
                 } else {
-                    SelectObject(mem_dc, font_pct);
+                    let pct_col = if dev.status == ChargeStatus::Charging {
+                        theme.accent
+                    } else if matches!(
+                        dev.percent,
+                        Some(p) if p < state.config.color_yellow_pct
+                    ) && dev.status != ChargeStatus::Full
+                    {
+                        bar_color
+                    } else {
+                        theme.text_primary
+                    };
+                    SelectObject(canvas.hdc(), font_pct);
                     let mut pct_rc = RECT {
                         left: card_rc.right - s(66),
                         top: card_rc.top + s(10),
@@ -418,12 +421,22 @@ pub(super) unsafe fn paint_devices_view(
                         bottom: card_rc.top + s(40),
                     };
                     draw_text(
-                        mem_dc,
+                        canvas.hdc(),
                         &pct_str,
                         &mut pct_rc,
-                        bar_color,
+                        pct_col,
                         DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
                     );
+                    if dev.status == ChargeStatus::Charging {
+                        draw_chrome_icon(
+                            canvas,
+                            (card_rc.right - s(55)) as f32,
+                            (card_rc.top + s(25)) as f32,
+                            icon_scale * 0.9,
+                            ChromeIcon::Bolt,
+                            theme.accent,
+                        );
+                    }
                 }
 
                 let meta_text = if is_inactive {
@@ -441,21 +454,21 @@ pub(super) unsafe fn paint_devices_view(
                         left: card_rc.left + s(12),
                         top: card_rc.top + s(55),
                         right: bar_right,
-                        bottom: card_rc.top + s(61),
+                        bottom: card_rc.top + s(60),
                     };
-                    draw_round_box(mem_dc, &bar_rc, s(6), theme.track_bg, None);
+                    draw_round_box(canvas, &bar_rc, s(5) as f32, theme.track_bg, None);
                     if let Some(p) = dev.percent {
                         let full_w = bar_rc.right - bar_rc.left;
                         if full_w > 0 {
                             let fill_w = (((p as f32) / 100.0) * (full_w as f32)).round() as i32;
-                            let fill_w = fill_w.clamp(s(6).min(full_w), full_w);
+                            let fill_w = fill_w.clamp(s(5).min(full_w), full_w);
                             let fill_rc = RECT {
                                 left: bar_rc.left,
                                 top: bar_rc.top,
                                 right: bar_rc.left + fill_w,
                                 bottom: bar_rc.bottom,
                             };
-                            draw_round_box(mem_dc, &fill_rc, s(6), bar_color, None);
+                            draw_round_box(canvas, &fill_rc, s(5) as f32, bar_color, None);
                             if dev.is_charging()
                                 && let Some(progress) = charge_progress(state.motion_started)
                             {
@@ -477,9 +490,9 @@ pub(super) unsafe fn paint_devices_view(
                                             bottom: fill_rc.bottom,
                                         };
                                         draw_round_box(
-                                            mem_dc,
+                                            canvas,
                                             &shine,
-                                            s(3),
+                                            s(3) as f32,
                                             blend_color(bar_color, rgb(255, 255, 255), brightness),
                                             None,
                                         );
@@ -492,14 +505,14 @@ pub(super) unsafe fn paint_devices_view(
                     if has_spark {
                         let spark_rc = RECT {
                             left: card_rc.right - s(12) - spark_w,
-                            top: card_rc.top + s(50),
+                            top: card_rc.top + s(49),
                             right: card_rc.right - s(12),
-                            bottom: card_rc.top + s(66),
+                            bottom: card_rc.top + s(65),
                         };
-                        draw_sparkline(mem_dc, &spark_rc, &dev.history_points, bar_color, theme, s);
+                        draw_sparkline(canvas, &spark_rc, &dev.history_points, bar_color, theme, s);
                     }
 
-                    // Bottom micro-meta row: "Since charge: X · ~1.3%/h" + quick actions
+                    // Bottom micro-meta row
                     let rate_stats = if dev.status == ChargeStatus::Discharging
                         && let Some(pct) = dev.percent
                         && let Some(eta) = dev.eta_minutes
@@ -539,8 +552,8 @@ pub(super) unsafe fn paint_devices_view(
                     }
                 };
 
-                // Quick actions (always register hit rects; reveal secondary icons on hover/expand)
-                SelectObject(mem_dc, font_small);
+                // Quick actions (always register hit rects; reveal secondary vector icons on hover/expand)
+                SelectObject(canvas.hdc(), font_small);
                 let btn_sz = s(20);
                 let btn_top = card_rc.top + if is_inactive { s(28) } else { s(68) };
                 let btn_bottom = btn_top + btn_sz;
@@ -548,6 +561,7 @@ pub(super) unsafe fn paint_devices_view(
                 let mut visible_leftmost = cursor_right;
                 let show_secondary = action_vis > 0.05;
                 let secondary_fg = blend_color(fill, theme.text_muted, action_vis);
+                let act_scale = icon_scale * 0.92;
                 let stable = dev.has_stable_identity();
 
                 if stable {
@@ -558,21 +572,15 @@ pub(super) unsafe fn paint_devices_view(
                         bottom: btn_bottom,
                     };
                     if show_secondary {
-                        draw_hover_box(
-                            mem_dc,
-                            &ren_rc,
-                            s(4),
-                            fill,
-                            theme.btn_hover,
-                            hover.amount(HoverTarget::CardRename(idx)),
-                        );
-                        let mut r_txt = ren_rc;
-                        draw_text(
-                            mem_dc,
-                            "✎",
-                            &mut r_txt,
-                            secondary_fg,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        let hov = hover.amount(HoverTarget::CardRename(idx));
+                        draw_hover_box(canvas, &ren_rc, s(4) as f32, fill, theme.btn_hover, hov);
+                        draw_chrome_icon(
+                            canvas,
+                            (ren_rc.left + ren_rc.right) as f32 * 0.5,
+                            (ren_rc.top + ren_rc.bottom) as f32 * 0.5,
+                            act_scale,
+                            ChromeIcon::Edit,
+                            blend_color(secondary_fg, theme.text_primary, hov),
                         );
                         visible_leftmost = ren_rc.left;
                     }
@@ -587,21 +595,15 @@ pub(super) unsafe fn paint_devices_view(
                             bottom: btn_bottom,
                         };
                         if show_secondary {
-                            draw_hover_box(
-                                mem_dc,
-                                &dn_rc,
-                                s(4),
-                                fill,
-                                theme.btn_hover,
-                                hover.amount(HoverTarget::CardDown(idx)),
-                            );
-                            let mut d_txt = dn_rc;
-                            draw_text(
-                                mem_dc,
-                                "↓",
-                                &mut d_txt,
-                                secondary_fg,
-                                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                            let hov = hover.amount(HoverTarget::CardDown(idx));
+                            draw_hover_box(canvas, &dn_rc, s(4) as f32, fill, theme.btn_hover, hov);
+                            draw_chrome_icon(
+                                canvas,
+                                (dn_rc.left + dn_rc.right) as f32 * 0.5,
+                                (dn_rc.top + dn_rc.bottom) as f32 * 0.5,
+                                act_scale,
+                                ChromeIcon::ArrowDown,
+                                blend_color(secondary_fg, theme.text_primary, hov),
                             );
                             visible_leftmost = dn_rc.left;
                         }
@@ -617,21 +619,15 @@ pub(super) unsafe fn paint_devices_view(
                             bottom: btn_bottom,
                         };
                         if show_secondary {
-                            draw_hover_box(
-                                mem_dc,
-                                &up_rc,
-                                s(4),
-                                fill,
-                                theme.btn_hover,
-                                hover.amount(HoverTarget::CardUp(idx)),
-                            );
-                            let mut u_txt = up_rc;
-                            draw_text(
-                                mem_dc,
-                                "↑",
-                                &mut u_txt,
-                                secondary_fg,
-                                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                            let hov = hover.amount(HoverTarget::CardUp(idx));
+                            draw_hover_box(canvas, &up_rc, s(4) as f32, fill, theme.btn_hover, hov);
+                            draw_chrome_icon(
+                                canvas,
+                                (up_rc.left + up_rc.right) as f32 * 0.5,
+                                (up_rc.top + up_rc.bottom) as f32 * 0.5,
+                                act_scale,
+                                ChromeIcon::ArrowUp,
+                                blend_color(secondary_fg, theme.text_primary, hov),
                             );
                             visible_leftmost = up_rc.left;
                         }
@@ -668,10 +664,10 @@ pub(super) unsafe fn paint_devices_view(
                         } else {
                             secondary_fg
                         };
-                        draw_round_box(mem_dc, &th_rc, s(5), th_bg, None);
+                        draw_round_box(canvas, &th_rc, s(4) as f32, th_bg, None);
                         let mut th_txt = th_rc;
                         draw_text(
-                            mem_dc,
+                            canvas.hdc(),
                             &format_percent(th_val),
                             &mut th_txt,
                             th_fg,
@@ -689,25 +685,23 @@ pub(super) unsafe fn paint_devices_view(
                     right: cursor_right,
                     bottom: btn_bottom,
                 };
-                draw_hover_box(
-                    mem_dc,
-                    &exp_rc,
-                    s(4),
-                    fill,
-                    theme.btn_hover,
-                    hover.amount(HoverTarget::CardExpand(idx)),
-                );
-                let mut e_txt = exp_rc;
-                draw_text(
-                    mem_dc,
-                    if is_expanded { "▴" } else { "▾" },
-                    &mut e_txt,
+                let exp_hov = hover.amount(HoverTarget::CardExpand(idx));
+                draw_hover_box(canvas, &exp_rc, s(4) as f32, fill, theme.btn_hover, exp_hov);
+                draw_chrome_icon(
+                    canvas,
+                    (exp_rc.left + exp_rc.right) as f32 * 0.5,
+                    (exp_rc.top + exp_rc.bottom) as f32 * 0.5,
+                    act_scale,
+                    if is_expanded {
+                        ChromeIcon::ChevronUp
+                    } else {
+                        ChromeIcon::ChevronDown
+                    },
                     if is_expanded {
                         theme.accent
                     } else {
-                        theme.text_muted
+                        blend_color(theme.text_muted, theme.text_primary, exp_hov)
                     },
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                 );
                 hit.expand = Some(exp_rc);
                 visible_leftmost = visible_leftmost.min(exp_rc.left);
@@ -720,26 +714,20 @@ pub(super) unsafe fn paint_devices_view(
                         bottom: btn_bottom,
                     };
                     if show_secondary {
-                        draw_hover_box(
-                            mem_dc,
-                            &hide_rc,
-                            s(4),
-                            fill,
-                            theme.btn_hover,
-                            hover.amount(HoverTarget::CardHide(idx)),
-                        );
-                        let mut h_txt = hide_rc;
+                        let hov = hover.amount(HoverTarget::CardHide(idx));
+                        draw_hover_box(canvas, &hide_rc, s(4) as f32, fill, theme.btn_hover, hov);
                         let hide_fg = if state.hover == HoverTarget::CardHide(idx) {
                             rgb(248, 113, 113)
                         } else {
                             secondary_fg
                         };
-                        draw_text(
-                            mem_dc,
-                            "✕",
-                            &mut h_txt,
+                        draw_chrome_icon(
+                            canvas,
+                            (hide_rc.left + hide_rc.right) as f32 * 0.5,
+                            (hide_rc.top + hide_rc.bottom) as f32 * 0.5,
+                            act_scale,
+                            ChromeIcon::Close,
                             hide_fg,
-                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                         );
                         visible_leftmost = visible_leftmost.min(hide_rc.left);
                     }
@@ -748,7 +736,7 @@ pub(super) unsafe fn paint_devices_view(
                 state.card_hits.push(hit);
 
                 // Subtitle (active cards sit below name; inactive cards clear visible actions)
-                SelectObject(mem_dc, font_sub);
+                SelectObject(canvas.hdc(), font_sub);
                 let mut sub_rc = RECT {
                     left: icon_box.right + s(10),
                     top: card_rc.top + if is_inactive { s(27) } else { s(28) },
@@ -760,15 +748,14 @@ pub(super) unsafe fn paint_devices_view(
                     bottom: card_rc.top + if is_inactive { s(45) } else { s(46) },
                 };
                 draw_text(
-                    mem_dc,
+                    canvas.hdc(),
                     &sub,
                     &mut sub_rc,
                     sub_col,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
 
-                // Meta row spans up to the leftmost currently visible quick action so
-                // cards at rest get full breathing room while hover reveals full controls.
+                // Meta row spans up to the leftmost currently visible quick action
                 if let Some(meta) = meta_text {
                     let mut meta_rc = RECT {
                         left: card_rc.left + s(12),
@@ -777,7 +764,7 @@ pub(super) unsafe fn paint_devices_view(
                         bottom: card_rc.top + s(88),
                     };
                     draw_text_fitted(
-                        mem_dc,
+                        canvas.hdc(),
                         &ui_font,
                         s(11),
                         FW_NORMAL as i32,
@@ -793,7 +780,7 @@ pub(super) unsafe fn paint_devices_view(
                     let ready = level >= 1.0 && is_expanded;
                     let stats = state.device_stats.get(&dev.id);
                     paint_expanded_card_details(
-                        mem_dc,
+                        canvas,
                         &CardDetailPaint {
                             idx,
                             dev,
@@ -804,7 +791,6 @@ pub(super) unsafe fn paint_devices_view(
                             ui_font: &ui_font,
                             hover_target: state.hover,
                             bar_color,
-                            div_brush,
                             stats,
                             s_tr,
                             hover: &hover,
@@ -838,22 +824,21 @@ pub(super) unsafe fn paint_devices_view(
                 right: w - s(3),
                 bottom: thumb_y + thumb_h,
             };
-            draw_round_box(mem_dc, &sb_rc, s(3), theme.text_muted, None);
+            draw_round_box(canvas, &sb_rc, s(3) as f32, theme.text_muted, None);
         }
-        RestoreDC(mem_dc, saved_dc);
+        canvas.restore_clip(prev_clip);
+        RestoreDC(canvas.hdc(), saved_dc);
 
         paint_devices_footer(
-            mem_dc, w, h, pad_x, footer_top, font_small, div_brush, s_tr, &hover, s, theme, state,
+            canvas, w, h, pad_x, footer_top, font_small, s_tr, &hover, s, theme, state,
         );
-        DeleteObject(div_brush);
 
-        SelectObject(mem_dc, old_font);
+        SelectObject(canvas.hdc(), old_font);
         DeleteObject(font_title);
         DeleteObject(font_name);
         DeleteObject(font_pct);
         DeleteObject(font_sub);
         DeleteObject(font_small);
-        DeleteObject(font_sym);
     }
 }
 
@@ -867,7 +852,6 @@ struct CardDetailPaint<'a> {
     ui_font: &'a str,
     hover_target: HoverTarget,
     bar_color: COLORREF,
-    div_brush: HBRUSH,
     stats: Option<&'a DeviceStats>,
     s_tr: &'static crate::i18n::Strings,
     hover: &'a HoverBlend,
@@ -875,7 +859,7 @@ struct CardDetailPaint<'a> {
 }
 
 unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
-    mem_dc: HDC,
+    canvas: &mut PopupCanvas<'_>,
     p: &CardDetailPaint<'_>,
     s: &S,
     chart_rect_out: &mut Option<RECT>,
@@ -892,21 +876,30 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
         ui_font,
         hover_target,
         bar_color,
-        div_brush,
         stats,
         s_tr,
         hover,
         theme,
     } = p;
     unsafe {
-        let detail_dc = SaveDC(mem_dc);
+        let detail_dc = SaveDC(canvas.hdc());
         IntersectClipRect(
-            mem_dc,
+            canvas.hdc(),
             card_rc.left,
             card_rc.top + card_h,
             card_rc.right,
             card_rc.bottom,
         );
+        let prev_clip = canvas.clip_rect();
+        let detail_top =
+            prev_clip.map_or(card_rc.top + card_h, |c| c.top.max(card_rc.top + card_h));
+        let detail_bot = prev_clip.map_or(card_rc.bottom, |c| c.bottom.min(card_rc.bottom));
+        canvas.set_clip(RECT {
+            left: card_rc.left,
+            top: detail_top,
+            right: card_rc.right,
+            bottom: detail_bot,
+        });
         let detail_begin = detail_hits.len();
         let detail_base = card_rc.top + card_h;
         let sep_rc = RECT {
@@ -915,7 +908,7 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             right: card_rc.right - s(12),
             bottom: detail_base + s(3),
         };
-        FillRect(mem_dc, &sep_rc, div_brush);
+        canvas.fill_rect(&sep_rc, theme.divider);
 
         let span = if show_week {
             SEVEN_DAYS_SECS
@@ -944,7 +937,7 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             _ => None,
         };
         let selected = draw_detail_chart(
-            mem_dc,
+            canvas,
             &chart_rc,
             pts,
             (now, span),
@@ -967,7 +960,7 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             s_tr.chart_range_24h_7d
         };
         draw_pill_btn(
-            mem_dc,
+            canvas,
             &range_rc,
             period,
             false,
@@ -983,7 +976,7 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
                 bottom: range_rc.bottom,
             };
             draw_text_fitted(
-                mem_dc,
+                canvas.hdc(),
                 ui_font,
                 s(11),
                 FW_NORMAL as i32,
@@ -995,14 +988,20 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             );
         }
 
-        // Subtle recessed metric strip behind daily drain / weekly charges / health trend.
+        // Subtle recessed telemetry strip behind daily drain / weekly charges / health trend.
         let strip_rc = RECT {
             left: card_rc.left + s(12),
             top: detail_base + s(76),
             right: card_rc.right - s(12),
             bottom: detail_base + s(119),
         };
-        draw_round_box(mem_dc, &strip_rc, s(6), theme.bg, Some(theme.divider));
+        draw_round_box(
+            canvas,
+            &strip_rc,
+            s(6) as f32,
+            theme.bg,
+            Some(theme.divider),
+        );
 
         let daily_str = match (
             stats.and_then(|st| st.daily_drain_pct),
@@ -1025,7 +1024,7 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             bottom: detail_base + s(96),
         };
         draw_text(
-            mem_dc,
+            canvas.hdc(),
             &daily_str,
             &mut left_stat,
             theme.text_secondary,
@@ -1052,7 +1051,7 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             bottom: detail_base + s(96),
         };
         draw_text(
-            mem_dc,
+            canvas.hdc(),
             &chg_str,
             &mut right_stat,
             theme.text_secondary,
@@ -1062,51 +1061,67 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
         let trend = stats
             .and_then(|st| st.health_trend)
             .unwrap_or(BatteryHealthTrend::Calibrating);
-        let (trend_txt, trend_col) = match trend {
+        let (trend_txt, trend_dot, trend_col) = match trend {
             BatteryHealthTrend::Calibrating => (
-                format!("○ {}: {}", s_tr.health_label, s_tr.health_calibrating),
+                format!("{}: {}", s_tr.health_label, s_tr.health_calibrating),
+                theme.text_muted,
                 theme.text_muted,
             ),
-            BatteryHealthTrend::Healthy(d) => (
-                if d > 0 {
-                    format!("● {}: {} (+{}%)", s_tr.health_label, s_tr.health_good, d)
-                } else {
-                    format!("● {}: {}", s_tr.health_label, s_tr.health_good)
-                },
-                if theme.light {
+            BatteryHealthTrend::Healthy(d) => {
+                let col = if theme.light {
                     rgb(22, 163, 74)
                 } else {
-                    rgb(74, 222, 128)
-                },
-            ),
-            BatteryHealthTrend::ModerateWear(d) => (
-                format!(
-                    "▲ {}: {} (+{}%)",
-                    s_tr.health_label, s_tr.health_moderate, d
-                ),
-                if theme.light {
-                    rgb(180, 120, 4)
+                    rgb(34, 197, 94)
+                };
+                (
+                    if d > 0 {
+                        format!("{}: {} (+{}%)", s_tr.health_label, s_tr.health_good, d)
+                    } else {
+                        format!("{}: {}", s_tr.health_label, s_tr.health_good)
+                    },
+                    col,
+                    theme.text_secondary,
+                )
+            }
+            BatteryHealthTrend::ModerateWear(d) => {
+                let col = if theme.light {
+                    rgb(202, 138, 4)
                 } else {
-                    rgb(250, 204, 21)
-                },
-            ),
-            BatteryHealthTrend::HighWear(d) => (
-                format!("▲ {}: {} (+{}%)", s_tr.health_label, s_tr.health_wear, d),
-                if theme.light {
+                    rgb(234, 179, 8)
+                };
+                (
+                    format!("{}: {} (+{}%)", s_tr.health_label, s_tr.health_moderate, d),
+                    col,
+                    col,
+                )
+            }
+            BatteryHealthTrend::HighWear(d) => {
+                let col = if theme.light {
                     rgb(220, 38, 38)
                 } else {
                     rgb(248, 113, 113)
-                },
-            ),
+                };
+                (
+                    format!("{}: {} (+{}%)", s_tr.health_label, s_tr.health_wear, d),
+                    col,
+                    col,
+                )
+            }
         };
+        canvas.fill_circle(
+            (card_rc.left + s(21)) as f32,
+            (detail_base + s(108)) as f32,
+            (s(3) as f32).max(2.4),
+            trend_dot,
+        );
         let mut trend_rc = RECT {
-            left: card_rc.left + s(18),
+            left: card_rc.left + s(28),
             top: detail_base + s(98),
             right: card_rc.right - s(112),
             bottom: detail_base + s(118),
         };
         draw_text(
-            mem_dc,
+            canvas.hdc(),
             &trend_txt,
             &mut trend_rc,
             trend_col,
@@ -1124,7 +1139,7 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             };
             let cmp_str = format!("{:.1}→{:.1}{}", init_r, cur_r, s_tr.rate_per_hour_suffix);
             draw_text(
-                mem_dc,
+                canvas.hdc(),
                 &cmp_str,
                 &mut rate_cmp_rc,
                 theme.text_muted,
@@ -1139,16 +1154,8 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             ]
             .into_iter()
             .map(|(label, reading)| {
-                let value = reading.map_or_else(
-                    || "—".into(),
-                    |(percent, charging)| {
-                        format!(
-                            "{}{}",
-                            if charging { "⚡ " } else { "" },
-                            format_percent(percent)
-                        )
-                    },
-                );
+                let value =
+                    reading.map_or_else(|| "—".into(), |(percent, _)| format_percent(percent));
                 format!("{label} {value}")
             })
             .collect();
@@ -1159,7 +1166,7 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
                 bottom: detail_base + s(140),
             };
             draw_text(
-                mem_dc,
+                canvas.hdc(),
                 &values.join("   ·   "),
                 &mut rect,
                 theme.text_primary,
@@ -1203,7 +1210,7 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             }
             detail_hits.push((rect, idx, command));
             draw_pill_btn(
-                mem_dc,
+                canvas,
                 &rect,
                 text,
                 false,
@@ -1254,7 +1261,7 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             };
             detail_hits.push((rect, idx, command));
             draw_pill_btn(
-                mem_dc,
+                canvas,
                 &rect,
                 text,
                 false,
@@ -1266,35 +1273,35 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
         if !ready {
             detail_hits.truncate(detail_begin);
         }
-        RestoreDC(mem_dc, detail_dc);
+        canvas.restore_clip(prev_clip);
+        RestoreDC(canvas.hdc(), detail_dc);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn paint_devices_footer(
-    mem_dc: HDC,
+    canvas: &mut PopupCanvas<'_>,
     w: i32,
     h: i32,
     pad_x: i32,
     footer_top: i32,
     font_small: HFONT,
-    div_brush: HBRUSH,
     s_tr: &crate::i18n::Strings,
     hover: &HoverBlend,
     s: &impl Fn(i32) -> i32,
     theme: &ThemeColors,
     state: &mut PopupState,
 ) {
-    unsafe {
-        let fdiv = RECT {
-            left: pad_x,
-            top: footer_top,
-            right: w - pad_x,
-            bottom: footer_top + 1,
-        };
-        FillRect(mem_dc, &fdiv, div_brush);
+    let fdiv = RECT {
+        left: pad_x,
+        top: footer_top,
+        right: w - pad_x,
+        bottom: footer_top + 1,
+    };
+    canvas.fill_rect(&fdiv, theme.divider);
 
-        SelectObject(mem_dc, font_small);
+    unsafe {
+        SelectObject(canvas.hdc(), font_small);
         let mut upd_rc = RECT {
             left: pad_x,
             top: footer_top + s(8),
@@ -1303,48 +1310,68 @@ unsafe fn paint_devices_footer(
         };
         let upd_txt = format!("{}: {}", s_tr.updated, state.last_updated);
         draw_text(
-            mem_dc,
+            canvas.hdc(),
             &upd_txt,
             &mut upd_rc,
             theme.text_muted,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
+    }
 
-        let mbtn = RECT {
-            left: w - pad_x - s(142),
-            top: footer_top + s(7),
-            right: w - pad_x,
-            bottom: h - s(7),
-        };
-        state.bar_toggle_rect = mbtn;
-        if !state.config.hide_tray_icons {
-            draw_hover_box(
-                mem_dc,
-                &mbtn,
-                s(6),
-                theme.bg,
-                theme.btn_hover,
-                hover.amount(HoverTarget::MultiToggle),
-            );
-        }
-        let toggle_txt = if state.config.show_taskbar_bar {
-            s_tr.taskbar_bar_on
-        } else {
-            s_tr.taskbar_bar_off
-        };
-        let mut mtxt_rc = mbtn;
+    let mbtn = RECT {
+        left: w - pad_x - s(142),
+        top: footer_top + s(7),
+        right: w - pad_x,
+        bottom: h - s(7),
+    };
+    state.bar_toggle_rect = mbtn;
+    if !state.config.hide_tray_icons {
+        draw_hover_box(
+            canvas,
+            &mbtn,
+            s(5) as f32,
+            theme.bg,
+            theme.btn_hover,
+            hover.amount(HoverTarget::MultiToggle),
+        );
+    }
+    let dot_col = if state.config.hide_tray_icons {
+        theme.text_muted
+    } else if state.config.show_taskbar_bar {
+        theme.accent
+    } else {
+        theme.text_muted
+    };
+    canvas.fill_circle(
+        (mbtn.left + s(10)) as f32,
+        (mbtn.top + mbtn.bottom) as f32 * 0.5,
+        (s(3) as f32).max(2.5),
+        dot_col,
+    );
+    let toggle_txt = if state.config.show_taskbar_bar {
+        s_tr.taskbar_bar_on
+    } else {
+        s_tr.taskbar_bar_off
+    };
+    let mut mtxt_rc = RECT {
+        left: mbtn.left + s(18),
+        top: mbtn.top,
+        right: mbtn.right - s(4),
+        bottom: mbtn.bottom,
+    };
+    unsafe {
         draw_text(
-            mem_dc,
+            canvas.hdc(),
             toggle_txt,
             &mut mtxt_rc,
             if state.config.hide_tray_icons {
                 theme.text_muted
             } else if state.config.show_taskbar_bar {
-                theme.accent
+                theme.text_primary
             } else {
                 theme.text_secondary
             },
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     }
 }

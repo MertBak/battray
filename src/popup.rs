@@ -1,8 +1,12 @@
+mod canvas;
 mod device_view;
+mod icons;
 mod motion;
 mod settings_view;
 
+use canvas::{PopupCanvas, PopupSurface};
 use device_view::paint_devices_view;
+use icons::{ChromeIcon, draw_chrome_icon, draw_device_icon};
 use motion::{CardTransition, HoverBlend, HoverTransition, Slide, ThemeTransition};
 use settings_view::paint_settings_view;
 
@@ -23,13 +27,11 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWCP_ROUND, DwmFlush, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    Arc, BeginPaint, BitBlt, CLEARTYPE_QUALITY, CreateCompatibleBitmap, CreateCompatibleDC,
-    CreatePen, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
-    DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FW_BOLD,
-    FW_NORMAL, FW_SEMIBOLD, FillRect, GetMonitorInfoW, GetStockObject, GetTextExtentPoint32W, HDC,
-    HOLLOW_BRUSH, IntersectClipRect, InvalidateRect, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MonitorFromPoint, MonitorFromWindow, MoveToEx, PAINTSTRUCT, PS_SOLID, RestoreDC, RoundRect,
-    SRCCOPY, SaveDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BeginPaint, BitBlt, CLEARTYPE_QUALITY, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_BOLD, FW_NORMAL,
+    FW_SEMIBOLD, GetMonitorInfoW, GetTextExtentPoint32W, HDC, IntersectClipRect, InvalidateRect,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow, PAINTSTRUCT,
+    RestoreDC, SRCCOPY, SaveDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -54,7 +56,7 @@ use crate::i18n::{
     LangPref, connection_label, device_kind_label, format_charge_eta, format_duration_short,
     format_eta, format_percent, tr,
 };
-use crate::icon::{battery_bar_rgb, kind_accent_rgb};
+use crate::icon::battery_bar_rgb;
 use crate::model::{BatteryEta, ChargeStatus, DeviceBattery, DeviceKind};
 use crate::tray::{
     CMD_ACCENT_AUTO, CMD_ACCENT_CYAN, CMD_ACCENT_GREEN, CMD_ACCENT_ORANGE, CMD_ACCENT_PURPLE,
@@ -1185,12 +1187,12 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
     let extra_hidden = if state.config.hidden_devices.is_empty() {
         0
     } else {
-        s(34)
+        s(40)
     };
     match state.settings_tab {
-        SettingsTab::Appearance => s(1032) + extra_mon,
-        SettingsTab::Notifications => s(428),
-        SettingsTab::System => s(672) + extra_hidden,
+        SettingsTab::Appearance => s(994) + extra_mon,
+        SettingsTab::Notifications => s(412),
+        SettingsTab::System => s(652) + extra_hidden,
     }
 }
 
@@ -1865,95 +1867,65 @@ unsafe fn draw_text_fitted(
     }
 }
 
-unsafe fn draw_round_box(
-    hdc: HDC,
+fn draw_round_box(
+    canvas: &mut PopupCanvas<'_>,
     r: &RECT,
-    radius: i32,
+    radius: f32,
     fill: COLORREF,
     border: Option<COLORREF>,
 ) {
-    unsafe {
-        let brush = CreateSolidBrush(fill);
-        let pen = match border {
-            Some(bc) => CreatePen(PS_SOLID, 1, bc),
-            None => CreatePen(PS_SOLID, 1, fill),
-        };
-        let old_b = SelectObject(hdc, brush);
-        let old_p = SelectObject(hdc, pen);
-        RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
-        SelectObject(hdc, old_b);
-        SelectObject(hdc, old_p);
-        DeleteObject(brush);
-        DeleteObject(pen);
-    }
+    canvas.draw_round_box(r, radius, fill, border);
 }
 
-unsafe fn draw_hover_box(
-    hdc: HDC,
+fn draw_hover_box(
+    canvas: &mut PopupCanvas<'_>,
     rect: &RECT,
-    radius: i32,
+    radius: f32,
     base: COLORREF,
     hovered: COLORREF,
     amount: f32,
 ) {
-    if amount > 0.0 {
-        unsafe {
-            draw_round_box(hdc, rect, radius, blend_color(base, hovered, amount), None);
-        }
+    if amount > 0.004 {
+        canvas.fill_round_rect(rect, radius, blend_color(base, hovered, amount));
     }
 }
 
-unsafe fn draw_fluent_toggle(
-    hdc: HDC,
+fn draw_fluent_toggle(
+    canvas: &mut PopupCanvas<'_>,
     r: &RECT,
     is_on: bool,
     hovered: f32,
     theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
 ) {
-    let h = r.bottom - r.top;
+    let h = (r.bottom - r.top) as f32;
     let fill = if is_on {
         theme.accent
     } else {
         blend_color(theme.track_bg, theme.btn_hover, hovered)
     };
-    let border = if is_on { None } else { Some(theme.text_muted) };
-    unsafe {
-        draw_round_box(hdc, r, h, fill, border);
-        let pad = s(3);
-        let knob_d = (h - pad * 2).max(s(8));
-        let knob_x = if is_on {
-            r.right - pad - knob_d
-        } else {
-            r.left + pad
-        };
-        let knob_col = if is_on {
-            rgb(255, 255, 255)
-        } else if theme.light {
-            rgb(90, 90, 100)
-        } else {
-            rgb(210, 212, 222)
-        };
-        let brush = CreateSolidBrush(knob_col);
-        let pen = CreatePen(PS_SOLID, 1, knob_col);
-        let old_b = SelectObject(hdc, brush);
-        let old_p = SelectObject(hdc, pen);
-        Ellipse(
-            hdc,
-            knob_x,
-            r.top + pad,
-            knob_x + knob_d,
-            r.top + pad + knob_d,
-        );
-        SelectObject(hdc, old_b);
-        SelectObject(hdc, old_p);
-        DeleteObject(brush);
-        DeleteObject(pen);
-    }
+    let border = if is_on { None } else { Some(theme.card_border) };
+    canvas.draw_round_box(r, h * 0.5, fill, border);
+    let pad = s(3) as f32;
+    let knob_r = ((h - pad * 2.0) * 0.5).max(s(4) as f32);
+    let cx = if is_on {
+        r.right as f32 - pad - knob_r
+    } else {
+        r.left as f32 + pad + knob_r
+    };
+    let cy = (r.top + r.bottom) as f32 * 0.5;
+    let knob_col = if is_on {
+        rgb(255, 255, 255)
+    } else if theme.light {
+        rgb(100, 110, 125)
+    } else {
+        rgb(205, 212, 224)
+    };
+    canvas.fill_circle(cx, cy, knob_r, knob_col);
 }
 
 unsafe fn draw_pill_btn(
-    hdc: HDC,
+    canvas: &mut PopupCanvas<'_>,
     r: &RECT,
     label: &str,
     active: bool,
@@ -1971,11 +1943,16 @@ unsafe fn draw_pill_btn(
     } else {
         theme.text_primary
     };
+    let border = if active {
+        None
+    } else {
+        Some(theme.card_border)
+    };
+    canvas.draw_round_box(r, s(5) as f32, bg, border);
+    let mut txt_rc = *r;
     unsafe {
-        draw_round_box(hdc, r, s(7), bg, None);
-        let mut txt_rc = *r;
         draw_text(
-            hdc,
+            canvas.hdc(),
             label,
             &mut txt_rc,
             fg,
@@ -1984,8 +1961,8 @@ unsafe fn draw_pill_btn(
     }
 }
 
-unsafe fn draw_sparkline(
-    hdc: HDC,
+fn draw_sparkline(
+    canvas: &mut PopupCanvas<'_>,
     r: &RECT,
     points: &[u8],
     color: COLORREF,
@@ -1995,32 +1972,27 @@ unsafe fn draw_sparkline(
     if points.len() < 2 {
         return;
     }
-    unsafe {
-        draw_round_box(hdc, r, s(4), theme.track_bg, None);
-        let pad_x = s(4);
-        let pad_y = s(3);
-        let w = (r.right - r.left - pad_x * 2).max(4);
-        let h = (r.bottom - r.top - pad_y * 2).max(4);
-        let min_p = points.iter().copied().min().unwrap_or(0).saturating_sub(5);
-        let max_p = (points.iter().copied().max().unwrap_or(100) + 5).min(100);
-        let span = (max_p.saturating_sub(min_p)).max(10) as f32;
+    canvas.draw_round_box(r, s(4) as f32, theme.bg, Some(theme.divider));
+    let pad_x = s(4) as f32;
+    let pad_y = s(3) as f32;
+    let w = ((r.right - r.left) as f32 - pad_x * 2.0).max(4.0);
+    let h = ((r.bottom - r.top) as f32 - pad_y * 2.0).max(4.0);
+    let min_p = points.iter().copied().min().unwrap_or(0).saturating_sub(5);
+    let max_p = (points.iter().copied().max().unwrap_or(100) + 5).min(100);
+    let span = (max_p.saturating_sub(min_p)).max(10) as f32;
 
-        let pen = CreatePen(PS_SOLID, s(2).max(1), color);
-        let old_p = SelectObject(hdc, pen);
-        let n = points.len();
-        for (i, &val) in points.iter().enumerate() {
-            let px = r.left + pad_x + ((i as f32 / (n - 1) as f32) * w as f32).round() as i32;
+    let n = points.len();
+    let coords: Vec<(f32, f32)> = points
+        .iter()
+        .enumerate()
+        .map(|(i, &val)| {
+            let px = r.left as f32 + pad_x + (i as f32 / (n - 1) as f32) * w;
             let norm = ((val.saturating_sub(min_p)) as f32 / span).clamp(0.0, 1.0);
-            let py = r.bottom - pad_y - (norm * h as f32).round() as i32;
-            if i == 0 {
-                MoveToEx(hdc, px, py, null_mut());
-            } else {
-                LineTo(hdc, px, py);
-            }
-        }
-        SelectObject(hdc, old_p);
-        DeleteObject(pen);
-    }
+            let py = r.bottom as f32 - pad_y - norm * h;
+            (px, py)
+        })
+        .collect();
+    canvas.draw_polyline(&coords, (s(1) as f32).max(1.3), color);
 }
 
 fn nearest_chart_sample(
@@ -2052,8 +2024,8 @@ fn chart_sample_label(at: u64, percent: u8, now: u64) -> String {
     )
 }
 
-unsafe fn draw_detail_chart(
-    hdc: HDC,
+fn draw_detail_chart(
+    canvas: &mut PopupCanvas<'_>,
     r: &RECT,
     points: &[(u64, u8)],
     time_window: (u64, u64),
@@ -2061,215 +2033,64 @@ unsafe fn draw_detail_chart(
     theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
 ) -> Option<(u64, u8)> {
-    unsafe {
-        let (color, hover_x) = appearance;
-        draw_round_box(hdc, r, s(6), theme.track_bg, Some(theme.card_border));
-        let pad_x = s(8);
-        let pad_y = s(8);
-        let cw = (r.right - r.left - pad_x * 2).max(10);
-        let plot_top = r.top + s(25);
-        let ch = (r.bottom - plot_top - pad_y).max(10);
+    let (color, hover_x) = appearance;
+    canvas.draw_round_box(r, s(6) as f32, theme.bg, Some(theme.card_border));
+    let pad_x = s(8) as f32;
+    let pad_y = s(8) as f32;
+    let cw = ((r.right - r.left) as f32 - pad_x * 2.0).max(10.0);
+    let plot_top = (r.top + s(25)) as f32;
+    let bottom_y = r.bottom as f32 - pad_y;
+    let ch = (bottom_y - plot_top).max(10.0);
 
-        // Faint 50% guide line
-        let guide_pen = CreatePen(PS_SOLID, 1, theme.divider);
-        let old_p = SelectObject(hdc, guide_pen);
-        let mid_y = plot_top + ch / 2;
-        MoveToEx(hdc, r.left + pad_x, mid_y, null_mut());
-        LineTo(hdc, r.right - pad_x, mid_y);
-        SelectObject(hdc, old_p);
-        DeleteObject(guide_pen);
+    // Subtle 50% horizontal guide line
+    let mid_y = plot_top + ch * 0.5;
+    canvas.draw_line(
+        r.left as f32 + pad_x,
+        mid_y,
+        r.right as f32 - pad_x,
+        mid_y,
+        1.0,
+        theme.divider,
+    );
 
-        let (now, span) = time_window;
-        let selected = hover_x.and_then(|x| {
-            nearest_chart_sample(
-                points,
-                now,
-                span,
-                f64::from(x - r.left - pad_x) / f64::from(cw),
-            )
-        });
-        if !points.is_empty() {
-            let pen = CreatePen(PS_SOLID, s(2).max(2), color);
-            let old_p = SelectObject(hdc, pen);
-            let start = now.saturating_sub(span);
-            let mut last_px = r.left + pad_x;
-            let mut last_py = r.bottom - pad_y;
-            for (i, &(at, val)) in points.iter().enumerate() {
+    let (now, span) = time_window;
+    let selected = hover_x.and_then(|x| {
+        nearest_chart_sample(
+            points,
+            now,
+            span,
+            f64::from(x - r.left - s(8)) / f64::from(cw),
+        )
+    });
+    if !points.is_empty() {
+        let start = now.saturating_sub(span);
+        let coords: Vec<(f32, f32)> = points
+            .iter()
+            .map(|&(at, val)| {
                 let elapsed = at.saturating_sub(start).min(span);
-                let px = r.left
+                let px = r.left as f32
                     + pad_x
-                    + ((elapsed as f64 / span as f64) * f64::from(cw)).round() as i32;
+                    + (elapsed as f64 / span.max(1) as f64 * f64::from(cw)) as f32;
                 let norm = (val.min(100) as f32 / 100.0).clamp(0.0, 1.0);
-                let py = r.bottom - pad_y - (norm * ch as f32).round() as i32;
-                if i == 0 {
-                    MoveToEx(hdc, px, py, null_mut());
-                } else {
-                    LineTo(hdc, px, py);
-                }
-                last_px = px;
-                last_py = py;
-            }
-            SelectObject(hdc, old_p);
-            DeleteObject(pen);
+                let py = bottom_y - norm * ch;
+                (px, py)
+            })
+            .collect();
+        canvas.fill_area_under_polyline(&coords, bottom_y, color, 0.14);
+        canvas.draw_polyline(&coords, (s(2) as f32).max(1.8), color);
 
-            if let Some((at, val)) = selected {
-                last_px = r.left
-                    + pad_x
-                    + ((at.saturating_sub(start).min(span) as f64 / span.max(1) as f64)
-                        * f64::from(cw))
-                    .round() as i32;
-                last_py =
-                    r.bottom - pad_y - (f32::from(val.min(100)) / 100.0 * ch as f32).round() as i32;
-                let pen = CreatePen(PS_SOLID, 1, theme.text_muted);
-                let old = SelectObject(hdc, pen);
-                MoveToEx(hdc, last_px, plot_top, null_mut());
-                LineTo(hdc, last_px, r.bottom - pad_y);
-                SelectObject(hdc, old);
-                DeleteObject(pen);
-            }
-            let dot_r = s(3).max(2);
-            let brush = CreateSolidBrush(color);
-            let dpen = CreatePen(PS_SOLID, 1, color);
-            let ob = SelectObject(hdc, brush);
-            let op = SelectObject(hdc, dpen);
-            Ellipse(
-                hdc,
-                last_px - dot_r,
-                last_py - dot_r,
-                last_px + dot_r,
-                last_py + dot_r,
-            );
-            SelectObject(hdc, ob);
-            SelectObject(hdc, op);
-            DeleteObject(brush);
-            DeleteObject(dpen);
+        let (mut last_px, mut last_py) = *coords.last().unwrap();
+        if let Some((at, val)) = selected {
+            last_px = r.left as f32
+                + pad_x
+                + (at.saturating_sub(start).min(span) as f64 / span.max(1) as f64 * f64::from(cw))
+                    as f32;
+            last_py = bottom_y - (f32::from(val.min(100)) / 100.0) * ch;
+            canvas.draw_line(last_px, plot_top, last_px, bottom_y, 1.0, theme.text_muted);
         }
-        selected
+        canvas.fill_circle(last_px, last_py, (s(3) as f32).max(2.6), color);
     }
-}
-
-unsafe fn draw_device_glyph(
-    hdc: HDC,
-    cx: i32,
-    cy: i32,
-    s: impl Fn(i32) -> i32,
-    kind: DeviceKind,
-    dev_name: &str,
-    color: COLORREF,
-) {
-    unsafe {
-        let pen = CreatePen(PS_SOLID, s(2).max(1), color);
-        let null_brush = GetStockObject(HOLLOW_BRUSH);
-        let old_p = SelectObject(hdc, pen);
-        let old_b = SelectObject(hdc, null_brush);
-
-        if crate::rustyfiles_sync::is_earbuds_name(dev_name, kind) {
-            let fill = CreateSolidBrush(color);
-            SelectObject(hdc, fill);
-            // Left earbud head + stem
-            Ellipse(hdc, cx - s(8), cy - s(7), cx - s(2), cy - s(1));
-            MoveToEx(hdc, cx - s(6), cy - s(2), null_mut());
-            LineTo(hdc, cx - s(5), cy + s(7));
-            // Right earbud head + stem
-            Ellipse(hdc, cx + s(2), cy - s(7), cx + s(8), cy - s(1));
-            MoveToEx(hdc, cx + s(6), cy - s(2), null_mut());
-            LineTo(hdc, cx + s(5), cy + s(7));
-            SelectObject(hdc, old_b);
-            SelectObject(hdc, old_p);
-            DeleteObject(fill);
-            DeleteObject(pen);
-            return;
-        }
-
-        match kind {
-            DeviceKind::Mouse => {
-                RoundRect(
-                    hdc,
-                    cx - s(6),
-                    cy - s(9),
-                    cx + s(6),
-                    cy + s(9),
-                    s(10),
-                    s(10),
-                );
-                MoveToEx(hdc, cx, cy - s(6), null_mut());
-                LineTo(hdc, cx, cy - s(2));
-            }
-            DeviceKind::Headset => {
-                Arc(
-                    hdc,
-                    cx - s(8),
-                    cy - s(8),
-                    cx + s(8),
-                    cy + s(6),
-                    cx + s(8),
-                    cy - s(1),
-                    cx - s(8),
-                    cy - s(1),
-                );
-                let fill = CreateSolidBrush(color);
-                SelectObject(hdc, fill);
-                RoundRect(hdc, cx - s(9), cy - s(1), cx - s(5), cy + s(7), s(3), s(3));
-                RoundRect(hdc, cx + s(5), cy - s(1), cx + s(9), cy + s(7), s(3), s(3));
-                SelectObject(hdc, null_brush);
-                DeleteObject(fill);
-            }
-            DeviceKind::Gamepad => {
-                RoundRect(hdc, cx - s(9), cy - s(5), cx + s(9), cy + s(6), s(8), s(8));
-                MoveToEx(hdc, cx - s(6), cy, null_mut());
-                LineTo(hdc, cx - s(2), cy);
-                MoveToEx(hdc, cx - s(4), cy - s(2), null_mut());
-                LineTo(hdc, cx - s(4), cy + s(2));
-                let fill = CreateSolidBrush(color);
-                SelectObject(hdc, fill);
-                Ellipse(hdc, cx + s(2), cy - s(2), cx + s(5), cy + s(1));
-                Ellipse(hdc, cx + s(4), cy + s(1), cx + s(7), cy + s(4));
-                SelectObject(hdc, null_brush);
-                DeleteObject(fill);
-            }
-            DeviceKind::Keyboard => {
-                RoundRect(hdc, cx - s(9), cy - s(5), cx + s(9), cy + s(5), s(3), s(3));
-                MoveToEx(hdc, cx - s(6), cy - s(1), null_mut());
-                LineTo(hdc, cx + s(6), cy - s(1));
-                MoveToEx(hdc, cx - s(4), cy + s(2), null_mut());
-                LineTo(hdc, cx + s(4), cy + s(2));
-            }
-            DeviceKind::Speaker => {
-                RoundRect(hdc, cx - s(6), cy - s(8), cx + s(6), cy + s(8), s(3), s(3));
-                Ellipse(hdc, cx - s(3), cy, cx + s(3), cy + s(6));
-                Ellipse(hdc, cx - s(1), cy - s(5), cx + s(2), cy - s(2));
-            }
-            DeviceKind::Phone => {
-                RoundRect(hdc, cx - s(5), cy - s(9), cx + s(5), cy + s(9), s(3), s(3));
-                MoveToEx(hdc, cx - s(2), cy + s(6), null_mut());
-                LineTo(hdc, cx + s(2), cy + s(6));
-            }
-            DeviceKind::Bluetooth => {
-                MoveToEx(hdc, cx - s(4), cy - s(4), null_mut());
-                LineTo(hdc, cx + s(4), cy + s(4));
-                LineTo(hdc, cx, cy + s(8));
-                LineTo(hdc, cx, cy - s(8));
-                LineTo(hdc, cx + s(4), cy - s(4));
-                LineTo(hdc, cx - s(4), cy + s(4));
-            }
-            DeviceKind::Laptop => {
-                RoundRect(hdc, cx - s(7), cy - s(6), cx + s(7), cy + s(3), s(2), s(2));
-                MoveToEx(hdc, cx - s(9), cy + s(5), null_mut());
-                LineTo(hdc, cx + s(9), cy + s(5));
-            }
-            DeviceKind::Ups => {
-                RoundRect(hdc, cx - s(6), cy - s(8), cx + s(6), cy + s(8), s(3), s(3));
-                MoveToEx(hdc, cx + s(1), cy - s(4), null_mut());
-                LineTo(hdc, cx - s(2), cy);
-                LineTo(hdc, cx + s(2), cy);
-                LineTo(hdc, cx - s(1), cy + s(4));
-            }
-        }
-
-        SelectObject(hdc, old_p);
-        SelectObject(hdc, old_b);
-        DeleteObject(pen);
-    }
+    selected
 }
 
 unsafe fn paint_popup(hwnd: HWND, state: &mut PopupState) {
@@ -2290,45 +2111,27 @@ unsafe fn paint_popup(hwnd: HWND, state: &mut PopupState) {
             return;
         }
 
-        let mem_dc = CreateCompatibleDC(hdc);
-        if mem_dc.is_null() {
+        let Some(mut surface) = PopupSurface::new(hdc, w, h) else {
             EndPaint(hwnd, &ps);
             return;
-        }
-        let mem_bmp = CreateCompatibleBitmap(hdc, w, h);
-        if mem_bmp.is_null() {
-            DeleteDC(mem_dc);
-            EndPaint(hwnd, &ps);
-            return;
-        }
-        let old_bmp = SelectObject(mem_dc, mem_bmp);
-        if old_bmp.is_null() || old_bmp as isize == -1 {
-            DeleteObject(mem_bmp);
-            DeleteDC(mem_dc);
-            EndPaint(hwnd, &ps);
-            return;
-        }
-        SetBkMode(mem_dc, TRANSPARENT as i32);
+        };
+        let mut canvas = surface.canvas();
+        SetBkMode(canvas.hdc(), TRANSPARENT as i32);
 
         let dpi = GetDpiForWindow(hwnd).max(96);
         let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
         let theme = state.animated_theme();
 
-        let bg_brush = CreateSolidBrush(theme.bg);
-        FillRect(mem_dc, &rc, bg_brush);
-        DeleteObject(bg_brush);
+        canvas.fill_rect(&rc, theme.bg);
 
         match state.view {
-            PopupView::Devices => paint_devices_view(mem_dc, w, h, &s, &theme, state),
+            PopupView::Devices => paint_devices_view(&mut canvas, w, h, &s, &theme, state),
             PopupView::Settings => {
-                paint_settings_view(mem_dc, w, h, &s, &theme, state);
+                paint_settings_view(&mut canvas, w, h, &s, &theme, state);
             }
         }
 
-        BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-        SelectObject(mem_dc, old_bmp);
-        DeleteObject(mem_bmp);
-        DeleteDC(mem_dc);
+        BitBlt(hdc, 0, 0, w, h, canvas.hdc(), 0, 0, SRCCOPY);
         EndPaint(hwnd, &ps);
         update_motion_timer(hwnd, state);
     }
@@ -2337,6 +2140,7 @@ unsafe fn paint_popup(hwnd: HWND, state: &mut PopupState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC};
 
     #[test]
     fn popup_rect_pos_handles_top_dock_bottom_dock_and_narrow_monitors() {
@@ -2463,13 +2267,14 @@ mod tests {
             let dc = CreateCompatibleDC(null_mut());
             assert!(!dc.is_null());
             let theme = ThemeColors::for_pref(ThemePref::Dark, AccentPref::Cyan);
-            paint_devices_view(dc, 368, 420, &|v| v, &theme, &mut state);
+            let mut canvas = PopupCanvas::headless(dc);
+            paint_devices_view(&mut canvas, 368, 420, &|v| v, &theme, &mut state);
             let header = state.card_hits[0].pin;
             let x = (header.left + header.right) / 2;
             assert!(hit_test(&state, x, header.top + 20) == HoverTarget::Card(0));
             assert!(hit_test(&state, x, header.top + 120) == HoverTarget::None);
             state.card_transition = None;
-            paint_devices_view(dc, 368, 420, &|v| v, &theme, &mut state);
+            paint_devices_view(&mut canvas, 368, 420, &|v| v, &theme, &mut state);
             assert!(matches!(
                 hit_test(&state, x, header.top + 120),
                 HoverTarget::ChartSample(_)
@@ -2682,7 +2487,8 @@ mod tests {
             let dc = CreateCompatibleDC(null_mut());
             assert!(!dc.is_null());
             let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
-            paint_settings_view(dc, dims.0, dims.1, &|n| n, &theme, &mut st);
+            let mut canvas = PopupCanvas::headless(dc);
+            paint_settings_view(&mut canvas, dims.0, dims.1, &|n| n, &theme, &mut st);
             DeleteDC(dc);
         }
         assert!(
@@ -2705,7 +2511,8 @@ mod tests {
             let bottom = unsafe {
                 let dc = CreateCompatibleDC(null_mut());
                 assert!(!dc.is_null());
-                let b = paint_settings_view(dc, dims.0, dims.1, &|n| n, &theme, &mut st);
+                let mut canvas = PopupCanvas::headless(dc);
+                let b = paint_settings_view(&mut canvas, dims.0, dims.1, &|n| n, &theme, &mut st);
                 DeleteDC(dc);
                 b
             };
@@ -2721,7 +2528,8 @@ mod tests {
         let notif_bottom = unsafe {
             let dc = CreateCompatibleDC(null_mut());
             assert!(!dc.is_null());
-            let b = paint_settings_view(dc, dims.0, dims.1, &|n| n, &theme, &mut st);
+            let mut canvas = PopupCanvas::headless(dc);
+            let b = paint_settings_view(&mut canvas, dims.0, dims.1, &|n| n, &theme, &mut st);
             DeleteDC(dc);
             b
         };
@@ -2741,7 +2549,8 @@ mod tests {
             let sys_bottom = unsafe {
                 let dc = CreateCompatibleDC(null_mut());
                 assert!(!dc.is_null());
-                let b = paint_settings_view(dc, dims.0, dims.1, &|n| n, &theme, &mut st);
+                let mut canvas = PopupCanvas::headless(dc);
+                let b = paint_settings_view(&mut canvas, dims.0, dims.1, &|n| n, &theme, &mut st);
                 DeleteDC(dc);
                 b
             };
@@ -2815,7 +2624,8 @@ mod tests {
             let dc = CreateCompatibleDC(null_mut());
             assert!(!dc.is_null());
             let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
-            paint_devices_view(dc, 368, 270, &|n| n, &theme, &mut st);
+            let mut canvas = PopupCanvas::headless(dc);
+            paint_devices_view(&mut canvas, 368, 270, &|n| n, &theme, &mut st);
             DeleteDC(dc);
             let r = st.card_hits[0].rename.unwrap();
             // A new poll updates model state before Windows processes the queued repaint.
@@ -3048,7 +2858,8 @@ mod tests {
                 }
                 let (w, h) = compute_popup_size(&st, 96, 1200);
                 let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
-                let bottom = paint_settings_view(dc, w, h, &|n| n, &theme, &mut st);
+                let mut canvas = PopupCanvas::headless(dc);
+                let bottom = paint_settings_view(&mut canvas, w, h, &|n| n, &theme, &mut st);
                 let body_bottom = h - 44;
                 assert!(
                     bottom <= body_bottom,
@@ -3098,7 +2909,8 @@ mod tests {
             let dc = CreateCompatibleDC(null_mut());
             assert!(!dc.is_null());
             let theme = ThemeColors::for_pref(ThemePref::Dark, AccentPref::Cyan);
-            paint_devices_view(dc, 368, 420, &|v| v, &theme, &mut st_sleep);
+            let mut canvas = PopupCanvas::headless(dc);
+            paint_devices_view(&mut canvas, 368, 420, &|v| v, &theme, &mut st_sleep);
             let header = st_sleep.card_hits[0].pin;
             assert_eq!(header.bottom - header.top, 56);
             let x = (header.left + header.right) / 2;

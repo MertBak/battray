@@ -12,7 +12,6 @@ fn push_hit(hits: &mut Vec<HitBox>, rect: RECT, cmd_id: u32, hides_popup: bool) 
 }
 
 struct SettingsTabCtx<'a, S: Fn(i32) -> i32> {
-    mem_dc: HDC,
     w: i32,
     pad_x: i32,
     font_row: HFONT,
@@ -24,69 +23,114 @@ struct SettingsTabCtx<'a, S: Fn(i32) -> i32> {
 }
 
 impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
-    unsafe fn draw_section_header(&self, y_pos: i32, title: &str) -> i32 {
+    fn draw_section_header(&self, canvas: &mut PopupCanvas<'_>, y_pos: i32, title: &str) -> i32 {
         let s = self.s;
         let theme = self.theme;
         unsafe {
-            let div_brush = CreateSolidBrush(theme.divider);
-            let div_rc = RECT {
-                left: self.pad_x,
-                top: y_pos + s(3),
-                right: self.w - self.pad_x,
-                bottom: y_pos + s(4),
-            };
-            FillRect(self.mem_dc, &div_rc, div_brush);
-            DeleteObject(div_brush);
-
-            SelectObject(self.mem_dc, self.font_pill);
+            SelectObject(canvas.hdc(), self.font_pill);
             let mut lbl_rc = RECT {
                 left: self.pad_x + s(2),
-                top: y_pos + s(6),
+                top: y_pos + s(4),
                 right: self.w - self.pad_x,
-                bottom: y_pos + s(22),
+                bottom: y_pos + s(20),
             };
             draw_text(
-                self.mem_dc,
+                canvas.hdc(),
                 title,
                 &mut lbl_rc,
                 theme.text_muted,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
         }
-        y_pos + s(24)
+        y_pos + s(22)
+    }
+
+    fn begin_group_panel(&self, canvas: &mut PopupCanvas<'_>, top: i32, height: i32) {
+        let s = self.s;
+        let rect = RECT {
+            left: self.pad_x,
+            top,
+            right: self.w - self.pad_x,
+            bottom: top + height,
+        };
+        draw_round_box(
+            canvas,
+            &rect,
+            s(8) as f32,
+            self.theme.card_bg,
+            Some(self.theme.card_border),
+        );
+    }
+
+    fn draw_row_divider(&self, canvas: &mut PopupCanvas<'_>, y_pos: i32) {
+        let s = self.s;
+        let rc = RECT {
+            left: self.pad_x + s(10),
+            top: y_pos,
+            right: self.w - self.pad_x - s(10),
+            bottom: y_pos + 1,
+        };
+        canvas.fill_rect(&rc, self.theme.divider);
     }
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_toggle_row(
         &self,
-        hdc: HDC,
+        canvas: &mut PopupCanvas<'_>,
         y_pos: i32,
+        row_h: i32,
         label: &str,
         is_on: bool,
         cmd_id: u32,
-        hover: &HoverBlend,
+        divider: bool,
         hits: &mut Vec<HitBox>,
-    ) {
+    ) -> i32 {
         let s = self.s;
         let theme = self.theme;
-        unsafe {
-            let row_rc = RECT {
-                left: self.pad_x,
-                top: y_pos,
-                right: self.w - self.pad_x,
-                bottom: y_pos + s(28),
+        let h = s(row_h);
+        if divider {
+            self.draw_row_divider(canvas, y_pos);
+        }
+        let row_rc = RECT {
+            left: self.pad_x,
+            top: y_pos,
+            right: self.w - self.pad_x,
+            bottom: y_pos + h,
+        };
+        let enabled = cmd_id != 0;
+        let hov = if enabled {
+            self.hover_blend.amount(HoverTarget::SettingItem(push_hit(
+                hits, row_rc, cmd_id, false,
+            )))
+        } else {
+            0.0
+        };
+        if enabled && hov > 0.004 {
+            let hrc = RECT {
+                left: row_rc.left + s(2),
+                top: row_rc.top + s(2),
+                right: row_rc.right - s(2),
+                bottom: row_rc.bottom - s(2),
             };
-            draw_round_box(hdc, &row_rc, s(8), theme.card_bg, Some(theme.card_border));
-            SelectObject(hdc, self.font_row);
+            draw_hover_box(
+                canvas,
+                &hrc,
+                s(6) as f32,
+                theme.card_bg,
+                theme.card_hover,
+                hov,
+            );
+        }
+        unsafe {
+            SelectObject(canvas.hdc(), self.font_row);
             let mut l_rc = RECT {
                 left: row_rc.left + s(10),
                 top: row_rc.top,
                 right: row_rc.right - s(56),
                 bottom: row_rc.bottom,
             };
-            let enabled = cmd_id != 0;
             draw_text(
-                hdc,
+                canvas.hdc(),
                 label,
                 &mut l_rc,
                 if enabled {
@@ -96,68 +140,63 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 },
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
-            let sw_rc = RECT {
-                left: row_rc.right - s(48),
-                top: row_rc.top + s(4),
-                right: row_rc.right - s(8),
-                bottom: row_rc.bottom - s(4),
-            };
-            let hov = if enabled {
-                hover.amount(HoverTarget::SettingItem(push_hit(
-                    hits, row_rc, cmd_id, false,
-                )))
-            } else {
-                0.0
-            };
-            if enabled {
-                draw_fluent_toggle(hdc, &sw_rc, is_on, hov, theme, s);
-            } else {
-                draw_round_box(hdc, &sw_rc, s(18), theme.pill_bg, Some(theme.card_border));
-                let knob_d = s(12);
-                let kx = if is_on {
-                    sw_rc.right - s(4) - knob_d
-                } else {
-                    sw_rc.left + s(4)
-                };
-                let ky = sw_rc.top + (sw_rc.bottom - sw_rc.top - knob_d) / 2;
-                let knob_rc = RECT {
-                    left: kx,
-                    top: ky,
-                    right: kx + knob_d,
-                    bottom: ky + knob_d,
-                };
-                draw_round_box(hdc, &knob_rc, knob_d, theme.text_muted, None);
-            }
         }
+        let sw_h = s(18);
+        let sw_top = row_rc.top + (h - sw_h) / 2;
+        let sw_rc = RECT {
+            left: row_rc.right - s(46),
+            top: sw_top,
+            right: row_rc.right - s(10),
+            bottom: sw_top + sw_h,
+        };
+        if enabled {
+            draw_fluent_toggle(canvas, &sw_rc, is_on, hov, theme, s);
+        } else {
+            draw_round_box(
+                canvas,
+                &sw_rc,
+                sw_h as f32 * 0.5,
+                theme.pill_bg,
+                Some(theme.card_border),
+            );
+            let knob_r = ((sw_h - s(6)) as f32 * 0.5).max(s(4) as f32);
+            let kx = if is_on {
+                sw_rc.right as f32 - s(3) as f32 - knob_r
+            } else {
+                sw_rc.left as f32 + s(3) as f32 + knob_r
+            };
+            let ky = (sw_rc.top + sw_rc.bottom) as f32 * 0.5;
+            canvas.fill_circle(kx, ky, knob_r, theme.text_muted);
+        }
+        y_pos + h
     }
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_pill_row(
         &self,
+        canvas: &mut PopupCanvas<'_>,
         y_pos: i32,
         row_h: i32,
         label: &str,
         label_right_inset: i32,
+        divider: bool,
         pills: &[(u32, bool, &str, i32)],
         hits: &mut Vec<HitBox>,
     ) -> i32 {
         let s = self.s;
         let theme = self.theme;
+        let h = s(row_h);
+        if divider {
+            self.draw_row_divider(canvas, y_pos);
+        }
+        let row_rc = RECT {
+            left: self.pad_x,
+            top: y_pos,
+            right: self.w - self.pad_x,
+            bottom: y_pos + h,
+        };
         unsafe {
-            let row_rc = RECT {
-                left: self.pad_x,
-                top: y_pos,
-                right: self.w - self.pad_x,
-                bottom: y_pos + s(row_h),
-            };
-            draw_round_box(
-                self.mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
-            SelectObject(self.mem_dc, self.font_row);
+            SelectObject(canvas.hdc(), self.font_row);
             let mut l_rc = RECT {
                 left: row_rc.left + s(10),
                 top: row_rc.top,
@@ -165,14 +204,14 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 bottom: row_rc.bottom,
             };
             draw_text(
-                self.mem_dc,
+                canvas.hdc(),
                 label,
                 &mut l_rc,
                 theme.text_primary,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
-            SelectObject(self.mem_dc, self.font_pill);
-            let mut rx = row_rc.right - s(8);
+            SelectObject(canvas.hdc(), self.font_pill);
+            let mut rx = row_rc.right - s(10);
             for &(cmd, active, lbl, width) in pills {
                 let pr = RECT {
                     left: rx - s(width),
@@ -182,7 +221,7 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 };
                 let idx = push_hit(hits, pr, cmd, false);
                 draw_pill_btn(
-                    self.mem_dc,
+                    canvas,
                     &pr,
                     lbl,
                     active,
@@ -193,36 +232,35 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 rx = pr.left - s(4);
             }
         }
-        y_pos + s(row_h + 4)
+        y_pos + h
     }
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_action_row(
         &self,
+        canvas: &mut PopupCanvas<'_>,
         y_pos: i32,
         row_h: i32,
         label: &str,
+        divider: bool,
         buttons: &[(u32, &str, i32, bool)],
         hits: &mut Vec<HitBox>,
     ) -> i32 {
         let s = self.s;
         let theme = self.theme;
+        let h = s(row_h);
+        if divider {
+            self.draw_row_divider(canvas, y_pos);
+        }
+        let row_rc = RECT {
+            left: self.pad_x,
+            top: y_pos,
+            right: self.w - self.pad_x,
+            bottom: y_pos + h,
+        };
         unsafe {
-            let row_rc = RECT {
-                left: self.pad_x,
-                top: y_pos,
-                right: self.w - self.pad_x,
-                bottom: y_pos + s(row_h),
-            };
-            draw_round_box(
-                self.mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
-            SelectObject(self.mem_dc, self.font_pill);
-            let mut rx = row_rc.right - s(8);
+            SelectObject(canvas.hdc(), self.font_pill);
+            let mut rx = row_rc.right - s(10);
             for &(cmd, lbl, width, hides_popup) in buttons {
                 let br = RECT {
                     left: rx - s(width),
@@ -232,7 +270,7 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 };
                 let idx = push_hit(hits, br, cmd, hides_popup);
                 draw_pill_btn(
-                    self.mem_dc,
+                    canvas,
                     &br,
                     lbl,
                     false,
@@ -242,7 +280,7 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 );
                 rx = br.left - s(4);
             }
-            SelectObject(self.mem_dc, self.font_row);
+            SelectObject(canvas.hdc(), self.font_row);
             let mut l_rc = RECT {
                 left: row_rc.left + s(10),
                 top: row_rc.top,
@@ -250,70 +288,72 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 bottom: row_rc.bottom,
             };
             draw_text(
-                self.mem_dc,
+                canvas.hdc(),
                 label,
                 &mut l_rc,
                 theme.text_primary,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
-            row_rc.bottom
         }
+        y_pos + h
     }
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_toggle_pct_row(
         &self,
+        canvas: &mut PopupCanvas<'_>,
         y_pos: i32,
+        row_h: i32,
         label: &str,
         is_on: bool,
         toggle_cmd: u32,
         selected: u8,
+        divider: bool,
         pills: &[(u32, u8, i32)],
         hits: &mut Vec<HitBox>,
     ) -> i32 {
         let s = self.s;
         let theme = self.theme;
+        let h = s(row_h);
+        if divider {
+            self.draw_row_divider(canvas, y_pos);
+        }
+        let row_rc = RECT {
+            left: self.pad_x,
+            top: y_pos,
+            right: self.w - self.pad_x,
+            bottom: y_pos + h,
+        };
+        let sw_h = s(18);
+        let sw_top = row_rc.top + (h - sw_h) / 2;
+        let sw_rc = RECT {
+            left: row_rc.right - s(46),
+            top: sw_top,
+            right: row_rc.right - s(10),
+            bottom: sw_top + sw_h,
+        };
+        let sw_idx = push_hit(hits, sw_rc, toggle_cmd, false);
+        draw_fluent_toggle(
+            canvas,
+            &sw_rc,
+            is_on,
+            self.hover_blend.amount(HoverTarget::SettingItem(sw_idx)),
+            theme,
+            s,
+        );
         unsafe {
-            let row_rc = RECT {
-                left: self.pad_x,
-                top: y_pos,
-                right: self.w - self.pad_x,
-                bottom: y_pos + s(32),
-            };
-            draw_round_box(
-                self.mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
-            let sw_rc = RECT {
-                left: row_rc.right - s(46),
-                top: row_rc.top + s(6),
-                right: row_rc.right - s(8),
-                bottom: row_rc.bottom - s(6),
-            };
-            let sw_idx = push_hit(hits, sw_rc, toggle_cmd, false);
-            draw_fluent_toggle(
-                self.mem_dc,
-                &sw_rc,
-                is_on,
-                self.hover_blend.amount(HoverTarget::SettingItem(sw_idx)),
-                theme,
-                s,
-            );
-            SelectObject(self.mem_dc, self.font_pill);
+            SelectObject(canvas.hdc(), self.font_pill);
             let mut rx = sw_rc.left - s(8);
             for &(cmd, val, width) in pills {
                 let pr = RECT {
                     left: rx - s(width),
-                    top: row_rc.top + s(5),
+                    top: row_rc.top + s(6),
                     right: rx,
-                    bottom: row_rc.bottom - s(5),
+                    bottom: row_rc.bottom - s(6),
                 };
                 let idx = push_hit(hits, pr, cmd, false);
                 draw_pill_btn(
-                    self.mem_dc,
+                    canvas,
                     &pr,
                     &format_percent(val),
                     selected == val,
@@ -323,7 +363,7 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 );
                 rx = pr.left - s(3);
             }
-            SelectObject(self.mem_dc, self.font_row);
+            SelectObject(canvas.hdc(), self.font_row);
             let mut l_rc = RECT {
                 left: row_rc.left + s(10),
                 top: row_rc.top,
@@ -331,39 +371,39 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
                 bottom: row_rc.bottom,
             };
             draw_text(
-                self.mem_dc,
+                canvas.hdc(),
                 label,
                 &mut l_rc,
                 theme.text_primary,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
-            y_pos + s(36)
         }
+        y_pos + h
     }
 }
 
 pub(super) unsafe fn paint_settings_view(
-    mem_dc: HDC,
+    canvas: &mut PopupCanvas<'_>,
     w: i32,
     h: i32,
     s: &impl Fn(i32) -> i32,
     theme: &ThemeColors,
     state: &mut PopupState,
 ) -> i32 {
+    let icon_scale = s(100) as f32 / 100.0;
     unsafe {
         let ui_font =
             crate::rustyfiles_sync::effective_ui_font(&state.config.ui_font, !theme.light);
         let font_title = create_ui_font(&ui_font, s(15), FW_SEMIBOLD as i32);
         let font_row = create_ui_font(&ui_font, s(13), FW_NORMAL as i32);
         let font_pill = create_ui_font(&ui_font, s(11), FW_SEMIBOLD as i32);
-        let font_sym = create_ui_font(crate::font::DEFAULT_FACE, s(15), FW_SEMIBOLD as i32);
 
         let s_tr = tr();
         let hover_blend = state.hover_blend();
         let pad_x = s(14);
         let header_h = s(48);
 
-        // Header: Back arrow + "Settings" + version tag
+        // Header: Vector back arrow + "Settings" + version tag
         let bbtn = RECT {
             left: pad_x,
             top: s(10),
@@ -371,25 +411,18 @@ pub(super) unsafe fn paint_settings_view(
             bottom: s(38),
         };
         state.back_rect = bbtn;
-        draw_hover_box(
-            mem_dc,
-            &bbtn,
-            s(8),
-            theme.bg,
-            theme.btn_hover,
-            hover_blend.amount(HoverTarget::BackBtn),
-        );
-        let old_font = SelectObject(mem_dc, font_sym);
-        let mut b_txt = bbtn;
-        draw_text(
-            mem_dc,
-            "←",
-            &mut b_txt,
-            theme.text_primary,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        let b_hov = hover_blend.amount(HoverTarget::BackBtn);
+        draw_hover_box(canvas, &bbtn, s(6) as f32, theme.bg, theme.btn_hover, b_hov);
+        draw_chrome_icon(
+            canvas,
+            (bbtn.left + bbtn.right) as f32 * 0.5,
+            (bbtn.top + bbtn.bottom) as f32 * 0.5,
+            icon_scale,
+            ChromeIcon::Back,
+            blend_color(theme.text_secondary, theme.text_primary, b_hov),
         );
 
-        SelectObject(mem_dc, font_title);
+        let old_font = SelectObject(canvas.hdc(), font_title);
         let mut t_rc = RECT {
             left: bbtn.right + s(8),
             top: s(10),
@@ -397,14 +430,14 @@ pub(super) unsafe fn paint_settings_view(
             bottom: s(38),
         };
         draw_text(
-            mem_dc,
+            canvas.hdc(),
             s_tr.settings_title,
             &mut t_rc,
             theme.text_primary,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
 
-        SelectObject(mem_dc, font_pill);
+        SelectObject(canvas.hdc(), font_pill);
         let mut v_rc = RECT {
             left: w - s(84),
             top: s(10),
@@ -412,33 +445,44 @@ pub(super) unsafe fn paint_settings_view(
             bottom: s(38),
         };
         draw_text(
-            mem_dc,
+            canvas.hdc(),
             concat!("v", env!("CARGO_PKG_VERSION")),
             &mut v_rc,
             theme.text_muted,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
         );
 
-        let div_brush = CreateSolidBrush(theme.divider);
         let div_rc = RECT {
             left: pad_x,
             top: header_h - 1,
             right: w - pad_x,
             bottom: header_h,
         };
-        FillRect(mem_dc, &div_rc, div_brush);
-        DeleteObject(div_brush);
+        canvas.fill_rect(&div_rc, theme.divider);
 
         state.setting_hits.clear();
         let mut y = header_h + s(8);
 
-        // 3-tab segmented strip (Appearance / Notifications / System)
+        // Unified recessed segmented tab strip (elevated active tab, not neon cyan)
         {
-            let tab_gap = s(6);
-            let inner_w = w - pad_x * 2;
+            let tab_container = RECT {
+                left: pad_x,
+                top: y,
+                right: w - pad_x,
+                bottom: y + s(28),
+            };
+            draw_round_box(
+                canvas,
+                &tab_container,
+                s(7) as f32,
+                theme.pill_bg,
+                Some(theme.card_border),
+            );
+            let inner_pad = s(3);
+            let tab_gap = s(2);
+            let inner_w = (tab_container.right - tab_container.left - inner_pad * 2).max(90);
             let tab_w = (inner_w - tab_gap * 2) / 3;
-            let tab_h = s(26);
-            SelectObject(mem_dc, font_pill);
+            SelectObject(canvas.hdc(), font_pill);
             for (i, (tab, lbl)) in [
                 (SettingsTab::Appearance, s_tr.tab_appearance),
                 (SettingsTab::Notifications, s_tr.tab_notifications),
@@ -447,22 +491,49 @@ pub(super) unsafe fn paint_settings_view(
             .into_iter()
             .enumerate()
             {
-                let left = pad_x + (i as i32) * (tab_w + tab_gap);
+                let left = tab_container.left + inner_pad + (i as i32) * (tab_w + tab_gap);
                 let tr = RECT {
                     left,
-                    top: y,
-                    right: if i == 2 { w - pad_x } else { left + tab_w },
-                    bottom: y + tab_h,
+                    top: tab_container.top + inner_pad,
+                    right: if i == 2 {
+                        tab_container.right - inner_pad
+                    } else {
+                        left + tab_w
+                    },
+                    bottom: tab_container.bottom - inner_pad,
                 };
                 state.tab_rects[i] = tr;
-                draw_pill_btn(
-                    mem_dc,
-                    &tr,
+                let active = state.settings_tab == tab;
+                let hov = hover_blend.amount(HoverTarget::SettingsTab(tab));
+                if active {
+                    draw_round_box(
+                        canvas,
+                        &tr,
+                        s(5) as f32,
+                        theme.card_bg,
+                        Some(theme.card_border),
+                    );
+                } else if hov > 0.004 {
+                    draw_hover_box(
+                        canvas,
+                        &tr,
+                        s(5) as f32,
+                        theme.pill_bg,
+                        theme.card_hover,
+                        hov,
+                    );
+                }
+                let mut txt_rc = tr;
+                draw_text(
+                    canvas.hdc(),
                     lbl,
-                    state.settings_tab == tab,
-                    hover_blend.amount(HoverTarget::SettingsTab(tab)),
-                    theme,
-                    s,
+                    &mut txt_rc,
+                    if active {
+                        theme.text_primary
+                    } else {
+                        blend_color(theme.text_secondary, theme.text_primary, hov)
+                    },
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
             }
             y += s(34);
@@ -473,11 +544,17 @@ pub(super) unsafe fn paint_settings_view(
         state.max_scroll_y = (settings_content_height(state, s) - h).max(0);
         state.scroll_y = state.scroll_y.clamp(0, state.max_scroll_y);
         y -= state.scroll_y;
-        let saved_dc = SaveDC(mem_dc);
-        IntersectClipRect(mem_dc, 0, body_top, w, body_bottom);
+        let saved_dc = SaveDC(canvas.hdc());
+        IntersectClipRect(canvas.hdc(), 0, body_top, w, body_bottom);
+        let prev_clip = canvas.clip_rect();
+        canvas.set_clip(RECT {
+            left: 0,
+            top: body_top,
+            right: w,
+            bottom: body_bottom,
+        });
 
         let ctx = SettingsTabCtx {
-            mem_dc,
             w,
             pad_x,
             font_row,
@@ -488,9 +565,9 @@ pub(super) unsafe fn paint_settings_view(
             s,
         };
         let content_bottom = match state.settings_tab {
-            SettingsTab::Appearance => paint_appearance_tab(&ctx, state, y),
-            SettingsTab::Notifications => paint_notifications_tab(&ctx, state, y),
-            SettingsTab::System => paint_system_tab(&ctx, state, y),
+            SettingsTab::Appearance => paint_appearance_tab(&ctx, canvas, state, y),
+            SettingsTab::Notifications => paint_notifications_tab(&ctx, canvas, state, y),
+            SettingsTab::System => paint_system_tab(&ctx, canvas, state, y),
         };
 
         let total_content_h = (content_bottom + state.scroll_y - body_top).max(1);
@@ -512,122 +589,136 @@ pub(super) unsafe fn paint_settings_view(
                 right: w - s(3),
                 bottom: thumb_y + thumb_h,
             };
-            draw_round_box(mem_dc, &sb_rc, s(3), theme.text_muted, None);
+            draw_round_box(canvas, &sb_rc, s(3) as f32, theme.text_muted, None);
         }
-        RestoreDC(mem_dc, saved_dc);
+        canvas.restore_clip(prev_clip);
+        RestoreDC(canvas.hdc(), saved_dc);
+
         // Keep hit boxes in the visible portion of the scrollable settings.
         for hit in &mut state.setting_hits {
             hit.rect.top = hit.rect.top.max(body_top);
             hit.rect.bottom = hit.rect.bottom.min(body_bottom);
         }
 
-        paint_settings_footer(&ctx, h, state);
+        paint_settings_footer(&ctx, canvas, h, state);
 
-        SelectObject(mem_dc, old_font);
+        SelectObject(canvas.hdc(), old_font);
         DeleteObject(font_title);
         DeleteObject(font_row);
         DeleteObject(font_pill);
-        DeleteObject(font_sym);
         content_bottom + state.scroll_y
     }
 }
 
 unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
     state: &mut PopupState,
     y: i32,
 ) -> i32 {
     unsafe {
-        let y = paint_font_and_bar_toggles(ctx, state, y);
-        let y = paint_taskbar_style_and_theme(ctx, state, y);
-        paint_position_and_monitor(ctx, state, y)
+        let y = paint_font_panel(ctx, canvas, state, y);
+        let y = paint_taskbar_group(ctx, canvas, state, y);
+        let y = paint_theme_group(ctx, canvas, state, y);
+        let y = paint_devices_filter_group(ctx, canvas, state, y);
+        paint_position_group(ctx, canvas, state, y)
     }
 }
 
-unsafe fn paint_font_and_bar_toggles<S: Fn(i32) -> i32>(
+unsafe fn paint_font_panel<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
     state: &mut PopupState,
-    mut y: i32,
+    y: i32,
 ) -> i32 {
-    let &SettingsTabCtx {
-        mem_dc,
-        w,
-        pad_x,
-        font_row,
-        font_pill: _,
-        s_tr,
-        ref hover_blend,
-        theme,
-        s,
-    } = ctx;
-    let draw_toggle_row = |hdc, y_pos, label, is_on, cmd_id, hover, hits: &mut Vec<HitBox>| unsafe {
-        ctx.draw_toggle_row(hdc, y_pos, label, is_on, cmd_id, hover, hits);
-    };
+    let s = ctx.s;
+    let theme = ctx.theme;
+    let rows = (crate::font::PRESETS.len() as i32 + 2) / 3;
+    let panel_h = 34 + rows * 29 + 7;
+    ctx.begin_group_panel(canvas, y, s(panel_h));
     unsafe {
-        // Keep the family names readable even if the selected font is decorative.
         let preview_font = create_ui_font(crate::font::DEFAULT_FACE, s(12), FW_NORMAL as i32);
-        SelectObject(mem_dc, preview_font);
+        SelectObject(canvas.hdc(), preview_font);
         let mut label = RECT {
-            left: pad_x,
-            top: y,
-            right: w - pad_x - s(66),
-            bottom: y + s(26),
+            left: ctx.pad_x + s(10),
+            top: y + s(4),
+            right: ctx.w - ctx.pad_x - s(76),
+            bottom: y + s(30),
         };
-        let choice = format!("{} · {}", s_tr.font_label, state.config.ui_font);
+        let choice = format!("{} · {}", ctx.s_tr.font_label, state.config.ui_font);
         draw_text(
-            mem_dc,
+            canvas.hdc(),
             &choice,
             &mut label,
             theme.text_primary,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
         let more = RECT {
-            left: label.right + s(4),
-            right: w - pad_x,
-            ..label
+            left: ctx.w - ctx.pad_x - s(72),
+            top: y + s(6),
+            right: ctx.w - ctx.pad_x - s(10),
+            bottom: y + s(28),
         };
         let more_idx = push_hit(&mut state.setting_hits, more, CMD_FONT_CHOOSE, true);
+        SelectObject(canvas.hdc(), ctx.font_pill);
         draw_pill_btn(
-            mem_dc,
+            canvas,
             &more,
-            s_tr.font_choose,
+            ctx.s_tr.font_choose,
             false,
-            hover_blend.amount(HoverTarget::SettingItem(more_idx)),
+            ctx.hover_blend.amount(HoverTarget::SettingItem(more_idx)),
             theme,
             s,
         );
-        y += s(30);
+        SelectObject(canvas.hdc(), preview_font);
+        let grid_y = y + s(34);
+        let gap = s(5);
+        let available = ctx.w - 2 * ctx.pad_x - s(20) - 2 * gap;
+        let cell_w = available / 3;
         for (index, face) in crate::font::PRESETS.iter().enumerate() {
-            let gap = s(5);
             let col = (index % 3) as i32;
-            let available = w - 2 * pad_x - 2 * gap;
-            let left = pad_x + col * (available / 3 + gap);
-            let top = y + (index / 3) as i32 * s(30);
+            let row = (index / 3) as i32;
+            let left = ctx.pad_x + s(10) + col * (cell_w + gap);
+            let top = grid_y + row * s(29);
             let rect = RECT {
                 left,
-                right: left + available / 3,
+                right: left + cell_w,
                 top,
-                bottom: top + s(26),
+                bottom: top + s(25),
             };
             let cmd = CMD_FONT_PRESET_BASE + index as u32;
             let idx = push_hit(&mut state.setting_hits, rect, cmd, false);
             draw_pill_btn(
-                mem_dc,
+                canvas,
                 &rect,
                 face,
                 state.config.ui_font.eq_ignore_ascii_case(face),
-                hover_blend.amount(HoverTarget::SettingItem(idx)),
+                ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
                 theme,
                 s,
             );
         }
-        y += s(100);
-        SelectObject(mem_dc, font_row);
+        SelectObject(canvas.hdc(), ctx.font_row);
         DeleteObject(preview_font);
-        y = ctx.draw_section_header(y, s_tr.menu_taskbar_bar);
-        draw_toggle_row(
-            mem_dc,
+    }
+    y + s(panel_h + 6)
+}
+
+unsafe fn paint_taskbar_group<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
+    state: &mut PopupState,
+    y: i32,
+) -> i32 {
+    let s = ctx.s;
+    let s_tr = ctx.s_tr;
+    let mut y = ctx.draw_section_header(canvas, y, s_tr.menu_taskbar_bar);
+    ctx.begin_group_panel(canvas, y, s(242));
+    unsafe {
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.menu_taskbar_bar,
             state.config.show_taskbar_bar,
             if state.config.hide_tray_icons {
@@ -635,50 +726,26 @@ unsafe fn paint_font_and_bar_toggles<S: Fn(i32) -> i32>(
             } else {
                 CMD_TOGGLE_BAR
             },
-            hover_blend,
+            false,
             &mut state.setting_hits,
         );
-        y += s(34);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.menu_hide_tray_icons,
             state.config.hide_tray_icons,
             CMD_TOGGLE_HIDE_TRAY,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(34);
-        y
-    }
-}
-
-unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
-    ctx: &SettingsTabCtx<'_, S>,
-    state: &mut PopupState,
-    mut y: i32,
-) -> i32 {
-    let &SettingsTabCtx {
-        mem_dc,
-        w,
-        pad_x,
-        font_row,
-        font_pill: _,
-        s_tr,
-        ref hover_blend,
-        theme,
-        s,
-    } = ctx;
-    let draw_toggle_row = |hdc, y_pos, label, is_on, cmd_id, hover, hits: &mut Vec<HitBox>| unsafe {
-        ctx.draw_toggle_row(hdc, y_pos, label, is_on, cmd_id, hover, hits);
-    };
-    unsafe {
-        // Style row (Full / Compact / % / Ring)
         y = ctx.draw_pill_row(
+            canvas,
             y,
-            30,
+            32,
             s_tr.style_label,
-            242,
+            244,
+            true,
             &[
                 (
                     CMD_STYLE_RING,
@@ -707,12 +774,13 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-        // Bar Scale row (Small / Normal / Large)
         y = ctx.draw_pill_row(
+            canvas,
             y,
-            28,
+            30,
             s_tr.scale_label,
-            192,
+            194,
+            true,
             &[
                 (
                     CMD_SCALE_LARGE,
@@ -735,26 +803,27 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.bar_pill_label,
             state.config.taskbar_pill_bg,
             CMD_TOGGLE_BAR_PILL,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(32);
-        // Bar Opacity row (50% / 75% / 100%)
         let op_pct = crate::config::normalize_taskbar_opacity(state.config.taskbar_opacity_pct);
         let op50 = format_percent(50);
         let op75 = format_percent(75);
         let op100 = format_percent(100);
         y = ctx.draw_pill_row(
+            canvas,
             y,
-            28,
+            30,
             s_tr.bar_opacity_label,
-            174,
+            176,
+            true,
             &[
                 (crate::tray::CMD_OPACITY_100, op_pct == 100, &op100, 50),
                 (crate::tray::CMD_OPACITY_75, op_pct == 75, &op75, 50),
@@ -762,23 +831,24 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.thin_ring_label,
             state.config.thin_ring_bar,
             CMD_TOGGLE_THIN_RING,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(34);
-        // Battery Color Thresholds row (40/15, 50/20, 60/30)
         let (cy, cr) = (state.config.color_yellow_pct, state.config.color_red_pct);
         y = ctx.draw_pill_row(
+            canvas,
             y,
-            28,
+            30,
             s_tr.color_levels_label,
-            174,
+            176,
+            true,
             &[
                 (
                     crate::tray::CMD_COLOR_LEVELS_60_30,
@@ -801,13 +871,29 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-        y = ctx.draw_section_header(y, s_tr.theme_label);
-        // Theme row (Auto / Dark / Light / OLED)
+    }
+    y
+}
+
+unsafe fn paint_theme_group<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
+    state: &mut PopupState,
+    y: i32,
+) -> i32 {
+    let s = ctx.s;
+    let s_tr = ctx.s_tr;
+    let theme = ctx.theme;
+    let mut y = ctx.draw_section_header(canvas, y, s_tr.theme_label);
+    ctx.begin_group_panel(canvas, y, s(216));
+    unsafe {
         y = ctx.draw_pill_row(
+            canvas,
             y,
-            30,
+            32,
             s_tr.theme_label,
-            224,
+            226,
+            false,
             &[
                 (
                     CMD_THEME_OLED,
@@ -836,12 +922,13 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-        // Taskbar Icon Color row (Auto / White / Black)
         y = ctx.draw_pill_row(
+            canvas,
             y,
-            28,
+            30,
             s_tr.taskbar_tone_label,
-            212,
+            214,
+            true,
             &[
                 (
                     CMD_TONE_BLACK,
@@ -864,12 +951,13 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-        // Animation preference (system / on / off).
         y = ctx.draw_pill_row(
+            canvas,
             y,
-            30,
+            32,
             s_tr.animations_label,
-            180,
+            182,
+            true,
             &[
                 (
                     crate::tray::CMD_ANIM_OFF,
@@ -892,170 +980,173 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-        // Accent row (Auto / Cyan / Purple / Green / Orange / Rose)
-        {
-            let row_rc = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(30),
+        // Accent swatches with anti-aliased circles + outer selection ring
+        ctx.draw_row_divider(canvas, y);
+        let row_h = s(32);
+        SelectObject(canvas.hdc(), ctx.font_row);
+        let mut l_rc = RECT {
+            left: ctx.pad_x + s(10),
+            top: y,
+            right: ctx.pad_x + s(122),
+            bottom: y + row_h,
+        };
+        draw_text(
+            canvas.hdc(),
+            s_tr.accent_label,
+            &mut l_rc,
+            theme.text_primary,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        let d = s(18);
+        let mut rx = ctx.w - ctx.pad_x - s(10);
+        let cy = (y + row_h / 2) as f32;
+        for (cmd, apref) in [
+            (CMD_ACCENT_ROSE, AccentPref::Rose),
+            (CMD_ACCENT_ORANGE, AccentPref::Orange),
+            (CMD_ACCENT_GREEN, AccentPref::Green),
+            (CMD_ACCENT_PURPLE, AccentPref::Purple),
+            (CMD_ACCENT_CYAN, AccentPref::Cyan),
+            (CMD_ACCENT_AUTO, AccentPref::Auto),
+        ] {
+            let (sr, sg, sb) = resolve_accent_rgb(apref, theme.light);
+            let pr = RECT {
+                left: rx - d,
+                top: y + (row_h - d) / 2,
+                right: rx,
+                bottom: y + (row_h - d) / 2 + d,
             };
-            draw_round_box(
-                mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
-            SelectObject(mem_dc, font_row);
-            let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: row_rc.left + s(112),
-                bottom: row_rc.bottom,
-            };
-            draw_text(
-                mem_dc,
-                s_tr.accent_label,
-                &mut l_rc,
-                theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            let d = s(18);
-            let mut rx = row_rc.right - s(8);
-            for (cmd, apref) in [
-                (CMD_ACCENT_ROSE, AccentPref::Rose),
-                (CMD_ACCENT_ORANGE, AccentPref::Orange),
-                (CMD_ACCENT_GREEN, AccentPref::Green),
-                (CMD_ACCENT_PURPLE, AccentPref::Purple),
-                (CMD_ACCENT_CYAN, AccentPref::Cyan),
-                (CMD_ACCENT_AUTO, AccentPref::Auto),
-            ] {
-                let (sr, sg, sb) = resolve_accent_rgb(apref, theme.light);
-                let pr = RECT {
-                    left: rx - d,
-                    top: row_rc.top + (row_rc.bottom - row_rc.top - d) / 2,
-                    right: rx,
-                    bottom: row_rc.top + (row_rc.bottom - row_rc.top - d) / 2 + d,
-                };
-                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                let active = state.config.accent == apref;
-                let hovered = hover_blend.amount(HoverTarget::SettingItem(idx));
-                let border_col = if active {
-                    theme.text_primary
-                } else {
-                    blend_color(theme.card_border, theme.text_secondary, hovered)
-                };
-                let pen = CreatePen(
-                    PS_SOLID,
-                    if active || hovered > 0.5 {
-                        s(2).max(2)
-                    } else {
-                        1
-                    },
-                    border_col,
+            let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+            let active = state.config.accent == apref;
+            let hovered = ctx.hover_blend.amount(HoverTarget::SettingItem(idx));
+            let cx = (pr.left + pr.right) as f32 * 0.5;
+            let r = (d as f32) * 0.5 - 2.0;
+            if active {
+                canvas.stroke_circle(cx, cy, r + 2.2, 1.5, theme.text_primary);
+            } else if hovered > 0.05 {
+                canvas.stroke_circle(
+                    cx,
+                    cy,
+                    r + 1.8,
+                    1.2,
+                    blend_color(theme.card_border, theme.text_secondary, hovered),
                 );
-                let brush = CreateSolidBrush(rgb(sr, sg, sb));
-                let old_pen = SelectObject(mem_dc, pen);
-                let old_brush = SelectObject(mem_dc, brush);
-                Ellipse(mem_dc, pr.left, pr.top, pr.right, pr.bottom);
-                SelectObject(mem_dc, old_brush);
-                SelectObject(mem_dc, old_pen);
-                DeleteObject(brush);
-                DeleteObject(pen);
-                rx = pr.left - s(6);
             }
-            y += s(34);
+            canvas.fill_circle(cx, cy, r, rgb(sr, sg, sb));
+            rx = pr.left - s(7);
         }
-        draw_toggle_row(
-            mem_dc,
+        y += row_h;
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.glass_effect_label,
             state.config.glass_effect,
             CMD_TOGGLE_GLASS,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(34);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.monochrome_bar_label,
             state.config.monochrome_bar,
             CMD_TOGGLE_MONOCHROME,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(34);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.brand_colors_label,
             state.config.brand_colors_bar,
             CMD_TOGGLE_BRAND_COLORS,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(34);
-        y = ctx.draw_section_header(y, s_tr.menu_devices);
-        draw_toggle_row(
-            mem_dc,
+    }
+    y
+}
+
+unsafe fn paint_devices_filter_group<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
+    state: &mut PopupState,
+    y: i32,
+) -> i32 {
+    let s = ctx.s;
+    let s_tr = ctx.s_tr;
+    let mut y = ctx.draw_section_header(canvas, y, s_tr.menu_devices);
+    ctx.begin_group_panel(canvas, y, s(90));
+    unsafe {
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.hide_sleeping_label,
             state.config.hide_sleeping_bar,
             CMD_TOGGLE_HIDE_SLEEPING,
-            hover_blend,
+            false,
             &mut state.setting_hits,
         );
-        y += s(34);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.hide_disconnected_label,
             state.config.hide_disconnected_bar,
             CMD_TOGGLE_HIDE_DISCONNECTED,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(34);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.only_low_charging_bar_label,
             state.config.only_low_or_charging_bar,
             CMD_TOGGLE_ONLY_LOW_CHARGING_BAR,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(32);
-        y = ctx.draw_section_header(y, s_tr.pos_label);
-        y
     }
+    y
 }
 
-unsafe fn paint_position_and_monitor<S: Fn(i32) -> i32>(
+unsafe fn paint_position_group<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
     state: &mut PopupState,
-    mut y: i32,
+    y: i32,
 ) -> i32 {
-    let &SettingsTabCtx {
-        mem_dc,
-        w,
-        pad_x,
-        font_row,
-        font_pill,
-        s_tr,
-        ref hover_blend,
-        theme,
-        s,
-    } = ctx;
+    let s = ctx.s;
+    let s_tr = ctx.s_tr;
+    let mut y = ctx.draw_section_header(canvas, y, s_tr.pos_label);
+    let mon_row_h = if state.monitor_count > 1 {
+        let mcount = state
+            .monitor_count
+            .min((CMD_MONITOR_MAX - CMD_MONITOR_BASE + 1) as usize);
+        let total_pills = mcount + 1;
+        if total_pills > 8 {
+            88
+        } else if total_pills > 4 {
+            60
+        } else {
+            32
+        }
+    } else {
+        0
+    };
+    ctx.begin_group_panel(canvas, y, s(64 + mon_row_h));
     unsafe {
-        // Position row (Right / Left)
         y = ctx.draw_pill_row(
+            canvas,
             y,
-            30,
+            32,
             s_tr.pos_label,
-            140,
+            142,
+            false,
             &[
                 (
                     CMD_POS_RIGHT,
@@ -1072,8 +1163,6 @@ unsafe fn paint_position_and_monitor<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-
-        // Position Offset row (-50 / -10 / value [reset 0] / +10 / +50)
         let off = state.config.taskbar_offset_px;
         let cur_lbl = if off > 0 {
             format!("+{off}")
@@ -1081,10 +1170,12 @@ unsafe fn paint_position_and_monitor<S: Fn(i32) -> i32>(
             off.to_string()
         };
         y = ctx.draw_pill_row(
+            canvas,
             y,
-            30,
+            32,
             s_tr.offset_label,
-            212,
+            214,
+            true,
             &[
                 (CMD_OFFSET_P50, false, "+50", 34),
                 (CMD_OFFSET_P10, false, "+10", 34),
@@ -1094,75 +1185,50 @@ unsafe fn paint_position_and_monitor<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-
-        // Monitor row (only when multi-monitor)
         if state.monitor_count > 1 {
+            ctx.draw_row_divider(canvas, y);
             let mcount = state
                 .monitor_count
                 .min((CMD_MONITOR_MAX - CMD_MONITOR_BASE + 1) as usize);
-            let total_pills = mcount + 1;
-            let row_h = if total_pills > 8 {
-                86
-            } else if total_pills > 4 {
-                58
-            } else {
-                30
-            };
-            let row_rc = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(row_h),
-            };
-            draw_round_box(
-                mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
             let gap = s(4);
-            let right = row_rc.right - s(8);
-            let left = (row_rc.left + s(110)).min(right - s(96));
+            let right = ctx.w - ctx.pad_x - s(10);
+            let left = (ctx.pad_x + s(110)).min(right - s(96));
             let bw = (right - left - 3 * gap) / 4;
-            SelectObject(mem_dc, font_row);
+            SelectObject(canvas.hdc(), ctx.font_row);
             let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: (left - s(6)).max(row_rc.left + s(10)),
-                bottom: row_rc.top + s(30),
+                left: ctx.pad_x + s(10),
+                top: y,
+                right: (left - s(6)).max(ctx.pad_x + s(10)),
+                bottom: y + s(32),
             };
             draw_text(
-                mem_dc,
+                canvas.hdc(),
                 s_tr.monitor_label,
                 &mut l_rc,
-                theme.text_primary,
+                ctx.theme.text_primary,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
-            SelectObject(mem_dc, font_pill);
-            // Pill 0: "All" monitors
-            {
-                let pr = RECT {
-                    left,
-                    right: left + bw,
-                    top: row_rc.top + s(4),
-                    bottom: row_rc.top + s(26),
-                };
-                let idx = push_hit(&mut state.setting_hits, pr, CMD_MONITOR_ALL, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &pr,
-                    s_tr.monitor_all,
-                    state.config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL,
-                    hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    theme,
-                    s,
-                );
-            }
+            SelectObject(canvas.hdc(), ctx.font_pill);
+            let pr = RECT {
+                left,
+                right: left + bw,
+                top: y + s(5),
+                bottom: y + s(27),
+            };
+            let idx = push_hit(&mut state.setting_hits, pr, CMD_MONITOR_ALL, false);
+            draw_pill_btn(
+                canvas,
+                &pr,
+                s_tr.monitor_all,
+                state.config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL,
+                ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
+                ctx.theme,
+                s,
+            );
             for m in 0..mcount {
                 let slot = m + 1;
                 let bx = left + (slot % 4) as i32 * (bw + gap);
-                let by = row_rc.top + s(4) + (slot / 4) as i32 * s(28);
+                let by = y + s(5) + (slot / 4) as i32 * s(28);
                 let pr = RECT {
                     left: bx,
                     right: bx + bw,
@@ -1181,49 +1247,40 @@ unsafe fn paint_position_and_monitor<S: Fn(i32) -> i32>(
                     false,
                 );
                 draw_pill_btn(
-                    mem_dc,
+                    canvas,
                     &pr,
                     &lbl,
                     state.config.taskbar_monitor as usize == m,
-                    hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    theme,
+                    ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    ctx.theme,
                     s,
                 );
             }
-            row_rc.bottom
-        } else {
-            y - s(4)
+            y += s(mon_row_h);
         }
     }
+    y
 }
 
 unsafe fn paint_notifications_tab<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
     state: &mut PopupState,
     mut y: i32,
 ) -> i32 {
-    let &SettingsTabCtx {
-        mem_dc,
-        w: _,
-        pad_x: _,
-        font_row: _,
-        font_pill: _,
-        s_tr,
-        ref hover_blend,
-        theme: _,
-        s,
-    } = ctx;
-    let draw_toggle_row = |hdc, y_pos, label, is_on, cmd_id, hover, hits: &mut Vec<HitBox>| unsafe {
-        ctx.draw_toggle_row(hdc, y_pos, label, is_on, cmd_id, hover, hits);
-    };
+    let s = ctx.s;
+    let s_tr = ctx.s_tr;
+    ctx.begin_group_panel(canvas, y, s(188));
     unsafe {
-        // Low battery toggle + threshold pills
         y = ctx.draw_toggle_pct_row(
+            canvas,
             y,
+            34,
             s_tr.menu_low_notify_root,
             state.config.low_battery_notify,
             CMD_TOGGLE_NOTIFY,
             state.config.low_battery_threshold,
+            false,
             &[
                 (CMD_LOW_THRESH_30, 30, 32),
                 (CMD_LOW_THRESH_20, 20, 32),
@@ -1232,14 +1289,15 @@ unsafe fn paint_notifications_tab<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-
-        // Charge target toggle + 80% / 90% / 100% pills
         y = ctx.draw_toggle_pct_row(
+            canvas,
             y,
+            34,
             s_tr.full_notify_label,
             state.config.full_battery_notify,
             CMD_TOGGLE_FULL_NOTIFY,
             state.config.full_battery_target,
+            true,
             &[
                 (CMD_FULL_TARGET_100, 100, 38),
                 (CMD_FULL_TARGET_90, 90, 32),
@@ -1247,58 +1305,51 @@ unsafe fn paint_notifications_tab<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.quiet_games_label,
             state.config.quiet_in_games,
             CMD_TOGGLE_QUIET_GAMES,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(34);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.low_sound_label,
             state.config.low_battery_sound,
             CMD_TOGGLE_SOUND,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(32);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.repeat_critical_label,
             state.config.repeat_critical_notify,
             CMD_TOGGLE_REPEAT_CRITICAL,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(32);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.connect_notify_label,
             state.config.connect_notify,
             CMD_TOGGLE_CONNECT_NOTIFY,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(32);
-        // Subtle hairline divider before sound & action overrides
-        let div_brush = CreateSolidBrush(ctx.theme.divider);
-        let div_rc = RECT {
-            left: ctx.pad_x,
-            top: y + s(4),
-            right: ctx.w - ctx.pad_x,
-            bottom: y + s(5),
-        };
-        FillRect(mem_dc, &div_rc, div_brush);
-        DeleteObject(div_brush);
-        y += s(10);
-        // Custom Sound row (.wav picker + reset)
+    }
+
+    y += s(10);
+    ctx.begin_group_panel(canvas, y, s(64));
+    unsafe {
         let has_custom = !state.config.custom_sound_path.trim().is_empty();
         let sound_lbl = if has_custom {
             let fname = Path::new(state.config.custom_sound_path.trim())
@@ -1321,9 +1372,16 @@ unsafe fn paint_notifications_tab<S: Fn(i32) -> i32>(
                 (CMD_TEST_NOTIFY, s_tr.btn_test, 56, false),
             ]
         };
-        ctx.draw_action_row(y, 28, &sound_lbl, sound_btns, &mut state.setting_hits);
-        y += s(32);
-        // Low Battery Action row (script/exe picker + reset)
+        y = ctx.draw_action_row(
+            canvas,
+            y,
+            32,
+            &sound_lbl,
+            false,
+            sound_btns,
+            &mut state.setting_hits,
+        );
+
         let has_cmd = !state.config.low_battery_command.trim().is_empty();
         let cmd_lbl = if has_cmd {
             let trimmed = state.config.low_battery_command.trim();
@@ -1343,47 +1401,48 @@ unsafe fn paint_notifications_tab<S: Fn(i32) -> i32>(
         } else {
             &[(CMD_PICK_LOW_CMD, s_tr.btn_browse, 58, true)]
         };
-        ctx.draw_action_row(y, 28, &cmd_lbl, cmd_btns, &mut state.setting_hits)
+        ctx.draw_action_row(
+            canvas,
+            y,
+            32,
+            &cmd_lbl,
+            true,
+            cmd_btns,
+            &mut state.setting_hits,
+        )
     }
 }
 
 unsafe fn paint_system_tab<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
     state: &mut PopupState,
     y: i32,
 ) -> i32 {
     unsafe {
-        let y = paint_system_core_rows(ctx, state, y);
-        paint_system_extra_rows(ctx, state, y)
+        let y = paint_system_general_group(ctx, canvas, state, y);
+        let y = paint_system_backup_group(ctx, canvas, state, y);
+        paint_system_providers_group(ctx, canvas, state, y)
     }
 }
 
-unsafe fn paint_system_core_rows<S: Fn(i32) -> i32>(
+unsafe fn paint_system_general_group<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
     state: &mut PopupState,
     mut y: i32,
 ) -> i32 {
-    let &SettingsTabCtx {
-        mem_dc,
-        w,
-        pad_x,
-        font_row: _,
-        font_pill,
-        s_tr,
-        ref hover_blend,
-        theme,
-        s,
-    } = ctx;
-    let draw_toggle_row = |hdc, y_pos, label, is_on, cmd_id, hover, hits: &mut Vec<HitBox>| unsafe {
-        ctx.draw_toggle_row(hdc, y_pos, label, is_on, cmd_id, hover, hits);
-    };
+    let s = ctx.s;
+    let s_tr = ctx.s_tr;
+    ctx.begin_group_panel(canvas, y, s(240));
     unsafe {
-        // Refresh interval pills
         y = ctx.draw_pill_row(
+            canvas,
             y,
-            30,
+            32,
             s_tr.menu_interval,
-            202,
+            204,
+            false,
             &[
                 (
                     CMD_INTERVAL_300,
@@ -1412,110 +1471,95 @@ unsafe fn paint_system_core_rows<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-
         // Language pills (2x6 grid: Auto + 11 languages)
-        {
-            let row_rc = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(56),
+        ctx.draw_row_divider(canvas, y);
+        SelectObject(canvas.hdc(), ctx.font_pill);
+        let langs = [
+            (CMD_LANG_AUTO, LangPref::Auto, s_tr.lang_auto_short),
+            (CMD_LANG_TR, LangPref::Tr, "TR"),
+            (CMD_LANG_EN, LangPref::En, "EN"),
+            (CMD_LANG_DE, LangPref::De, "DE"),
+            (CMD_LANG_ES, LangPref::Es, "ES"),
+            (CMD_LANG_FR, LangPref::Fr, "FR"),
+            (CMD_LANG_PT, LangPref::Pt, "PT"),
+            (CMD_LANG_PL, LangPref::Pl, "PL"),
+            (CMD_LANG_RU, LangPref::Ru, "RU"),
+            (CMD_LANG_JA, LangPref::Ja, "JA"),
+            (CMD_LANG_KO, LangPref::Ko, "KO"),
+            (CMD_LANG_ZH, LangPref::Zh, "ZH"),
+        ];
+        let cols = 6i32;
+        let inner_w = (ctx.w - 2 * ctx.pad_x - s(20)).max(100);
+        let gap = s(4);
+        let pill_w = (inner_w - gap * (cols - 1)) / cols;
+        let pill_h = s(22);
+        for (slot, (cmd, pref, lbl)) in langs.into_iter().enumerate() {
+            let col = slot as i32 % cols;
+            let row = slot as i32 / cols;
+            let lx = ctx.pad_x + s(10) + col * (pill_w + gap);
+            let ly = y + s(5) + row * s(26);
+            let pr = RECT {
+                left: lx,
+                top: ly,
+                right: lx + pill_w,
+                bottom: ly + pill_h,
             };
-            draw_round_box(
-                mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
+            let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+            draw_pill_btn(
+                canvas,
+                &pr,
+                lbl,
+                state.config.language == pref,
+                ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
+                ctx.theme,
+                s,
             );
-            SelectObject(mem_dc, font_pill);
-            let langs = [
-                (CMD_LANG_AUTO, LangPref::Auto, s_tr.lang_auto_short),
-                (CMD_LANG_TR, LangPref::Tr, "TR"),
-                (CMD_LANG_EN, LangPref::En, "EN"),
-                (CMD_LANG_DE, LangPref::De, "DE"),
-                (CMD_LANG_ES, LangPref::Es, "ES"),
-                (CMD_LANG_FR, LangPref::Fr, "FR"),
-                (CMD_LANG_PT, LangPref::Pt, "PT"),
-                (CMD_LANG_PL, LangPref::Pl, "PL"),
-                (CMD_LANG_RU, LangPref::Ru, "RU"),
-                (CMD_LANG_JA, LangPref::Ja, "JA"),
-                (CMD_LANG_KO, LangPref::Ko, "KO"),
-                (CMD_LANG_ZH, LangPref::Zh, "ZH"),
-            ];
-            let cols = 6i32;
-            let inner_w = (row_rc.right - row_rc.left - s(12)).max(100);
-            let gap = s(4);
-            let pill_w = (inner_w - gap * (cols - 1)) / cols;
-            let pill_h = s(22);
-            for (slot, (cmd, pref, lbl)) in langs.into_iter().enumerate() {
-                let col = slot as i32 % cols;
-                let row = slot as i32 / cols;
-                let lx = row_rc.left + s(6) + col * (pill_w + gap);
-                let ly = row_rc.top + s(4) + row * s(26);
-                let pr = RECT {
-                    left: lx,
-                    top: ly,
-                    right: lx + pill_w,
-                    bottom: ly + pill_h,
-                };
-                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &pr,
-                    lbl,
-                    state.config.language == pref,
-                    hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    theme,
-                    s,
-                );
-            }
-            y += s(60);
         }
-
-        draw_toggle_row(
-            mem_dc,
+        y += s(58);
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.hotkey_label,
             state.hotkey_active,
             CMD_TOGGLE_HOTKEY,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(34);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.menu_autostart,
             state.autostart_on,
             CMD_TOGGLE_AUTOSTART,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(32);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.sys_battery_label,
             state.config.show_system_battery,
             CMD_TOGGLE_SYS_BATTERY,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(32);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.auto_update_label,
             state.config.auto_check_updates,
             CMD_TOGGLE_AUTO_UPDATE,
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(32);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.auto_install_update_label,
             state.config.auto_check_updates && state.config.auto_install_updates,
             if state.config.auto_check_updates {
@@ -1523,61 +1567,52 @@ unsafe fn paint_system_core_rows<S: Fn(i32) -> i32>(
             } else {
                 0
             },
-            hover_blend,
+            true,
             &mut state.setting_hits,
         );
-        y += s(32);
-        y
     }
+    y
 }
 
-unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
+unsafe fn paint_system_backup_group<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
     state: &mut PopupState,
-    mut y: i32,
+    y: i32,
 ) -> i32 {
-    let &SettingsTabCtx {
-        mem_dc,
-        w,
-        pad_x,
-        font_row: _,
-        font_pill,
-        s_tr,
-        ref hover_blend,
-        theme,
-        s,
-    } = ctx;
-    let draw_toggle_row = |hdc, y_pos, label, is_on, cmd_id, hover, hits: &mut Vec<HitBox>| unsafe {
-        ctx.draw_toggle_row(hdc, y_pos, label, is_on, cmd_id, hover, hits);
-    };
+    let s = ctx.s;
+    let s_tr = ctx.s_tr;
+    let mut y = ctx.draw_section_header(canvas, y, s_tr.backup_label);
+    ctx.begin_group_panel(canvas, y, s(94));
     unsafe {
-        y = ctx.draw_section_header(y, s_tr.backup_label);
-        draw_toggle_row(
-            mem_dc,
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.export_json_label,
             state.config.export_status_json,
             CMD_TOGGLE_EXPORT_JSON,
-            hover_blend,
+            false,
             &mut state.setting_hits,
         );
-        y += s(34);
-        // Backup Export / Import row
         y = ctx.draw_action_row(
+            canvas,
             y,
-            28,
+            32,
             s_tr.backup_label,
+            true,
             &[
                 (CMD_IMPORT_CONFIG, s_tr.btn_import, 68, true),
                 (CMD_EXPORT_CONFIG, s_tr.btn_export, 68, true),
             ],
             &mut state.setting_hits,
-        ) + s(4);
-        // Battery History CSV Export row
+        );
         y = ctx.draw_action_row(
+            canvas,
             y,
-            30,
+            32,
             s_tr.history_export_label,
+            true,
             &[(
                 crate::tray::CMD_EXPORT_HISTORY_CSV,
                 s_tr.btn_export,
@@ -1585,24 +1620,39 @@ unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
                 true,
             )],
             &mut state.setting_hits,
-        ) + s(4);
-        y = ctx.draw_section_header(y, s_tr.providers_label);
-        draw_toggle_row(
-            mem_dc,
+        );
+    }
+    y
+}
+
+unsafe fn paint_system_providers_group<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
+    state: &mut PopupState,
+    y: i32,
+) -> i32 {
+    let s = ctx.s;
+    let s_tr = ctx.s_tr;
+    let mut y = ctx.draw_section_header(canvas, y, s_tr.providers_label);
+    ctx.begin_group_panel(canvas, y, s(122));
+    unsafe {
+        y = ctx.draw_toggle_row(
+            canvas,
             y,
+            30,
             s_tr.probe_unknown_label,
             state.config.probe_unknown_devices,
             CMD_TOGGLE_PROBE_UNKNOWN,
-            hover_blend,
+            false,
             &mut state.setting_hits,
         );
-        y += s(32);
-        // BT Gamepad idle auto-disconnect pills
-        ctx.draw_pill_row(
+        y = ctx.draw_pill_row(
+            canvas,
             y,
-            28,
+            32,
             s_tr.bt_idle_label,
-            198,
+            200,
+            true,
             &[
                 (
                     CMD_BT_IDLE_60,
@@ -1632,150 +1682,130 @@ unsafe fn paint_system_extra_rows<S: Fn(i32) -> i32>(
             &mut state.setting_hits,
         );
         // Provider toggle chips (2x4 grid)
-        y += s(32);
-        let prov_bottom = {
-            let row_rc = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(58),
+        ctx.draw_row_divider(canvas, y);
+        SelectObject(canvas.hdc(), ctx.font_pill);
+        let cols = 4i32;
+        let inner_w = (ctx.w - 2 * ctx.pad_x - s(20)).max(100);
+        let gap = s(4);
+        let pill_w = (inner_w - gap * (cols - 1)) / cols;
+        let pill_h = s(22);
+        for (i, (key, label)) in crate::config::PROVIDER_GROUPS.iter().enumerate() {
+            let col = i as i32 % cols;
+            let row = i as i32 / cols;
+            let lx = ctx.pad_x + s(10) + col * (pill_w + gap);
+            let ly = y + s(6) + row * s(26);
+            let pr = RECT {
+                left: lx,
+                top: ly,
+                right: lx + pill_w,
+                bottom: ly + pill_h,
             };
-            draw_round_box(
-                mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
+            let cmd = CMD_TOGGLE_PROVIDER_BASE + i as u32;
+            let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+            let enabled = !state.config.disabled_providers.contains(*key);
+            let chip_label = if *key == "controllers" {
+                device_kind_label(DeviceKind::Gamepad)
+            } else {
+                *label
+            };
+            draw_pill_btn(
+                canvas,
+                &pr,
+                chip_label,
+                enabled,
+                ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
+                ctx.theme,
+                s,
             );
-            SelectObject(mem_dc, font_pill);
-            let cols = 4i32;
-            let inner_w = (row_rc.right - row_rc.left - s(12)).max(100);
-            let gap = s(4);
-            let pill_w = (inner_w - gap * (cols - 1)) / cols;
-            let pill_h = s(22);
-            for (i, (key, label)) in crate::config::PROVIDER_GROUPS.iter().enumerate() {
-                let col = i as i32 % cols;
-                let row = i as i32 / cols;
-                let lx = row_rc.left + s(6) + col * (pill_w + gap);
-                let ly = row_rc.top + s(5) + row * s(26);
-                let pr = RECT {
-                    left: lx,
-                    top: ly,
-                    right: lx + pill_w,
-                    bottom: ly + pill_h,
-                };
-                let cmd = CMD_TOGGLE_PROVIDER_BASE + i as u32;
-                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                let enabled = !state.config.disabled_providers.contains(*key);
-                let chip_label = if *key == "controllers" {
-                    device_kind_label(DeviceKind::Gamepad)
-                } else {
-                    *label
-                };
-                draw_pill_btn(
-                    mem_dc,
-                    &pr,
-                    chip_label,
-                    enabled,
-                    hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    theme,
-                    s,
-                );
-            }
-            row_rc.bottom
-        };
-        if !state.config.hidden_devices.is_empty() {
-            y = prov_bottom + s(4);
-            let hid_lbl = format!(
-                "{}: {}",
-                s_tr.hidden_devices_label,
-                state.config.hidden_devices.len()
-            );
-            ctx.draw_action_row(
+        }
+        y += s(60);
+    }
+
+    if !state.config.hidden_devices.is_empty() {
+        y += s(8);
+        ctx.begin_group_panel(canvas, y, s(32));
+        let hid_lbl = format!(
+            "{}: {}",
+            s_tr.hidden_devices_label,
+            state.config.hidden_devices.len()
+        );
+        unsafe {
+            y = ctx.draw_action_row(
+                canvas,
                 y,
-                28,
+                32,
                 &hid_lbl,
+                false,
                 &[(CMD_UNHIDE_ALL_DEVICES, s_tr.btn_show_all, 106, false)],
                 &mut state.setting_hits,
-            )
-        } else {
-            prov_bottom
+            );
         }
     }
+    y
 }
 
 unsafe fn paint_settings_footer<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
     h: i32,
     state: &mut PopupState,
 ) {
-    let &SettingsTabCtx {
-        mem_dc,
-        w,
-        pad_x,
-        font_pill,
-        s_tr,
-        ref hover_blend,
-        theme,
-        s,
-        ..
-    } = ctx;
+    let s = ctx.s;
+    let footer_gap = s(8);
+    let rep_w = s(112);
+    let rep_btn = RECT {
+        left: ctx.pad_x,
+        top: h - s(40),
+        right: ctx.pad_x + rep_w,
+        bottom: h - s(10),
+    };
+    let upd_btn = RECT {
+        left: rep_btn.right + footer_gap,
+        top: h - s(40),
+        right: ctx.w - ctx.pad_x,
+        bottom: h - s(10),
+    };
     unsafe {
-        // Footer: Left = Report Device, Right = Update / Check for Updates
-        let footer_gap = s(8);
-        let rep_w = s(112);
-        let rep_btn = RECT {
-            left: pad_x,
-            top: h - s(40),
-            right: pad_x + rep_w,
-            bottom: h - s(10),
-        };
-        let upd_btn = RECT {
-            left: rep_btn.right + footer_gap,
-            top: h - s(40),
-            right: w - pad_x,
-            bottom: h - s(10),
-        };
-        SelectObject(mem_dc, font_pill);
+        SelectObject(canvas.hdc(), ctx.font_pill);
         let rep_idx = push_hit(&mut state.setting_hits, rep_btn, CMD_REPORT_DEVICE, true);
         draw_pill_btn(
-            mem_dc,
+            canvas,
             &rep_btn,
-            s_tr.btn_report_device,
+            ctx.s_tr.btn_report_device,
             false,
-            hover_blend.amount(HoverTarget::SettingItem(rep_idx)),
-            theme,
+            ctx.hover_blend.amount(HoverTarget::SettingItem(rep_idx)),
+            ctx.theme,
             s,
         );
         if state.installing_update || state.checking_updates {
             let label = if state.installing_update {
-                s_tr.menu_installing_update
+                ctx.s_tr.menu_installing_update
             } else {
-                s_tr.menu_checking_updates
+                ctx.s_tr.menu_checking_updates
             };
-            draw_pill_btn(mem_dc, &upd_btn, label, false, 0.0, theme, s);
+            draw_pill_btn(canvas, &upd_btn, label, false, 0.0, ctx.theme, s);
         } else if let Some(ref info) = state.available_update {
-            let lbl = format!("{} ({})", s_tr.menu_update_available, info.tag);
+            let lbl = format!("{} ({})", ctx.s_tr.menu_update_available, info.tag);
             let idx = push_hit(&mut state.setting_hits, upd_btn, CMD_OPEN_UPDATE, false);
             draw_pill_btn(
-                mem_dc,
+                canvas,
                 &upd_btn,
                 &lbl,
                 true,
-                hover_blend.amount(HoverTarget::SettingItem(idx)),
-                theme,
+                ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
+                ctx.theme,
                 s,
             );
         } else {
-            let lbl = s_tr.menu_check_updates;
+            let lbl = ctx.s_tr.menu_check_updates;
             let idx = push_hit(&mut state.setting_hits, upd_btn, CMD_CHECK_UPDATES, false);
             draw_pill_btn(
-                mem_dc,
+                canvas,
                 &upd_btn,
                 lbl,
                 false,
-                hover_blend.amount(HoverTarget::SettingItem(idx)),
-                theme,
+                ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
+                ctx.theme,
                 s,
             );
         }
