@@ -1625,21 +1625,21 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
         return;
     };
     let (bg_r, bg_g, bg_b, bg_a) = if light {
-        (248, 249, 252, 246)
+        (244, 243, 239, 248)
     } else {
-        (26, 28, 35, 246)
+        (15, 15, 17, 248)
     };
     let (bd_r, bd_g, bd_b, bd_a) = if light {
-        (190, 195, 208, 220)
+        (199, 195, 183, 235)
     } else {
-        (72, 76, 92, 220)
+        (48, 48, 54, 235)
     };
     canvas.fill_rounded_rect(
         0.0,
         0.0,
         w as f32,
         h as f32,
-        s(8) as f32,
+        s(4) as f32,
         bg_r,
         bg_g,
         bg_b,
@@ -1650,7 +1650,7 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
         0.0,
         w as f32,
         h as f32,
-        s(8) as f32,
+        s(4) as f32,
         bd_r,
         bd_g,
         bd_b,
@@ -1672,9 +1672,9 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
     canvas.fill_rounded_rect(
         s(6) as f32,
         s(8) as f32,
-        s(9) as f32,
+        s(8) as f32,
         (h - s(8)) as f32,
-        1.5,
+        0.5,
         ar,
         ag,
         ab,
@@ -1687,8 +1687,8 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
     let sub_w = (w - txt_x - s(10)).max(s(60));
     let m1 = render_text_mask(name_w, s(18), s(12), &line1, false, &state.ui_font, false);
     let m2 = render_text_mask(sub_w, s(16), s(11), &line2, false, &state.ui_font, false);
-    let (t1r, t1g, t1b) = if light { (24, 24, 28) } else { (244, 245, 248) };
-    let (t2r, t2g, t2b) = if light { (82, 86, 96) } else { (172, 176, 190) };
+    let (t1r, t1g, t1b) = if light { (20, 20, 19) } else { (243, 242, 238) };
+    let (t2r, t2g, t2b) = if light { (89, 87, 80) } else { (154, 152, 145) };
     canvas.blit_mask_rect(&m1, name_w, s(18), txt_x, s(7), t1r, t1g, t1b, 255);
     if let Some(pct) = dev.percent {
         let pct_txt = format_percent(pct);
@@ -1715,31 +1715,33 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
     }
     canvas.blit_mask_rect(&m2, sub_w, s(16), txt_x, s(25), t2r, t2g, t2b, 255);
 
-    // Mini battery progress bar along bottom of hover preview
+    // 12-segment discrete hardware battery meter along bottom of hover preview
     let bar_x0 = txt_x as f32;
     let bar_x1 = (w - s(10)) as f32;
     let bar_y0 = s(46) as f32;
     let bar_y1 = s(51) as f32;
+    const SEGMENTS: usize = 12;
+    let gap = 1.5_f32;
+    let total_w = (bar_x1 - bar_x0).max(SEGMENTS as f32);
+    let seg_w = ((total_w - gap * (SEGMENTS - 1) as f32) / SEGMENTS as f32).max(1.0);
     let (tkr, tkg, tkb, tka) = if light {
         (0, 0, 0, 34)
     } else {
         (255, 255, 255, 38)
     };
-    canvas.fill_rounded_rect(bar_x0, bar_y0, bar_x1, bar_y1, 2.5, tkr, tkg, tkb, tka);
-    if let Some(p) = dev.percent {
-        let full_w = bar_x1 - bar_x0;
-        let fill_w = (full_w * (p as f32 / 100.0)).max(4.0).min(full_w);
-        canvas.fill_rounded_rect(
-            bar_x0,
-            bar_y0,
-            bar_x0 + fill_w,
-            bar_y1,
-            2.5,
-            ar,
-            ag,
-            ab,
-            245,
-        );
+    let filled = dev.percent.map_or(0, |p| {
+        let count = ((p as f32 / 100.0) * SEGMENTS as f32).round() as usize;
+        count.clamp(usize::from(p > 0), SEGMENTS)
+    });
+    for i in 0..SEGMENTS {
+        let sx0 = bar_x0 + i as f32 * (seg_w + gap);
+        let sx1 = (sx0 + seg_w).min(bar_x1);
+        let (r, g, b, a) = if i < filled {
+            (ar, ag, ab, 245)
+        } else {
+            (tkr, tkg, tkb, tka)
+        };
+        canvas.fill_rounded_rect(sx0, bar_y0, sx1, bar_y1, 0.8, r, g, b, a);
     }
 
     unsafe {

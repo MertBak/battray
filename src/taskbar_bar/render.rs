@@ -1004,10 +1004,10 @@ fn draw_chip_bg(
         }
     } else if is_floating_island {
         match (light, hovered) {
-            (false, false) => (26, 28, 36, 210),
-            (false, true) => (38, 42, 54, 228),
-            (true, false) => (246, 248, 252, 220),
-            (true, true) => (234, 238, 246, 236),
+            (false, false) => (15, 15, 17, 220),
+            (false, true) => (29, 29, 33, 232),
+            (true, false) => (244, 243, 239, 226),
+            (true, true) => (229, 227, 219, 238),
         }
     } else if glass_style {
         match (light, hovered) {
@@ -1561,15 +1561,11 @@ pub(super) fn paint_layered_bar(
         let min_dim = if state.dock_edge.is_vertical() { w } else { h };
         (min_dim as f32 * 0.5).min(s(22) as f32)
     } else if metrics.use_unified_capsule {
-        (s(9) as f32).min(w.min(h) as f32 * 0.5)
+        (s(5) as f32).min(w.min(h) as f32 * 0.5)
     } else {
-        s(7) as f32
+        s(4) as f32
     };
-    let radius = if metrics.use_unified_capsule {
-        s(8) as f32
-    } else {
-        capsule_radius
-    };
+    let radius = s(4) as f32;
 
     if metrics.use_unified_capsule {
         canvas.draw_glass_capsule(

@@ -9,7 +9,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 
 /// 32-bit top-down DIB backing surface for anti-aliased SDF rendering combined
 /// with ClearType `DrawTextW` on the same memory DC.
-pub(super) struct PopupSurface {
+pub(crate) struct PopupSurface {
     mem_dc: HDC,
     bitmap: HBITMAP,
     previous: HGDIOBJ,
@@ -19,7 +19,7 @@ pub(super) struct PopupSurface {
 }
 
 impl PopupSurface {
-    pub(super) fn new(ref_dc: HDC, w: i32, h: i32) -> Option<Self> {
+    pub(crate) fn new(ref_dc: HDC, w: i32, h: i32) -> Option<Self> {
         if w <= 0 || h <= 0 {
             return None;
         }
@@ -62,7 +62,7 @@ impl PopupSurface {
         }
     }
 
-    pub(super) fn canvas(&mut self) -> PopupCanvas<'_> {
+    pub(crate) fn canvas(&mut self) -> PopupCanvas<'_> {
         PopupCanvas {
             hdc: self.mem_dc,
             buf: Some(CanvasBuf {
@@ -103,7 +103,7 @@ struct CanvasBuf<'a> {
 
 /// Drawing context pairing a Win32 `HDC` (for ClearType text) with an optional
 /// 32-bit BGRA pixel buffer for SDF anti-aliased geometry.
-pub(super) struct PopupCanvas<'a> {
+pub(crate) struct PopupCanvas<'a> {
     hdc: HDC,
     buf: Option<CanvasBuf<'a>>,
 }
@@ -116,7 +116,7 @@ impl PopupCanvas<'_> {
     }
 
     #[inline]
-    pub(super) fn hdc(&self) -> HDC {
+    pub(crate) fn hdc(&self) -> HDC {
         self.hdc
     }
 
@@ -176,7 +176,7 @@ impl PopupCanvas<'_> {
         }
     }
 
-    pub(super) fn fill_rect(&mut self, r: &RECT, color: COLORREF) {
+    pub(crate) fn fill_rect(&mut self, r: &RECT, color: COLORREF) {
         let Some(ref buf) = self.buf else {
             return;
         };
@@ -216,7 +216,7 @@ impl PopupCanvas<'_> {
         );
     }
 
-    pub(super) fn draw_round_box(
+    pub(crate) fn draw_round_box(
         &mut self,
         r: &RECT,
         radius: f32,

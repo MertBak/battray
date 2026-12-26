@@ -6,17 +6,17 @@
 
 **Ultra-lightweight native Rust + Win32 Windows taskbar battery widget for wireless mice, keyboards, headsets, controllers, and Bluetooth devices.**
 
-[![Release](https://img.shields.io/github/v/release/MertBak/battray?color=38BDF8)](https://github.com/MertBak/battray/releases/latest)
+[![Release](https://img.shields.io/github/v/release/MertBak/battray?color=E8501A)](https://github.com/MertBak/battray/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/MertBak/battray/total?color=22C55E)](https://github.com/MertBak/battray/releases)
 [![CI & Release](https://github.com/MertBak/battray/actions/workflows/ci.yml/badge.svg)](https://github.com/MertBak/battray/actions/workflows/ci.yml)
-[![Website](https://img.shields.io/badge/Website-mertbak.github.io%2Fbattray-38BDF8?logo=githubpages)](https://mertbak.github.io/battray/)
-[![Rust](https://img.shields.io/badge/Rust-Pure%20Win32-orange?logo=rust)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?logo=windows)](https://github.com/MertBak/battray/releases)
+[![Website](https://img.shields.io/badge/Website-mertbak.github.io%2Fbattray-18181B?logo=githubpages)](https://mertbak.github.io/battray/)
+[![Rust](https://img.shields.io/badge/Rust-Pure%20Win32-E8501A?logo=rust)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-18181B?logo=windows)](https://github.com/MertBak/battray/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](LICENSE)
 
 <br />
 
-<img src="docs/motion-preview.gif" alt="BatTray live taskbar widget opens the flyout, expands battery history, previews themes and closes with smooth animations (simulated device readings)" width="860" />
+<img src="docs/preview.png" alt="BatTray Swiss hardware instrument dark flyout, settings, light context menu, and segmented taskbar widget" width="900" />
 
 </div>
 
@@ -41,7 +41,7 @@ BatTray ships as a standalone native executable (~1 MB) with one dependency, `wi
 ## Features
 
 - **Taskbar Widget & Multi-Monitor:** Docked natively inside `Shell_TrayWnd` (`WS_CHILD | WS_EX_LAYERED` + `UpdateLayeredWindow`) with **Full**, **Compact**, **Percent-Only**, and **Ring / Thin Ring** styles, **Auto / White / Black** icon color tones, **Brand Colors** or **Monochrome** mode, **All Monitors** or single-monitor placement, Left/Right + fine pixel offset, **Small / Normal / Large** scale, optional pill background, hover ETA tooltips, hide sleeping/disconnected options, **Widget-Only** tray mode, pulsing critical alert (`<= 10%`), and full **[rustyfiles](https://github.com/gelenmedya/rustyfiles)** 4-edge dock compatibility.
-- **Windows 11 Fluent Flyout & History:** Open with left-click or **`Ctrl + Alt + B`**. Features DWM VSync-paced animations (**System / On / Off**), discharge & charging ETA, **Since Last Charge** & drain rate, expandable **24h / 7d charts** with daily average drain, weekly charge count, and battery wear trend. **Double-click any card** to rename it quickly, cycle custom icons, reorder/hide devices, pause polling per device, or open **Report Device**.
+- **Swiss Hardware Instrument Flyout & Menus:** Open with left-click or **`Ctrl + Alt + B`**. Custom anti-aliased native Win32 renderer ([DESIGN.md](DESIGN.md)) with full-bleed hairline device rows, bare vector device icons, a **20-segment discrete hardware battery meter**, underline-tab Settings, a custom right-click context menu (no legacy cascading Win32 submenus), and a themed borderless **Rename Device** dialog. Features DWM VSync-paced animations (**System / On / Off**), discharge & charging ETA, **Since Last Charge** & drain rate, and expandable **24h / 7d charts** with daily average drain, weekly charge count, and battery wear trend.
 - **Smart Notifications, Game Mode & Automation:** Per-device low-battery thresholds, charge target alerts (`80%` / `90%` / `100%`), connect & charging toasts, repeating critical alerts (`<= 10%`, every 5m), custom `.wav` alert sounds, optional low-battery script/command (`{device}`, `{percent}`, `{id}`), **Quiet Mode in Fullscreen Games** (silences alerts and stretches periodic polling to 5 minutes while PnP/wake refreshes stay instant), and Bluetooth gamepad idle auto-disconnect.
 - **Provider Toggles, Portable Mode & Customization:** Disable unused brand groups (**Razer, Logitech, ASUS, SteelSeries, Corsair, HyperX, Bluetooth, Gamepad**) in **Settings → System** to skip their HID/BT handles and avoid vendor-suite conflicts. Drop an empty **`portable.txt`** next to `battray.exe` to keep `config.ini`, `history.ini`, `status.json`, `custom-devices.ini`, and `battray-diagnostics.txt` in the app folder instead of `%APPDATA%\BatTray`. Customize Windows font families, **Auto / Dark / Light / OLED** themes, 6 accent colors, acrylic glass, and **11 UI languages** (Auto / English / Türkçe / Deutsch / Español / Français / Português / Polski / Русский / 日本語 / 한국어 / 简体中文).
 - **Laptop / UPS, OBS / Stream Deck JSON & Backup:** Optional built-in laptop battery (`GetSystemPowerStatus`) and USB HID Power (`0x84`) UPS support, `--probe --json` and live `status.json` export for overlays/automation, `config.ini` export/import, and safe recovery if `config.ini` cannot be read.
@@ -82,14 +82,14 @@ When several visible devices share an icon type, the taskbar adds short labels b
 ## Quick Start
 
 > [!TIP]
-> Check **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)** for the full brand & protocol matrix or open **Settings (`⚙`) → Report Device** in BatTray to prepare a support request.
+> Check **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)** for the full brand & protocol matrix or open **Settings → Report Device** in BatTray to prepare a support request.
 
 ### Download & Run
-1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.24.1-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
+1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.25.0-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
    - **Scoop:** `scoop bucket add battray https://github.com/MertBak/battray` then `scoop install battray`
    - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.
-3. Left-click the widget and press **`⚙`** (or right-click → **Settings...**) to configure taskbar position/monitor, notifications, refresh interval (`180s` default), language (`Auto / English / Türkçe / Deutsch / Español / Français / Português / Polski / Русский / 日本語 / 한국어 / 简体中文`), **Start with Windows**, or check for updates.
+3. Left-click the widget and open **Settings** (or right-click → **Settings...**) to configure taskbar position/monitor, notifications, refresh interval (`180s` default), language (`Auto / English / Türkçe / Deutsch / Español / Français / Português / Polski / Русский / 日本語 / 한국어 / 简体中文`), **Start with Windows**, or check for updates.
 
 ### Updating BatTray
 
@@ -105,9 +105,9 @@ If you’re running v2.11.1 or an earlier build without this button behavior, in
 ### Controls
 
 Xbox readings from XInput are tied to a temporary controller slot. They display the current level. Per-device settings and history require a stable device identity.
-- **Left-click** or **`Ctrl + Alt + B`**: Open / close detailed battery flyout card (click any card to pin it to the tray icon; **double-click a card** to rename it; click the device icon badge to cycle its icon type; use `↑` `↓` `✎` `✕` for quick reorder/rename/hide; click `▾` for 24h/7d charts, average charge cycle, and battery wear trend; click `⚙` for in-app Settings)
+- **Left-click** or **`Ctrl + Alt + B`**: Open / close detailed battery flyout card (click any card to pin it to the tray icon; **double-click a card** to rename it; click the device icon to cycle its icon type; use quick-action buttons to reorder, rename, or hide; click **Expand** for 24h/7d charts, average charge cycle, and battery wear trend; click **Settings** for in-app preferences)
 - **Middle-click**: Trigger immediate battery refresh
-- **Right-click**: Open quick context menu (`Refresh`, `Settings...`, `Visible Devices`, `Check for Updates`, `Exit`)
+- **Right-click**: Open the custom Swiss context menu (`Refresh`, `Settings...`, inline `Visible Devices` toggles, `Check for Updates`, `Exit`)
 
 ### CLI Commands
 ```powershell

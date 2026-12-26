@@ -6,7 +6,7 @@ use super::canvas::PopupCanvas;
 use crate::model::DeviceKind;
 
 #[derive(Clone, Copy)]
-pub(super) enum ChromeIcon {
+pub(crate) enum ChromeIcon {
     Refresh,
     Settings,
     Back,
@@ -20,7 +20,7 @@ pub(super) enum ChromeIcon {
 }
 
 /// Precision anti-aliased vector chrome icons replacing mismatched Unicode glyphs.
-pub(super) fn draw_chrome_icon(
+pub(crate) fn draw_chrome_icon(
     canvas: &mut PopupCanvas<'_>,
     cx: f32,
     cy: f32,

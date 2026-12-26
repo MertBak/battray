@@ -38,3 +38,9 @@ Semantic battery colors are **data-only** (segments, rings, status dots — neve
 5. **Underline tabs in Settings:** Full-width 3-column tab bar with a `2px` signal accent underline beneath the active tab.
 6. **Custom hardware right-click menu:** Replaces legacy Win32 cascading submenus with inline monochrome checkboxes and vector chrome icons.
 7. **Monochrome active controls:** Active pills, language chips, and provider chips invert ink (`bg`/`text_primary`) — reserve International Signal Orange (`#E8501A` / `#D4400E`) for active tab underline, pinned stripe, active switch track, LED dot, and update indicator.
+
+## Native Surfaces
+- **Devices Flyout & Settings:** Full-bleed hairline rows, bare vector icons, 20-segment discrete hardware meter, underline-tab Settings.
+- **Custom Right-Click Context Menu:** Modal Swiss popup with inline monochrome checkboxes (`■`/`□`) and vector chrome icons.
+- **Themed Rename Device Dialog:** Borderless DWM-attributed dialog matching Matte Carbon / Warm Alabaster / OLED with `1px` input frame, inverted monochrome OK keycap, and Enter/Escape support.
+- **Taskbar Widget & Hover Tooltip:** 8-segment hardware meter on the taskbar (`4px` architectural chip radius outside `rustyfiles` floating islands) and a 12-segment hover tooltip with sharp `2px` accent stripe.

@@ -1,7 +1,7 @@
-mod canvas;
+pub(crate) mod canvas;
 mod context_menu;
 mod device_view;
-mod icons;
+pub(crate) mod icons;
 mod motion;
 mod settings_view;
 
@@ -226,23 +226,23 @@ fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 use crate::to_wide;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct ThemeColors {
-    light: bool,
-    bg: COLORREF,
-    card_bg: COLORREF,
-    card_hover: COLORREF,
+pub(crate) struct ThemeColors {
+    pub(crate) light: bool,
+    pub(crate) bg: COLORREF,
+    pub(crate) card_bg: COLORREF,
+    pub(crate) card_hover: COLORREF,
     card_pinned_border: COLORREF,
-    card_border: COLORREF,
-    text_primary: COLORREF,
-    text_secondary: COLORREF,
+    pub(crate) card_border: COLORREF,
+    pub(crate) text_primary: COLORREF,
+    pub(crate) text_secondary: COLORREF,
     text_muted: COLORREF,
     track_bg: COLORREF,
-    divider: COLORREF,
-    btn_hover: COLORREF,
+    pub(crate) divider: COLORREF,
+    pub(crate) btn_hover: COLORREF,
     pill_bg: COLORREF,
-    pill_active_bg: COLORREF,
-    pill_active_fg: COLORREF,
-    accent: COLORREF,
+    pub(crate) pill_active_bg: COLORREF,
+    pub(crate) pill_active_fg: COLORREF,
+    pub(crate) accent: COLORREF,
     eta_fg: COLORREF,
 }
 
@@ -300,7 +300,7 @@ fn resolve_accent_rgb(pref: AccentPref, is_light: bool) -> (u8, u8, u8) {
 }
 
 impl ThemeColors {
-    fn for_pref(pref: ThemePref, accent_pref: AccentPref) -> Self {
+    pub(crate) fn for_pref(pref: ThemePref, accent_pref: AccentPref) -> Self {
         let is_light = match pref {
             ThemePref::Auto => is_apps_light_theme(),
             ThemePref::Light => true,

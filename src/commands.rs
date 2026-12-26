@@ -370,6 +370,8 @@ impl AppState {
                         s.rename_title,
                         s.btn_ok,
                         s.btn_cancel,
+                        self.config.theme,
+                        self.config.accent,
                     ) {
                         let clean = config::sanitize_alias(&new_name);
                         if clean.is_empty() {

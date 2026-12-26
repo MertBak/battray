@@ -3,6 +3,17 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.25.0] - 2026-12-26
+
+### Changed
+- **Complete Swiss / Hardware Instrument Redesign:** Unified the visual language across every native Win32 surface, logo, website, and documentation around Matte Carbon (`#0F0F11`), Warm Alabaster Paper (`#F4F3EF`), True OLED (`#050506`), and International Signal Orange (`#E8501A` / `#D4400E`).
+- **Anti-Aliased Native Popup Renderer & Vector Icons:** Added `src/popup/canvas.rs` (`PopupSurface` / `PopupCanvas` 32-bit DIB SDF renderer) and `src/popup/icons.rs` (`ChromeIcon` / `draw_device_icon`), eliminating aliased GDI chrome and mismatched Unicode icons across the UI.
+- **Devices Flyout & Settings:** Replaced nested rounded card boxes with full-bleed edge-to-edge `1px` hairline rows, bare vector device icons, a signature **20-segment discrete hardware battery meter**, inverted monochrome active keycaps, and flat underline-tab Settings (`2px` signal accent indicator).
+- **Custom Swiss Right-Click Context Menu:** Replaced legacy cascading Win32 submenus with a custom modal Swiss menu (`src/popup/context_menu.rs`) featuring inline monochrome device visibility checkboxes (`■`/`□`), vector chrome icons, and full keyboard navigation.
+- **Themed Borderless Rename Device Dialog:** Replaced the legacy grey Win32 dialog with a DWM-attributed Swiss dialog matching Dark / Light / OLED themes, featuring a `1px` focus-accented input frame, inverted monochrome OK keycap, and Enter/Escape support.
+- **Taskbar Widget & Hover Tooltip:** Switched `paint_battery_bar` to an 8-segment hardware meter, tightened architectural chip radii (`4px` outside `rustyfiles` floating islands), removed the Unicode lightning prefix in favor of clean Signal Orange charging indicators, and upgraded the hover tooltip to a Matte Carbon / Warm Alabaster card with a **12-segment discrete battery meter**.
+- **Logo, Website & Documentation:** Regenerated the multi-resolution Matte Carbon + Warm Bone + Signal Orange logo (`docs/icon.png`, `assets/battray.ico`), refreshed `docs/preview.png` from real rendered native pixels, upgraded `docs/index.html` with architectural radii, section index eyebrows, a release LED dot, and a live **12-segment hardware meter** demo workbench, and aligned `README.md` and `DESIGN.md`.
+
 ## [2.24.1] - 2026-12-26
 
 ### Added
