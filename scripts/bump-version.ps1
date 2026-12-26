@@ -50,6 +50,16 @@ if ($Version -and -not $Check) {
     $readme = [IO.File]::ReadAllText($readmePath)
     $readme = [regex]::Replace($readme, 'battray-[0-9]+\.[0-9]+\.[0-9]+-x64\.zip', "battray-$Version-x64.zip")
     [IO.File]::WriteAllText($readmePath, $readme, $utf8NoBom)
+
+    $lockPath = Join-Path $root 'Cargo.lock'
+    $lock = [IO.File]::ReadAllText($lockPath)
+    $lock = [regex]::Replace(
+        $lock,
+        '(?ms)(^\[\[package\]\]\r?\nname = "battray"\r?\nversion = )"[^"]+"',
+        "`${1}`"$Version`"",
+        1
+    )
+    [IO.File]::WriteAllText($lockPath, $lock, $utf8NoBom)
 }
 
 # Verify all 5 files match (mirrors CI "Verify release versions" step + README check)

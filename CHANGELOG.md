@@ -3,6 +3,23 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.23.0] - 2026-12-26
+
+### Added
+- **One-click Bluetooth Disconnect:** Expanded cards for active Bluetooth Classic devices now include a **Disconnect** button (matches by `container_id`, MAC suffix, or raw hardware name on a background thread, then refreshes automatically; guarded against rapid duplicate clicks).
+- **Breathing Ring Charging Animation:** `Ring` / `Thin Ring` taskbar chips display a smooth 2.8 s halo/pulse while charging (12.5 Hz; automatically stops when hidden, animations are disabled, or no visible chip is charging).
+- **Taskbar Bar Opacity:** Added `50% / 75% / 100%` opacity control in **Settings → Appearance** (`taskbar_opacity_pct`). Low/critical red alerts remain unattenuated for visibility.
+- **Custom Battery Color Thresholds:** Added `40/15`, `50/20`, and `60/30` presets in **Settings → Appearance** (plus `color_yellow_pct` / `color_red_pct` in `config.ini`), synchronized across tray icons (bar & digit), popup bars, and taskbar chips/rings.
+- **Battery History CSV Export & Per-Device Reset:** Added **Battery History (CSV)** export in **Settings → System** (RFC 4180 + spreadsheet formula-injection neutralization) and a per-device **Reset history** button on expanded device cards.
+- **Live Device Compatibility Search:** Added an interactive **"Is My Device Supported?"** search box with category filters on the project website (`docs/index.html`) and refreshed `preview.png` / `motion-preview.gif`.
+
+### Fixed & Hardened
+- **Taskbar Widgets Protocol:** Eliminated `wake_event` use-after-close on shutdown, fixed external registry-key deletion recovery (`ERROR_KEY_DELETED`), and added deterministic `uia::shutdown()` COM cleanup.
+- **HID I/O & Providers:** Returned `IoOutcome::Error` when overlapped IRPs are handed to the reaper thread (preventing `MAX_HID_REQUESTS` exhaustion in `wake_events`), and converted raw `std::thread::sleep` calls in HID providers to cancellable `sleep_for_poll`.
+- **History & Disconnect Key Matching:** Fixed `reset_device` and `export_csv` to match `"device:{id}"`-prefixed history entries, and updated Bluetooth Disconnect to match via `DeviceBattery::container_id` and raw unaliased names.
+- **Security & CI:** Resolved `%SystemRoot%\System32` full paths for low-battery scripts, hardened PowerShell metacharacter sanitization, tightened CI top-level/winget permissions, pinned `winget-releaser` to a commit SHA, and unified CI version verification through `bump-version.ps1 -Check` (including `Cargo.lock`).
+- **UI & Reliability:** Fixed `rename_dialog` re-entrant `&mut DialogState` aliasing, multi-monitor `rustyfiles` dock off-edge detection, `FramePacer` spawn fallback, stale popup hit clearing on tab/view switch, truncated Style/Position pills across all 11 languages, 80%/90% charge-target notification body text, `TR/DE/ES/RU/JA` `connection_label` localizations, duplicate context-menu status while installing updates, `config::write_atomic` sharing-violation retries, `has_charging_ring` scoping to `layout_count`, and history sample cap / charge-event flap cooldown.
+
 ## [2.22.2] - 2026-12-26
 
 ### Added
