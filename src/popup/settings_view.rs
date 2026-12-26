@@ -23,9 +23,17 @@ struct SettingsTabCtx<'a, S: Fn(i32) -> i32> {
 }
 
 impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
-    fn draw_section_header(&self, canvas: &mut PopupCanvas<'_>, y_pos: i32, title: &str) -> i32 {
+    unsafe fn draw_advanced_toggle_row(
+        &self,
+        canvas: &mut PopupCanvas<'_>,
+        y_pos: i32,
+        expanded: bool,
+        cmd_id: u32,
+        hits: &mut Vec<HitBox>,
+    ) -> i32 {
         let s = self.s;
         let theme = self.theme;
+        let h = s(34);
         canvas.fill_rect(
             &RECT {
                 left: 0,
@@ -35,32 +43,60 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
             },
             theme.card_border,
         );
+        let row_rc = RECT {
+            left: 0,
+            top: y_pos + 1,
+            right: self.w,
+            bottom: y_pos + h,
+        };
+        let hov = self.hover_blend.amount(HoverTarget::SettingItem(push_hit(
+            hits, row_rc, cmd_id, false,
+        )));
+        if hov > 0.004 {
+            canvas.fill_rect(&row_rc, blend_color(theme.bg, theme.card_hover, hov));
+        }
+        let fg = blend_color(theme.text_secondary, theme.text_primary, hov);
         unsafe {
-            SelectObject(canvas.hdc(), self.font_pill);
-            let mut lbl_rc = RECT {
+            SelectObject(canvas.hdc(), self.font_row);
+            let mut l_rc = RECT {
                 left: self.pad_x,
-                top: y_pos + s(6),
-                right: self.w - self.pad_x,
-                bottom: y_pos + s(23),
+                top: row_rc.top,
+                right: self.w - self.pad_x - s(24),
+                bottom: row_rc.bottom,
             };
             draw_text(
                 canvas.hdc(),
-                title,
-                &mut lbl_rc,
-                theme.text_muted,
+                self.s_tr.advanced_label,
+                &mut l_rc,
+                fg,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
         }
-        canvas.fill_rect(
-            &RECT {
-                left: 0,
-                top: y_pos + s(25),
-                right: self.w,
-                bottom: y_pos + s(26),
-            },
-            theme.divider,
+        let icon = if expanded {
+            ChromeIcon::ChevronUp
+        } else {
+            ChromeIcon::ChevronDown
+        };
+        draw_chrome_icon(
+            canvas,
+            (self.w - self.pad_x - s(8)) as f32,
+            (row_rc.top + row_rc.bottom) as f32 * 0.5,
+            s(100) as f32 / 100.0,
+            icon,
+            fg,
         );
-        y_pos + s(26)
+        if expanded {
+            canvas.fill_rect(
+                &RECT {
+                    left: 0,
+                    top: y_pos + h - 1,
+                    right: self.w,
+                    bottom: y_pos + h,
+                },
+                theme.divider,
+            );
+        }
+        y_pos + h
     }
 
     fn draw_row_divider(&self, canvas: &mut PopupCanvas<'_>, y_pos: i32) {
@@ -597,15 +633,546 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
     canvas: &mut PopupCanvas<'_>,
     state: &mut PopupState,
+    mut y: i32,
+) -> i32 {
+    let s = ctx.s;
+    let s_tr = ctx.s_tr;
+    let theme = ctx.theme;
+    unsafe {
+        // Core appearance rows (compact, zero scroll)
+        y = ctx.draw_pill_row(
+            canvas,
+            y,
+            32,
+            s_tr.theme_label,
+            216,
+            false,
+            &[
+                (
+                    CMD_THEME_OLED,
+                    state.config.theme == ThemePref::Oled,
+                    s_tr.theme_oled,
+                    50,
+                ),
+                (
+                    CMD_THEME_LIGHT,
+                    state.config.theme == ThemePref::Light,
+                    s_tr.theme_light,
+                    50,
+                ),
+                (
+                    CMD_THEME_DARK,
+                    state.config.theme == ThemePref::Dark,
+                    s_tr.theme_dark,
+                    50,
+                ),
+                (
+                    CMD_THEME_AUTO,
+                    state.config.theme == ThemePref::Auto,
+                    s_tr.theme_auto,
+                    50,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
+
+        // Accent swatches (crisp monochrome/signal dots)
+        ctx.draw_row_divider(canvas, y);
+        let row_h = s(32);
+        SelectObject(canvas.hdc(), ctx.font_row);
+        let mut l_rc = RECT {
+            left: ctx.pad_x,
+            top: y,
+            right: ctx.pad_x + s(120),
+            bottom: y + row_h,
+        };
+        draw_text(
+            canvas.hdc(),
+            s_tr.accent_label,
+            &mut l_rc,
+            theme.text_primary,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        let d = s(18);
+        let mut rx = ctx.w - ctx.pad_x;
+        let cy = (y + row_h / 2) as f32;
+        for (cmd, apref) in [
+            (CMD_ACCENT_ROSE, AccentPref::Rose),
+            (CMD_ACCENT_ORANGE, AccentPref::Orange),
+            (CMD_ACCENT_GREEN, AccentPref::Green),
+            (CMD_ACCENT_PURPLE, AccentPref::Purple),
+            (CMD_ACCENT_CYAN, AccentPref::Cyan),
+            (CMD_ACCENT_AUTO, AccentPref::Auto),
+        ] {
+            let (sr, sg, sb) = resolve_accent_rgb(apref, theme.light);
+            let pr = RECT {
+                left: rx - d,
+                top: y + (row_h - d) / 2,
+                right: rx,
+                bottom: y + (row_h - d) / 2 + d,
+            };
+            let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+            let active = state.config.accent == apref;
+            let hovered = ctx.hover_blend.amount(HoverTarget::SettingItem(idx));
+            let cx = (pr.left + pr.right) as f32 * 0.5;
+            let r = (d as f32) * 0.5 - 2.0;
+            if active {
+                canvas.stroke_circle(cx, cy, r + 2.2, 1.5, theme.text_primary);
+            } else if hovered > 0.05 {
+                canvas.stroke_circle(
+                    cx,
+                    cy,
+                    r + 1.8,
+                    1.2,
+                    blend_color(theme.card_border, theme.text_secondary, hovered),
+                );
+            }
+            canvas.fill_circle(cx, cy, r, rgb(sr, sg, sb));
+            rx = pr.left - s(7);
+        }
+        y += row_h;
+
+        // Taskbar core controls
+        canvas.fill_rect(
+            &RECT {
+                left: 0,
+                top: y,
+                right: ctx.w,
+                bottom: y + 1,
+            },
+            theme.card_border,
+        );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.menu_taskbar_bar,
+            state.config.show_taskbar_bar,
+            if state.config.hide_tray_icons {
+                0
+            } else {
+                CMD_TOGGLE_BAR
+            },
+            false,
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_pill_row(
+            canvas,
+            y,
+            32,
+            s_tr.style_label,
+            234,
+            true,
+            &[
+                (
+                    CMD_STYLE_RING,
+                    state.config.taskbar_style == TaskbarStyle::Ring,
+                    s_tr.style_ring,
+                    50,
+                ),
+                (
+                    CMD_STYLE_PERCENT,
+                    state.config.taskbar_style == TaskbarStyle::PercentOnly,
+                    s_tr.style_percent,
+                    44,
+                ),
+                (
+                    CMD_STYLE_COMPACT,
+                    state.config.taskbar_style == TaskbarStyle::Compact,
+                    s_tr.style_compact,
+                    64,
+                ),
+                (
+                    CMD_STYLE_FULL,
+                    state.config.taskbar_style == TaskbarStyle::Full,
+                    s_tr.style_full,
+                    60,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
+        if state.config.taskbar_style == TaskbarStyle::Ring {
+            y = ctx.draw_toggle_row(
+                canvas,
+                y,
+                30,
+                s_tr.thin_ring_label,
+                state.config.thin_ring_bar,
+                CMD_TOGGLE_THIN_RING,
+                true,
+                &mut state.setting_hits,
+            );
+        }
+        y = ctx.draw_pill_row(
+            canvas,
+            y,
+            30,
+            s_tr.scale_label,
+            184,
+            true,
+            &[
+                (
+                    CMD_SCALE_LARGE,
+                    state.config.taskbar_scale == TaskbarScale::Large,
+                    s_tr.scale_large,
+                    56,
+                ),
+                (
+                    CMD_SCALE_NORMAL,
+                    state.config.taskbar_scale == TaskbarScale::Normal,
+                    s_tr.scale_normal,
+                    56,
+                ),
+                (
+                    CMD_SCALE_SMALL,
+                    state.config.taskbar_scale == TaskbarScale::Small,
+                    s_tr.scale_small,
+                    56,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_pill_row(
+            canvas,
+            y,
+            32,
+            s_tr.pos_label,
+            132,
+            true,
+            &[
+                (
+                    CMD_POS_RIGHT,
+                    state.config.taskbar_position == TaskbarPosition::Right,
+                    s_tr.pos_right,
+                    62,
+                ),
+                (
+                    CMD_POS_LEFT,
+                    state.config.taskbar_position == TaskbarPosition::Left,
+                    s_tr.pos_left,
+                    62,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
+        if state.monitor_count > 1 {
+            ctx.draw_row_divider(canvas, y);
+            y = paint_monitor_row(ctx, canvas, state, y);
+        }
+
+        // Progressive disclosure: Advanced Appearance
+        y = ctx.draw_advanced_toggle_row(
+            canvas,
+            y,
+            state.appearance_advanced,
+            CMD_LOCAL_TOGGLE_APPEARANCE_ADV,
+            &mut state.setting_hits,
+        );
+        if !state.appearance_advanced {
+            return y;
+        }
+
+        y = paint_font_panel(ctx, canvas, state, y);
+        ctx.draw_row_divider(canvas, y);
+        y = ctx.draw_pill_row(
+            canvas,
+            y,
+            30,
+            s_tr.taskbar_tone_label,
+            204,
+            false,
+            &[
+                (
+                    CMD_TONE_BLACK,
+                    state.config.taskbar_tone == TaskbarTone::Black,
+                    s_tr.tone_black,
+                    64,
+                ),
+                (
+                    CMD_TONE_WHITE,
+                    state.config.taskbar_tone == TaskbarTone::White,
+                    s_tr.tone_white,
+                    64,
+                ),
+                (
+                    CMD_TONE_AUTO,
+                    state.config.taskbar_tone == TaskbarTone::Auto,
+                    s_tr.theme_auto,
+                    64,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_pill_row(
+            canvas,
+            y,
+            32,
+            s_tr.animations_label,
+            172,
+            true,
+            &[
+                (
+                    crate::tray::CMD_ANIM_OFF,
+                    state.config.animations == AnimationPref::Off,
+                    s_tr.animations_off,
+                    53,
+                ),
+                (
+                    crate::tray::CMD_ANIM_ON,
+                    state.config.animations == AnimationPref::On,
+                    s_tr.animations_on,
+                    53,
+                ),
+                (
+                    crate::tray::CMD_ANIM_SYSTEM,
+                    state.config.animations == AnimationPref::System,
+                    s_tr.animations_system,
+                    53,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.bar_pill_label,
+            state.config.taskbar_pill_bg,
+            CMD_TOGGLE_BAR_PILL,
+            true,
+            &mut state.setting_hits,
+        );
+        let op_pct = crate::config::normalize_taskbar_opacity(state.config.taskbar_opacity_pct);
+        let op50 = format_percent(50);
+        let op75 = format_percent(75);
+        let op100 = format_percent(100);
+        y = ctx.draw_pill_row(
+            canvas,
+            y,
+            30,
+            s_tr.bar_opacity_label,
+            166,
+            true,
+            &[
+                (crate::tray::CMD_OPACITY_100, op_pct == 100, &op100, 50),
+                (crate::tray::CMD_OPACITY_75, op_pct == 75, &op75, 50),
+                (crate::tray::CMD_OPACITY_50, op_pct == 50, &op50, 50),
+            ],
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.glass_effect_label,
+            state.config.glass_effect,
+            CMD_TOGGLE_GLASS,
+            true,
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.monochrome_bar_label,
+            state.config.monochrome_bar,
+            CMD_TOGGLE_MONOCHROME,
+            true,
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.brand_colors_label,
+            state.config.brand_colors_bar,
+            CMD_TOGGLE_BRAND_COLORS,
+            true,
+            &mut state.setting_hits,
+        );
+        let (cy, cr) = (state.config.color_yellow_pct, state.config.color_red_pct);
+        y = ctx.draw_pill_row(
+            canvas,
+            y,
+            30,
+            s_tr.color_levels_label,
+            166,
+            true,
+            &[
+                (
+                    crate::tray::CMD_COLOR_LEVELS_60_30,
+                    cy == 60 && cr == 30,
+                    "60/30",
+                    50,
+                ),
+                (
+                    crate::tray::CMD_COLOR_LEVELS_50_20,
+                    cy == 50 && cr == 20,
+                    "50/20",
+                    50,
+                ),
+                (
+                    crate::tray::CMD_COLOR_LEVELS_40_15,
+                    cy == 40 && cr == 15,
+                    "40/15",
+                    50,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.menu_hide_tray_icons,
+            state.config.hide_tray_icons,
+            CMD_TOGGLE_HIDE_TRAY,
+            true,
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.hide_sleeping_label,
+            state.config.hide_sleeping_bar,
+            CMD_TOGGLE_HIDE_SLEEPING,
+            true,
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.hide_disconnected_label,
+            state.config.hide_disconnected_bar,
+            CMD_TOGGLE_HIDE_DISCONNECTED,
+            true,
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.only_low_charging_bar_label,
+            state.config.only_low_or_charging_bar,
+            CMD_TOGGLE_ONLY_LOW_CHARGING_BAR,
+            true,
+            &mut state.setting_hits,
+        );
+        let off = state.config.taskbar_offset_px;
+        let cur_lbl = if off > 0 {
+            format!("+{off}")
+        } else {
+            off.to_string()
+        };
+        ctx.draw_pill_row(
+            canvas,
+            y,
+            32,
+            s_tr.offset_label,
+            204,
+            true,
+            &[
+                (CMD_OFFSET_P50, false, "+50", 34),
+                (CMD_OFFSET_P10, false, "+10", 34),
+                (CMD_OFFSET_0, off != 0, cur_lbl.as_str(), 44),
+                (CMD_OFFSET_M10, false, "-10", 34),
+                (CMD_OFFSET_M50, false, "-50", 34),
+            ],
+            &mut state.setting_hits,
+        )
+    }
+}
+
+unsafe fn paint_monitor_row<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
+    state: &mut PopupState,
     y: i32,
 ) -> i32 {
+    let s = ctx.s;
+    let s_tr = ctx.s_tr;
+    let mcount = state
+        .monitor_count
+        .min((CMD_MONITOR_MAX - CMD_MONITOR_BASE + 1) as usize);
+    let total_pills = mcount + 1;
+    let mon_row_h = if total_pills > 8 {
+        88
+    } else if total_pills > 4 {
+        60
+    } else {
+        32
+    };
+    let gap = s(4);
+    let right = ctx.w - ctx.pad_x;
+    let left = (ctx.pad_x + s(100)).min(right - s(96));
+    let bw = (right - left - 3 * gap) / 4;
     unsafe {
-        let y = paint_font_panel(ctx, canvas, state, y);
-        let y = paint_taskbar_group(ctx, canvas, state, y);
-        let y = paint_theme_group(ctx, canvas, state, y);
-        let y = paint_devices_filter_group(ctx, canvas, state, y);
-        paint_position_group(ctx, canvas, state, y)
+        SelectObject(canvas.hdc(), ctx.font_row);
+        let mut l_rc = RECT {
+            left: ctx.pad_x,
+            top: y,
+            right: (left - s(6)).max(ctx.pad_x),
+            bottom: y + s(32),
+        };
+        draw_text(
+            canvas.hdc(),
+            s_tr.monitor_label,
+            &mut l_rc,
+            ctx.theme.text_primary,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        SelectObject(canvas.hdc(), ctx.font_pill);
+        let pr = RECT {
+            left,
+            right: left + bw,
+            top: y + s(5),
+            bottom: y + s(27),
+        };
+        let idx = push_hit(&mut state.setting_hits, pr, CMD_MONITOR_ALL, false);
+        draw_pill_btn(
+            canvas,
+            &pr,
+            s_tr.monitor_all,
+            state.config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL,
+            ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
+            ctx.theme,
+            s,
+        );
+        for m in 0..mcount {
+            let slot = m + 1;
+            let bx = left + (slot % 4) as i32 * (bw + gap);
+            let by = y + s(5) + (slot / 4) as i32 * s(28);
+            let pr = RECT {
+                left: bx,
+                right: bx + bw,
+                top: by,
+                bottom: by + s(22),
+            };
+            let lbl = if m == 0 && bw >= s(52) {
+                s_tr.monitor_primary.to_owned()
+            } else {
+                (m + 1).to_string()
+            };
+            let idx = push_hit(
+                &mut state.setting_hits,
+                pr,
+                CMD_MONITOR_BASE + m as u32,
+                false,
+            );
+            draw_pill_btn(
+                canvas,
+                &pr,
+                &lbl,
+                state.config.taskbar_monitor as usize == m,
+                ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
+                ctx.theme,
+                s,
+            );
+        }
     }
+    y + s(mon_row_h)
 }
 
 unsafe fn paint_font_panel<S: Fn(i32) -> i32>(
@@ -683,551 +1250,6 @@ unsafe fn paint_font_panel<S: Fn(i32) -> i32>(
         DeleteObject(preview_font);
     }
     y + s(34 + rows * 29 + 8)
-}
-
-unsafe fn paint_taskbar_group<S: Fn(i32) -> i32>(
-    ctx: &SettingsTabCtx<'_, S>,
-    canvas: &mut PopupCanvas<'_>,
-    state: &mut PopupState,
-    y: i32,
-) -> i32 {
-    let s_tr = ctx.s_tr;
-    let mut y = ctx.draw_section_header(canvas, y, s_tr.menu_taskbar_bar);
-    unsafe {
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.menu_taskbar_bar,
-            state.config.show_taskbar_bar,
-            if state.config.hide_tray_icons {
-                0
-            } else {
-                CMD_TOGGLE_BAR
-            },
-            false,
-            &mut state.setting_hits,
-        );
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.menu_hide_tray_icons,
-            state.config.hide_tray_icons,
-            CMD_TOGGLE_HIDE_TRAY,
-            true,
-            &mut state.setting_hits,
-        );
-        y = ctx.draw_pill_row(
-            canvas,
-            y,
-            32,
-            s_tr.style_label,
-            234,
-            true,
-            &[
-                (
-                    CMD_STYLE_RING,
-                    state.config.taskbar_style == TaskbarStyle::Ring,
-                    s_tr.style_ring,
-                    50,
-                ),
-                (
-                    CMD_STYLE_PERCENT,
-                    state.config.taskbar_style == TaskbarStyle::PercentOnly,
-                    s_tr.style_percent,
-                    44,
-                ),
-                (
-                    CMD_STYLE_COMPACT,
-                    state.config.taskbar_style == TaskbarStyle::Compact,
-                    s_tr.style_compact,
-                    64,
-                ),
-                (
-                    CMD_STYLE_FULL,
-                    state.config.taskbar_style == TaskbarStyle::Full,
-                    s_tr.style_full,
-                    60,
-                ),
-            ],
-            &mut state.setting_hits,
-        );
-        y = ctx.draw_pill_row(
-            canvas,
-            y,
-            30,
-            s_tr.scale_label,
-            184,
-            true,
-            &[
-                (
-                    CMD_SCALE_LARGE,
-                    state.config.taskbar_scale == TaskbarScale::Large,
-                    s_tr.scale_large,
-                    56,
-                ),
-                (
-                    CMD_SCALE_NORMAL,
-                    state.config.taskbar_scale == TaskbarScale::Normal,
-                    s_tr.scale_normal,
-                    56,
-                ),
-                (
-                    CMD_SCALE_SMALL,
-                    state.config.taskbar_scale == TaskbarScale::Small,
-                    s_tr.scale_small,
-                    56,
-                ),
-            ],
-            &mut state.setting_hits,
-        );
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.bar_pill_label,
-            state.config.taskbar_pill_bg,
-            CMD_TOGGLE_BAR_PILL,
-            true,
-            &mut state.setting_hits,
-        );
-        let op_pct = crate::config::normalize_taskbar_opacity(state.config.taskbar_opacity_pct);
-        let op50 = format_percent(50);
-        let op75 = format_percent(75);
-        let op100 = format_percent(100);
-        y = ctx.draw_pill_row(
-            canvas,
-            y,
-            30,
-            s_tr.bar_opacity_label,
-            166,
-            true,
-            &[
-                (crate::tray::CMD_OPACITY_100, op_pct == 100, &op100, 50),
-                (crate::tray::CMD_OPACITY_75, op_pct == 75, &op75, 50),
-                (crate::tray::CMD_OPACITY_50, op_pct == 50, &op50, 50),
-            ],
-            &mut state.setting_hits,
-        );
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.thin_ring_label,
-            state.config.thin_ring_bar,
-            CMD_TOGGLE_THIN_RING,
-            true,
-            &mut state.setting_hits,
-        );
-        let (cy, cr) = (state.config.color_yellow_pct, state.config.color_red_pct);
-        y = ctx.draw_pill_row(
-            canvas,
-            y,
-            30,
-            s_tr.color_levels_label,
-            166,
-            true,
-            &[
-                (
-                    crate::tray::CMD_COLOR_LEVELS_60_30,
-                    cy == 60 && cr == 30,
-                    "60/30",
-                    50,
-                ),
-                (
-                    crate::tray::CMD_COLOR_LEVELS_50_20,
-                    cy == 50 && cr == 20,
-                    "50/20",
-                    50,
-                ),
-                (
-                    crate::tray::CMD_COLOR_LEVELS_40_15,
-                    cy == 40 && cr == 15,
-                    "40/15",
-                    50,
-                ),
-            ],
-            &mut state.setting_hits,
-        );
-    }
-    y
-}
-
-unsafe fn paint_theme_group<S: Fn(i32) -> i32>(
-    ctx: &SettingsTabCtx<'_, S>,
-    canvas: &mut PopupCanvas<'_>,
-    state: &mut PopupState,
-    y: i32,
-) -> i32 {
-    let s = ctx.s;
-    let s_tr = ctx.s_tr;
-    let theme = ctx.theme;
-    let mut y = ctx.draw_section_header(canvas, y, s_tr.theme_label);
-    unsafe {
-        y = ctx.draw_pill_row(
-            canvas,
-            y,
-            32,
-            s_tr.theme_label,
-            216,
-            false,
-            &[
-                (
-                    CMD_THEME_OLED,
-                    state.config.theme == ThemePref::Oled,
-                    s_tr.theme_oled,
-                    50,
-                ),
-                (
-                    CMD_THEME_LIGHT,
-                    state.config.theme == ThemePref::Light,
-                    s_tr.theme_light,
-                    50,
-                ),
-                (
-                    CMD_THEME_DARK,
-                    state.config.theme == ThemePref::Dark,
-                    s_tr.theme_dark,
-                    50,
-                ),
-                (
-                    CMD_THEME_AUTO,
-                    state.config.theme == ThemePref::Auto,
-                    s_tr.theme_auto,
-                    50,
-                ),
-            ],
-            &mut state.setting_hits,
-        );
-        y = ctx.draw_pill_row(
-            canvas,
-            y,
-            30,
-            s_tr.taskbar_tone_label,
-            204,
-            true,
-            &[
-                (
-                    CMD_TONE_BLACK,
-                    state.config.taskbar_tone == TaskbarTone::Black,
-                    s_tr.tone_black,
-                    64,
-                ),
-                (
-                    CMD_TONE_WHITE,
-                    state.config.taskbar_tone == TaskbarTone::White,
-                    s_tr.tone_white,
-                    64,
-                ),
-                (
-                    CMD_TONE_AUTO,
-                    state.config.taskbar_tone == TaskbarTone::Auto,
-                    s_tr.theme_auto,
-                    64,
-                ),
-            ],
-            &mut state.setting_hits,
-        );
-        y = ctx.draw_pill_row(
-            canvas,
-            y,
-            32,
-            s_tr.animations_label,
-            172,
-            true,
-            &[
-                (
-                    crate::tray::CMD_ANIM_OFF,
-                    state.config.animations == AnimationPref::Off,
-                    s_tr.animations_off,
-                    53,
-                ),
-                (
-                    crate::tray::CMD_ANIM_ON,
-                    state.config.animations == AnimationPref::On,
-                    s_tr.animations_on,
-                    53,
-                ),
-                (
-                    crate::tray::CMD_ANIM_SYSTEM,
-                    state.config.animations == AnimationPref::System,
-                    s_tr.animations_system,
-                    53,
-                ),
-            ],
-            &mut state.setting_hits,
-        );
-        // Accent swatches (crisp monochrome/signal dots)
-        ctx.draw_row_divider(canvas, y);
-        let row_h = s(32);
-        SelectObject(canvas.hdc(), ctx.font_row);
-        let mut l_rc = RECT {
-            left: ctx.pad_x,
-            top: y,
-            right: ctx.pad_x + s(120),
-            bottom: y + row_h,
-        };
-        draw_text(
-            canvas.hdc(),
-            s_tr.accent_label,
-            &mut l_rc,
-            theme.text_primary,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
-        let d = s(18);
-        let mut rx = ctx.w - ctx.pad_x;
-        let cy = (y + row_h / 2) as f32;
-        for (cmd, apref) in [
-            (CMD_ACCENT_ROSE, AccentPref::Rose),
-            (CMD_ACCENT_ORANGE, AccentPref::Orange),
-            (CMD_ACCENT_GREEN, AccentPref::Green),
-            (CMD_ACCENT_PURPLE, AccentPref::Purple),
-            (CMD_ACCENT_CYAN, AccentPref::Cyan),
-            (CMD_ACCENT_AUTO, AccentPref::Auto),
-        ] {
-            let (sr, sg, sb) = resolve_accent_rgb(apref, theme.light);
-            let pr = RECT {
-                left: rx - d,
-                top: y + (row_h - d) / 2,
-                right: rx,
-                bottom: y + (row_h - d) / 2 + d,
-            };
-            let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-            let active = state.config.accent == apref;
-            let hovered = ctx.hover_blend.amount(HoverTarget::SettingItem(idx));
-            let cx = (pr.left + pr.right) as f32 * 0.5;
-            let r = (d as f32) * 0.5 - 2.0;
-            if active {
-                canvas.stroke_circle(cx, cy, r + 2.2, 1.5, theme.text_primary);
-            } else if hovered > 0.05 {
-                canvas.stroke_circle(
-                    cx,
-                    cy,
-                    r + 1.8,
-                    1.2,
-                    blend_color(theme.card_border, theme.text_secondary, hovered),
-                );
-            }
-            canvas.fill_circle(cx, cy, r, rgb(sr, sg, sb));
-            rx = pr.left - s(7);
-        }
-        y += row_h;
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.glass_effect_label,
-            state.config.glass_effect,
-            CMD_TOGGLE_GLASS,
-            true,
-            &mut state.setting_hits,
-        );
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.monochrome_bar_label,
-            state.config.monochrome_bar,
-            CMD_TOGGLE_MONOCHROME,
-            true,
-            &mut state.setting_hits,
-        );
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.brand_colors_label,
-            state.config.brand_colors_bar,
-            CMD_TOGGLE_BRAND_COLORS,
-            true,
-            &mut state.setting_hits,
-        );
-    }
-    y
-}
-
-unsafe fn paint_devices_filter_group<S: Fn(i32) -> i32>(
-    ctx: &SettingsTabCtx<'_, S>,
-    canvas: &mut PopupCanvas<'_>,
-    state: &mut PopupState,
-    y: i32,
-) -> i32 {
-    let s_tr = ctx.s_tr;
-    let mut y = ctx.draw_section_header(canvas, y, s_tr.menu_devices);
-    unsafe {
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.hide_sleeping_label,
-            state.config.hide_sleeping_bar,
-            CMD_TOGGLE_HIDE_SLEEPING,
-            false,
-            &mut state.setting_hits,
-        );
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.hide_disconnected_label,
-            state.config.hide_disconnected_bar,
-            CMD_TOGGLE_HIDE_DISCONNECTED,
-            true,
-            &mut state.setting_hits,
-        );
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.only_low_charging_bar_label,
-            state.config.only_low_or_charging_bar,
-            CMD_TOGGLE_ONLY_LOW_CHARGING_BAR,
-            true,
-            &mut state.setting_hits,
-        );
-    }
-    y
-}
-
-unsafe fn paint_position_group<S: Fn(i32) -> i32>(
-    ctx: &SettingsTabCtx<'_, S>,
-    canvas: &mut PopupCanvas<'_>,
-    state: &mut PopupState,
-    y: i32,
-) -> i32 {
-    let s = ctx.s;
-    let s_tr = ctx.s_tr;
-    let mut y = ctx.draw_section_header(canvas, y, s_tr.pos_label);
-    unsafe {
-        y = ctx.draw_pill_row(
-            canvas,
-            y,
-            32,
-            s_tr.pos_label,
-            132,
-            false,
-            &[
-                (
-                    CMD_POS_RIGHT,
-                    state.config.taskbar_position == TaskbarPosition::Right,
-                    s_tr.pos_right,
-                    62,
-                ),
-                (
-                    CMD_POS_LEFT,
-                    state.config.taskbar_position == TaskbarPosition::Left,
-                    s_tr.pos_left,
-                    62,
-                ),
-            ],
-            &mut state.setting_hits,
-        );
-        let off = state.config.taskbar_offset_px;
-        let cur_lbl = if off > 0 {
-            format!("+{off}")
-        } else {
-            off.to_string()
-        };
-        y = ctx.draw_pill_row(
-            canvas,
-            y,
-            32,
-            s_tr.offset_label,
-            204,
-            true,
-            &[
-                (CMD_OFFSET_P50, false, "+50", 34),
-                (CMD_OFFSET_P10, false, "+10", 34),
-                (CMD_OFFSET_0, off != 0, cur_lbl.as_str(), 44),
-                (CMD_OFFSET_M10, false, "-10", 34),
-                (CMD_OFFSET_M50, false, "-50", 34),
-            ],
-            &mut state.setting_hits,
-        );
-        if state.monitor_count > 1 {
-            ctx.draw_row_divider(canvas, y);
-            let mcount = state
-                .monitor_count
-                .min((CMD_MONITOR_MAX - CMD_MONITOR_BASE + 1) as usize);
-            let total_pills = mcount + 1;
-            let mon_row_h = if total_pills > 8 {
-                88
-            } else if total_pills > 4 {
-                60
-            } else {
-                32
-            };
-            let gap = s(4);
-            let right = ctx.w - ctx.pad_x;
-            let left = (ctx.pad_x + s(100)).min(right - s(96));
-            let bw = (right - left - 3 * gap) / 4;
-            SelectObject(canvas.hdc(), ctx.font_row);
-            let mut l_rc = RECT {
-                left: ctx.pad_x,
-                top: y,
-                right: (left - s(6)).max(ctx.pad_x),
-                bottom: y + s(32),
-            };
-            draw_text(
-                canvas.hdc(),
-                s_tr.monitor_label,
-                &mut l_rc,
-                ctx.theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            SelectObject(canvas.hdc(), ctx.font_pill);
-            let pr = RECT {
-                left,
-                right: left + bw,
-                top: y + s(5),
-                bottom: y + s(27),
-            };
-            let idx = push_hit(&mut state.setting_hits, pr, CMD_MONITOR_ALL, false);
-            draw_pill_btn(
-                canvas,
-                &pr,
-                s_tr.monitor_all,
-                state.config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL,
-                ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
-                ctx.theme,
-                s,
-            );
-            for m in 0..mcount {
-                let slot = m + 1;
-                let bx = left + (slot % 4) as i32 * (bw + gap);
-                let by = y + s(5) + (slot / 4) as i32 * s(28);
-                let pr = RECT {
-                    left: bx,
-                    right: bx + bw,
-                    top: by,
-                    bottom: by + s(22),
-                };
-                let lbl = if m == 0 && bw >= s(52) {
-                    s_tr.monitor_primary.to_owned()
-                } else {
-                    (m + 1).to_string()
-                };
-                let idx = push_hit(
-                    &mut state.setting_hits,
-                    pr,
-                    CMD_MONITOR_BASE + m as u32,
-                    false,
-                );
-                draw_pill_btn(
-                    canvas,
-                    &pr,
-                    &lbl,
-                    state.config.taskbar_monitor as usize == m,
-                    ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    ctx.theme,
-                    s,
-                );
-            }
-            y += s(mon_row_h);
-        }
-    }
-    y
 }
 
 unsafe fn paint_notifications_tab<S: Fn(i32) -> i32>(
@@ -1396,6 +1418,16 @@ unsafe fn paint_system_tab<S: Fn(i32) -> i32>(
 ) -> i32 {
     unsafe {
         let y = paint_system_general_group(ctx, canvas, state, y);
+        let y = ctx.draw_advanced_toggle_row(
+            canvas,
+            y,
+            state.system_advanced,
+            CMD_LOCAL_TOGGLE_SYSTEM_ADV,
+            &mut state.setting_hits,
+        );
+        if !state.system_advanced {
+            return y;
+        }
         let y = paint_system_backup_group(ctx, canvas, state, y);
         paint_system_providers_group(ctx, canvas, state, y)
     }
@@ -1513,36 +1545,41 @@ unsafe fn paint_system_general_group<S: Fn(i32) -> i32>(
             canvas,
             y,
             30,
-            s_tr.sys_battery_label,
-            state.config.show_system_battery,
-            CMD_TOGGLE_SYS_BATTERY,
-            true,
-            &mut state.setting_hits,
-        );
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
             s_tr.auto_update_label,
             state.config.auto_check_updates,
             CMD_TOGGLE_AUTO_UPDATE,
             true,
             &mut state.setting_hits,
         );
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.auto_install_update_label,
-            state.config.auto_check_updates && state.config.auto_install_updates,
-            if state.config.auto_check_updates {
-                CMD_TOGGLE_AUTO_INSTALL
-            } else {
-                0
-            },
-            true,
-            &mut state.setting_hits,
-        );
+        if state.config.auto_check_updates {
+            y = ctx.draw_toggle_row(
+                canvas,
+                y,
+                30,
+                s_tr.auto_install_update_label,
+                state.config.auto_install_updates,
+                CMD_TOGGLE_AUTO_INSTALL,
+                true,
+                &mut state.setting_hits,
+            );
+        }
+        if !state.config.hidden_devices.is_empty() {
+            ctx.draw_row_divider(canvas, y);
+            let hid_lbl = format!(
+                "{}: {}",
+                s_tr.hidden_devices_label,
+                state.config.hidden_devices.len()
+            );
+            y = ctx.draw_action_row(
+                canvas,
+                y + s(2),
+                32,
+                &hid_lbl,
+                false,
+                &[(CMD_UNHIDE_ALL_DEVICES, s_tr.btn_show_all, 106, false)],
+                &mut state.setting_hits,
+            );
+        }
     }
     y
 }
@@ -1551,11 +1588,20 @@ unsafe fn paint_system_backup_group<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
     canvas: &mut PopupCanvas<'_>,
     state: &mut PopupState,
-    y: i32,
+    mut y: i32,
 ) -> i32 {
     let s_tr = ctx.s_tr;
-    let mut y = ctx.draw_section_header(canvas, y, s_tr.backup_label);
     unsafe {
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.sys_battery_label,
+            state.config.show_system_battery,
+            CMD_TOGGLE_SYS_BATTERY,
+            false,
+            &mut state.setting_hits,
+        );
         y = ctx.draw_toggle_row(
             canvas,
             y,
@@ -1563,7 +1609,7 @@ unsafe fn paint_system_backup_group<S: Fn(i32) -> i32>(
             s_tr.export_json_label,
             state.config.export_status_json,
             CMD_TOGGLE_EXPORT_JSON,
-            false,
+            true,
             &mut state.setting_hits,
         );
         y = ctx.draw_action_row(
@@ -1600,11 +1646,10 @@ unsafe fn paint_system_providers_group<S: Fn(i32) -> i32>(
     ctx: &SettingsTabCtx<'_, S>,
     canvas: &mut PopupCanvas<'_>,
     state: &mut PopupState,
-    y: i32,
+    mut y: i32,
 ) -> i32 {
     let s = ctx.s;
     let s_tr = ctx.s_tr;
-    let mut y = ctx.draw_section_header(canvas, y, s_tr.providers_label);
     unsafe {
         y = ctx.draw_toggle_row(
             canvas,
@@ -1613,7 +1658,7 @@ unsafe fn paint_system_providers_group<S: Fn(i32) -> i32>(
             s_tr.probe_unknown_label,
             state.config.probe_unknown_devices,
             CMD_TOGGLE_PROBE_UNKNOWN,
-            false,
+            true,
             &mut state.setting_hits,
         );
         y = ctx.draw_pill_row(
@@ -1653,6 +1698,20 @@ unsafe fn paint_system_providers_group<S: Fn(i32) -> i32>(
         );
         ctx.draw_row_divider(canvas, y);
         SelectObject(canvas.hdc(), ctx.font_pill);
+        let mut p_lbl = RECT {
+            left: ctx.pad_x,
+            top: y + s(4),
+            right: ctx.w - ctx.pad_x,
+            bottom: y + s(20),
+        };
+        draw_text(
+            canvas.hdc(),
+            s_tr.providers_label,
+            &mut p_lbl,
+            ctx.theme.text_muted,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        y += s(20);
         let cols = 4i32;
         let inner_w = (ctx.w - 2 * ctx.pad_x).max(100);
         let gap = s(4);
@@ -1688,26 +1747,6 @@ unsafe fn paint_system_providers_group<S: Fn(i32) -> i32>(
             );
         }
         y += s(60);
-    }
-
-    if !state.config.hidden_devices.is_empty() {
-        ctx.draw_row_divider(canvas, y);
-        let hid_lbl = format!(
-            "{}: {}",
-            s_tr.hidden_devices_label,
-            state.config.hidden_devices.len()
-        );
-        unsafe {
-            y = ctx.draw_action_row(
-                canvas,
-                y + s(4),
-                32,
-                &hid_lbl,
-                false,
-                &[(CMD_UNHIDE_ALL_DEVICES, s_tr.btn_show_all, 106, false)],
-                &mut state.setting_hits,
-            );
-        }
     }
     y
 }

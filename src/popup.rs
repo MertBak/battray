@@ -100,6 +100,8 @@ pub const WM_APP_POPUP_COMMAND: u32 = 0x8000 + 23;
 pub const WM_APP_POPUP_DEVICE_ACTION: u32 = 0x8000 + 24;
 const WM_APP_POPUP_LAYOUT: u32 = 0x8000 + 25;
 const WM_APP_POPUP_MOTION: u32 = 0x8000 + 26;
+const CMD_LOCAL_TOGGLE_APPEARANCE_ADV: u32 = 0xFFFF_0001;
+const CMD_LOCAL_TOGGLE_SYSTEM_ADV: u32 = 0xFFFF_0002;
 
 struct PacerState {
     active: bool,
@@ -528,6 +530,8 @@ struct PopupState {
     max_scroll_y: i32,
     cards_clip_top: i32,
     cards_clip_bottom: i32,
+    appearance_advanced: bool,
+    system_advanced: bool,
 }
 
 struct PopupInner {
@@ -946,6 +950,8 @@ impl PopupWindow {
                 max_scroll_y: 0,
                 cards_clip_top: 0,
                 cards_clip_bottom: 0,
+                appearance_advanced: false,
+                system_advanced: false,
             };
             let inner = Rc::new(PopupInner {
                 state: RefCell::new(popup_state),
@@ -1177,18 +1183,40 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
     let extra_mon = match state.monitor_count {
         0 | 1 => 0,
         2 | 3 => s(34),
-        4..=7 => s(64),
-        _ => s(92),
+        4..=7 => s(62),
+        _ => s(90),
+    };
+    let extra_ring = if state.config.taskbar_style == TaskbarStyle::Ring {
+        s(30)
+    } else {
+        0
+    };
+    let extra_auto_install = if state.config.auto_check_updates {
+        s(30)
+    } else {
+        0
     };
     let extra_hidden = if state.config.hidden_devices.is_empty() {
         0
     } else {
-        s(40)
+        s(36)
     };
     match state.settings_tab {
-        SettingsTab::Appearance => s(978) + extra_mon,
+        SettingsTab::Appearance => {
+            if state.appearance_advanced {
+                s(910) + extra_ring + extra_mon
+            } else {
+                s(358) + extra_ring + extra_mon
+            }
+        }
         SettingsTab::Notifications => s(404),
-        SettingsTab::System => s(646) + extra_hidden,
+        SettingsTab::System => {
+            if state.system_advanced {
+                s(616) + extra_auto_install + extra_hidden
+            } else {
+                s(340) + extra_auto_install + extra_hidden
+            }
+        }
     }
 }
 
@@ -1606,11 +1634,34 @@ unsafe extern "system" fn popup_wnd_proc(
                 HoverTarget::SettingItem(idx) => {
                     if let Some(hit) = state.setting_hits.get(idx) {
                         let cmd = hit.cmd_id;
-                        if hit.hides_popup {
-                            hide_immediately(hwnd, state);
-                        }
-                        unsafe {
-                            PostMessageW(state.owner_hwnd, WM_APP_POPUP_COMMAND, cmd as usize, 0);
+                        if cmd == CMD_LOCAL_TOGGLE_APPEARANCE_ADV {
+                            state.appearance_advanced = !state.appearance_advanced;
+                            state.setting_hits.clear();
+                            state.scroll_y = 0;
+                            state.hover = HoverTarget::None;
+                            state.hover_transition = None;
+                            update_motion_timer(hwnd, state);
+                            unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
+                        } else if cmd == CMD_LOCAL_TOGGLE_SYSTEM_ADV {
+                            state.system_advanced = !state.system_advanced;
+                            state.setting_hits.clear();
+                            state.scroll_y = 0;
+                            state.hover = HoverTarget::None;
+                            state.hover_transition = None;
+                            update_motion_timer(hwnd, state);
+                            unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
+                        } else {
+                            if hit.hides_popup {
+                                hide_immediately(hwnd, state);
+                            }
+                            unsafe {
+                                PostMessageW(
+                                    state.owner_hwnd,
+                                    WM_APP_POPUP_COMMAND,
+                                    cmd as usize,
+                                    0,
+                                );
+                            }
                         }
                     }
                 }
@@ -1661,6 +1712,8 @@ fn switch_view(hwnd: HWND, state: &mut PopupState, view: PopupView) {
 fn hide_immediately(hwnd: HWND, state: &mut PopupState) {
     cancel_pending_pin(hwnd, state);
     state.visible = false;
+    state.appearance_advanced = false;
+    state.system_advanced = false;
     state.last_hidden_at = Instant::now();
     state.slide = None;
     state.card_transition = None;
@@ -1901,7 +1954,11 @@ fn draw_fluent_toggle(
     } else {
         blend_color(theme.track_bg, theme.btn_hover, hovered)
     };
-    let border = if is_on { None } else { Some(theme.card_border) };
+    let border = if is_on {
+        Some(blend_color(theme.accent, theme.text_primary, 0.22))
+    } else {
+        Some(theme.card_border)
+    };
     canvas.draw_round_box(r, rad, fill, border);
     let pad = s(3);
     let thumb_h = (r.bottom - r.top - pad * 2).max(s(8));
@@ -2215,6 +2272,8 @@ mod tests {
             max_scroll_y: 0,
             cards_clip_top: 0,
             cards_clip_bottom: 0,
+            appearance_advanced: false,
+            system_advanced: false,
         }
     }
 
@@ -2447,6 +2506,7 @@ mod tests {
         let (_, h_short) = compute_popup_size(&st, 96, 540);
         assert_eq!(h_short, 540);
         st.view = PopupView::Settings;
+        st.appearance_advanced = true;
         let (_, settings_height) = compute_popup_size(&st, 144, 650);
         assert_eq!(settings_height, 650);
     }
@@ -2500,23 +2560,55 @@ mod tests {
         st.view = PopupView::Settings;
         let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
 
-        for mon in [1usize, 2, 4, 8] {
-            st.settings_tab = SettingsTab::Appearance;
-            st.monitor_count = mon;
-            let dims = compute_popup_size(&st, 96, 1400);
-            let bottom = unsafe {
-                let dc = CreateCompatibleDC(null_mut());
-                assert!(!dc.is_null());
-                let mut canvas = PopupCanvas::headless(dc);
-                let b = paint_settings_view(&mut canvas, dims.0, dims.1, &|n| n, &theme, &mut st);
-                DeleteDC(dc);
-                b
-            };
-            let expected_h = settings_content_height(&st, &|n| n);
-            assert!(
-                bottom <= expected_h - 40,
-                "Appearance (monitors={mon}) bottom={bottom} exceeds content area ({expected_h} - 40)"
-            );
+        for adv in [false, true] {
+            for style in [TaskbarStyle::Full, TaskbarStyle::Ring] {
+                for mon in [1usize, 2, 4, 8] {
+                    st.settings_tab = SettingsTab::Appearance;
+                    st.appearance_advanced = adv;
+                    st.config.taskbar_style = style;
+                    st.monitor_count = mon;
+                    let dims = compute_popup_size(&st, 96, 1400);
+                    let bottom = unsafe {
+                        let dc = CreateCompatibleDC(null_mut());
+                        assert!(!dc.is_null());
+                        let mut canvas = PopupCanvas::headless(dc);
+                        let b = paint_settings_view(
+                            &mut canvas,
+                            dims.0,
+                            dims.1,
+                            &|n| n,
+                            &theme,
+                            &mut st,
+                        );
+                        DeleteDC(dc);
+                        b
+                    };
+                    let expected_h = settings_content_height(&st, &|n| n);
+                    assert!(
+                        bottom <= expected_h - 44,
+                        "Appearance (adv={adv}, style={style:?}, monitors={mon}) bottom={bottom} exceeds body_bottom ({expected_h} - 44)"
+                    );
+                    assert!(
+                        st.setting_hits
+                            .iter()
+                            .any(|hit| hit.cmd_id == CMD_LOCAL_TOGGLE_APPEARANCE_ADV),
+                        "Appearance missing Advanced toggle"
+                    );
+                    assert_eq!(
+                        st.setting_hits
+                            .iter()
+                            .any(|hit| hit.cmd_id == CMD_TOGGLE_THIN_RING),
+                        style == TaskbarStyle::Ring,
+                        "Thin Ring toggle should only show for Ring style"
+                    );
+                    if !adv && mon == 1 && style == TaskbarStyle::Full {
+                        assert!(
+                            expected_h <= 420,
+                            "Collapsed Appearance should be compact (got {expected_h})"
+                        );
+                    }
+                }
+            }
         }
 
         st.settings_tab = SettingsTab::Notifications;
@@ -2531,52 +2623,72 @@ mod tests {
         };
         let notif_h = settings_content_height(&st, &|n| n);
         assert!(
-            notif_bottom <= notif_h - 40,
-            "Notifications bottom={notif_bottom} exceeds content area ({notif_h} - 40)"
+            notif_bottom <= notif_h - 44,
+            "Notifications bottom={notif_bottom} exceeds body_bottom ({notif_h} - 44)"
         );
 
-        for hidden in [false, true] {
-            st.settings_tab = SettingsTab::System;
-            st.config.hidden_devices.clear();
-            if hidden {
-                st.config.hidden_devices.insert("dev:hidden".to_owned());
+        for adv in [false, true] {
+            for auto_chk in [false, true] {
+                for hidden in [false, true] {
+                    st.settings_tab = SettingsTab::System;
+                    st.system_advanced = adv;
+                    st.config.auto_check_updates = auto_chk;
+                    st.config.hidden_devices.clear();
+                    if hidden {
+                        st.config.hidden_devices.insert("dev:hidden".to_owned());
+                    }
+                    let dims = compute_popup_size(&st, 96, 1400);
+                    let sys_bottom = unsafe {
+                        let dc = CreateCompatibleDC(null_mut());
+                        assert!(!dc.is_null());
+                        let mut canvas = PopupCanvas::headless(dc);
+                        let b = paint_settings_view(
+                            &mut canvas,
+                            dims.0,
+                            dims.1,
+                            &|n| n,
+                            &theme,
+                            &mut st,
+                        );
+                        DeleteDC(dc);
+                        b
+                    };
+                    let sys_h = settings_content_height(&st, &|n| n);
+                    assert!(
+                        sys_bottom <= sys_h - 44,
+                        "System (adv={adv}, auto={auto_chk}, hidden={hidden}) bottom={sys_bottom} exceeds body_bottom ({sys_h} - 44)"
+                    );
+                    assert!(
+                        st.setting_hits
+                            .iter()
+                            .any(|hit| hit.cmd_id == CMD_LOCAL_TOGGLE_SYSTEM_ADV),
+                        "System missing Advanced toggle"
+                    );
+                    assert!(
+                        st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_FR),
+                        "System tab missing FR language button"
+                    );
+                    assert!(
+                        st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_KO),
+                        "System tab missing KO language button"
+                    );
+                    assert!(
+                        st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_PT),
+                        "System tab missing PT language button"
+                    );
+                    assert!(
+                        st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_PL),
+                        "System tab missing PL language button"
+                    );
+                    assert_eq!(
+                        st.setting_hits
+                            .iter()
+                            .any(|hit| hit.cmd_id == CMD_TOGGLE_PROVIDER_BASE),
+                        adv,
+                        "Provider toggle should appear iff System Advanced is expanded"
+                    );
+                }
             }
-            let dims = compute_popup_size(&st, 96, 1400);
-            let sys_bottom = unsafe {
-                let dc = CreateCompatibleDC(null_mut());
-                assert!(!dc.is_null());
-                let mut canvas = PopupCanvas::headless(dc);
-                let b = paint_settings_view(&mut canvas, dims.0, dims.1, &|n| n, &theme, &mut st);
-                DeleteDC(dc);
-                b
-            };
-            let sys_h = settings_content_height(&st, &|n| n);
-            assert!(
-                sys_bottom <= sys_h - 40,
-                "System (hidden={hidden}) bottom={sys_bottom} exceeds content area ({sys_h} - 40)"
-            );
-            assert!(
-                st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_FR),
-                "System tab missing FR language button"
-            );
-            assert!(
-                st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_KO),
-                "System tab missing KO language button"
-            );
-            assert!(
-                st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_PT),
-                "System tab missing PT language button"
-            );
-            assert!(
-                st.setting_hits.iter().any(|hit| hit.cmd_id == CMD_LANG_PL),
-                "System tab missing PL language button"
-            );
-            assert!(
-                st.setting_hits
-                    .iter()
-                    .any(|hit| hit.cmd_id == CMD_TOGGLE_PROVIDER_BASE),
-                "System tab missing provider toggle button"
-            );
         }
     }
 

@@ -3,6 +3,13 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.25.1] - 2026-12-26
+
+### Changed
+- **Minimalized Settings with Progressive Disclosure:** Compacted **Settings → Appearance** (`978px → 358px`) and **Settings → System** (`646px → 340px`) by keeping core controls visible with zero scroll and moving fine-grained options under collapsible **Advanced** (`Gelişmiş ▾`) sections across all 11 languages. No features were removed.
+- **Contextual Settings Controls:** **Thin Ring** now appears only when the `Ring` taskbar style is active, and **Auto-Install Updates** appears only when automatic update checks are enabled. Removed redundant section headers in Appearance.
+- **Crisper Active Toggle Contrast:** Added a subtle `1px` border on active toggle switch tracks so they stay legible against OLED and Matte Carbon backgrounds even with dark Windows accent colors.
+
 ## [2.25.0] - 2026-12-26
 
 ### Changed
