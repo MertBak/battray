@@ -2255,15 +2255,43 @@ pub fn device_kind_label(kind: DeviceKind) -> &'static str {
     }
 }
 
-pub fn format_percent(pct: u8) -> String {
-    match lang() {
+pub fn format_percent_for(l: Lang, pct: u8) -> String {
+    match l {
         Lang::Tr => format!("%{}", pct),
         _ => format!("{}%", pct),
     }
 }
 
+pub fn format_percent(pct: u8) -> String {
+    format_percent_for(lang(), pct)
+}
+
+pub fn format_charge_target_body_for(l: Lang, target: u8) -> String {
+    let body = strings_for(l).full_batt_body;
+    if target >= 100 {
+        return body.to_owned();
+    }
+    let full = format_percent_for(l, 100);
+    let wanted = format_percent_for(l, target);
+    body.replacen(&full, &wanted, 1)
+}
+
+pub fn format_charge_target_body(target: u8) -> String {
+    format_charge_target_body_for(lang(), target)
+}
+
 pub fn connection_label(connection: ConnectionType) -> &'static str {
     match (lang(), connection) {
+        (Lang::Tr, ConnectionType::Internal) => "Dahili",
+        (Lang::Tr, ConnectionType::PhoneLink) => "Telefon Bağlantısı",
+        (Lang::De, ConnectionType::Internal) => "Intern",
+        (Lang::De, ConnectionType::PhoneLink) => "Smartphone-Link",
+        (Lang::Es, ConnectionType::Internal) => "Interna",
+        (Lang::Es, ConnectionType::PhoneLink) => "Enlace Móvil",
+        (Lang::Ru, ConnectionType::Internal) => "Встроенная",
+        (Lang::Ru, ConnectionType::PhoneLink) => "Связь с телефоном",
+        (Lang::Ja, ConnectionType::Internal) => "内蔵",
+        (Lang::Ja, ConnectionType::PhoneLink) => "スマートフォン連携",
         (Lang::Zh, ConnectionType::Internal) => "内置",
         (Lang::Zh, ConnectionType::PhoneLink) => "手机连接",
         (Lang::Fr, ConnectionType::Internal) => "Interne",
@@ -2670,5 +2698,30 @@ mod tests {
             format_duration_short_for(Lang::Zh, 2 * 1440 + 300),
             "2天5小时"
         );
+    }
+
+    #[test]
+    fn charge_target_body_replaces_100_in_all_languages() {
+        for l in [
+            Lang::Tr,
+            Lang::En,
+            Lang::De,
+            Lang::Es,
+            Lang::Ru,
+            Lang::Ja,
+            Lang::Zh,
+            Lang::Fr,
+            Lang::Ko,
+            Lang::Pt,
+            Lang::Pl,
+        ] {
+            let body = format_charge_target_body_for(l, 80);
+            assert!(
+                body.contains(&format_percent_for(l, 80)),
+                "body {body:?} missing {}",
+                format_percent_for(l, 80)
+            );
+            assert!(!body.contains("100"), "body {body:?} still has 100");
+        }
     }
 }

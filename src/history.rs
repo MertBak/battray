@@ -34,8 +34,6 @@ pub struct DeviceStats {
     pub health_trend: Option<BatteryHealthTrend>,
     pub initial_drain_pct_per_hour: Option<f32>,
     pub current_drain_pct_per_hour: Option<f32>,
-    #[allow(dead_code)]
-    pub is_measured: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -61,7 +59,8 @@ pub struct BatteryHistory {
 }
 
 fn sanitize_key(k: &str) -> String {
-    k.chars()
+    k.trim()
+        .chars()
         .filter(|&c| c != '=' && c != '|' && c != '\r' && c != '\n' && c != '\0')
         .collect()
 }
@@ -695,7 +694,6 @@ impl BatteryHistory {
             .count()
             .min(u16::MAX as usize) as u16;
         let avg_charge_days = compute_avg_charge_days(&events);
-        let is_measured = entry.drain_pct_per_hour.is_some();
         let eff_rate = entry
             .drain_pct_per_hour
             .unwrap_or_else(|| Self::baseline_drain_rate(kind, name));
@@ -716,7 +714,6 @@ impl BatteryHistory {
             health_trend,
             initial_drain_pct_per_hour: entry.initial_drain_pct_per_hour,
             current_drain_pct_per_hour: entry.drain_pct_per_hour,
-            is_measured,
         }
     }
 }
@@ -764,9 +761,18 @@ fn compute_avg_charge_days(events: &[u64]) -> Option<f32> {
     (0.1..=60.0).contains(&avg_days).then_some(avg_days)
 }
 
+const CHARGE_EVENT_COOLDOWN_SECS: u64 = 60;
+const MAX_HISTORY_SAMPLES: usize = 2048;
+
 fn record_charge_event(events: &mut Vec<u64>, now_unix: u64) {
     let cutoff = now_unix.saturating_sub(THIRTY_DAYS_SECS);
     events.retain(|&t| t >= cutoff);
+    if events
+        .last()
+        .is_some_and(|&last| now_unix.saturating_sub(last) < CHARGE_EVENT_COOLDOWN_SECS)
+    {
+        return;
+    }
     events.push(now_unix);
 }
 
@@ -801,6 +807,10 @@ fn rate_samples(samples: &[(u64, u8)], blocked_through: Option<u64>) -> &[(u64, 
 fn trim_samples(samples: &mut Vec<(u64, u8)>, now_unix: u64) {
     let cutoff = now_unix.saturating_sub(SEVEN_DAYS_SECS);
     samples.retain(|&(t, _)| (cutoff..=now_unix).contains(&t));
+    if samples.len() > MAX_HISTORY_SAMPLES {
+        let excess = samples.len() - MAX_HISTORY_SAMPLES;
+        samples.drain(0..excess);
+    }
 }
 
 fn sparkline_from(samples: &[(u64, u8)]) -> Vec<u8> {
@@ -1651,5 +1661,32 @@ mod tests {
         assert_eq!(merged.baseline_obs_count, 5);
         assert_eq!(merged.last_charged_unix, 900);
         assert_eq!(merged.rate_blocked_through, Some(500));
+    }
+
+    #[test]
+    fn charge_event_cooldown_and_sample_cap() {
+        let mut events = Vec::new();
+        record_charge_event(&mut events, 1_000);
+        record_charge_event(&mut events, 1_020);
+        record_charge_event(&mut events, 1_059);
+        assert_eq!(events, vec![1_000]);
+        record_charge_event(&mut events, 1_060);
+        assert_eq!(events, vec![1_000, 1_060]);
+
+        let now = 10_000;
+        let mut samples: Vec<(u64, u8)> = (0..(MAX_HISTORY_SAMPLES + 100))
+            .map(|i| {
+                (
+                    now - (MAX_HISTORY_SAMPLES as u64 + 100) + i as u64,
+                    (i % 100) as u8,
+                )
+            })
+            .collect();
+        trim_samples(&mut samples, now);
+        assert_eq!(samples.len(), MAX_HISTORY_SAMPLES);
+        assert_eq!(
+            samples.first().map(|&(t, _)| t),
+            Some(now - MAX_HISTORY_SAMPLES as u64)
+        );
     }
 }

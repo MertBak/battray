@@ -1132,7 +1132,24 @@ pub(crate) fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Resu
         .open(&tmp)?;
     let written = file.write_all(data).and_then(|()| file.sync_all());
     drop(file);
-    let result = written.and_then(|()| fs::rename(&tmp, path));
+    let result = written.and_then(|()| {
+        let mut last_err = None;
+        for attempt in 0..5 {
+            match fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if attempt < 4
+                        && (err.kind() == std::io::ErrorKind::PermissionDenied
+                            || matches!(err.raw_os_error(), Some(5 | 32))) =>
+                {
+                    last_err = Some(err);
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err.expect("retry loop records error"))
+    });
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }

@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::hid_util::{HidDeviceEntry, HidHandle};
@@ -136,7 +135,9 @@ fn cloud2_exchange(handle: &HidHandle, out_len: usize, in_len: usize, cmd: u8) -
     if !handle.write_overlapped(&req, 250) {
         return None;
     }
-    thread::sleep(Duration::from_millis(80));
+    if !crate::hid_util::sleep_for_poll(80) {
+        return None;
+    }
     let mut resp = vec![0u8; in_len.max(20)];
     let n = handle.read_overlapped(&mut resp, 400)?;
     resp.truncate(n);
@@ -483,8 +484,8 @@ fn cloud3s_query(
     output[..request.len()].copy_from_slice(&request);
     let can_retry = telemetry.can_retry(opcode);
     let mut attempt = |retry| {
-        if retry {
-            thread::sleep(Duration::from_millis(120));
+        if retry && !crate::hid_util::sleep_for_poll(120) {
+            return None;
         }
         // The documented protocol uses interrupt output/input reports. Feature
         // requests are ignored and a control GET_INPUT can return stale data.

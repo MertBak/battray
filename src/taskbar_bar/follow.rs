@@ -14,6 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 #[derive(Clone, Copy)]
 pub(super) struct DockFollow {
     pub(super) hwnd: HWND,
+    pub(super) monitor: HMONITOR,
     pub(super) glass: RECT,
 }
 
@@ -37,6 +38,7 @@ impl DockFollow {
             .find(|rc| rc.right > rc.left && rc.bottom > rc.top)
             .map(|glass| Self {
                 hwnd: anchor.hwnd,
+                monitor: anchor.monitor,
                 glass,
             })
     }
@@ -50,7 +52,11 @@ impl DockFollow {
             let mut win_rc: RECT = zeroed();
             let mut mi: MONITORINFO = zeroed();
             mi.cbSize = size_of::<MONITORINFO>() as u32;
-            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+            let monitor = if self.monitor.is_null() {
+                MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST)
+            } else {
+                self.monitor
+            };
             if GetWindowRect(self.hwnd, &mut win_rc) == 0 || GetMonitorInfoW(monitor, &mut mi) == 0
             {
                 return None;

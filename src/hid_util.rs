@@ -558,6 +558,7 @@ impl PendingIo {
                     CancelIoEx(device, self.overlapped.get());
                     if WaitForSingleObject(self.event, 25) != WAIT_OBJECT_0 {
                         self.reap_when_signaled();
+                        return Err(IoOutcome::Error);
                     }
                     return Err(if wait == WAIT_TIMEOUT {
                         IoOutcome::Timeout

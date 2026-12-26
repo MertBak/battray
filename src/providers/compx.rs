@@ -443,7 +443,9 @@ fn query_aurora(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
                 if poll_stopped() {
                     return None;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                if !crate::hid_util::sleep_for_poll(delay_ms) {
+                    return None;
+                }
                 feat.fill(0);
                 feat[0] = 0x00;
                 if handle.get_feature(&mut feat)
@@ -452,8 +454,8 @@ fn query_aurora(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
                     return Some(parsed);
                 }
             }
-        } else {
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        } else if !crate::hid_util::sleep_for_poll(20) {
+            return None;
         }
 
         if dev.input_len >= 64 {
@@ -510,7 +512,9 @@ fn query_glorious(dev: &HidDeviceEntry, is_wired: bool) -> Option<(Option<u8>, C
         return None;
     }
 
-    std::thread::sleep(std::time::Duration::from_millis(45));
+    if !crate::hid_util::sleep_for_poll(45) {
+        return None;
+    }
 
     let mut resp = vec![0u8; feat_len];
     if !handle.get_feature(&mut resp) {

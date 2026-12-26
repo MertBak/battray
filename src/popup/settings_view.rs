@@ -98,6 +98,71 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
             }
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_pill_row(
+        &self,
+        y_pos: i32,
+        row_h: i32,
+        label: &str,
+        label_right_inset: i32,
+        pills: &[(u32, bool, &str, i32)],
+        hits: &mut Vec<HitBox>,
+    ) -> i32 {
+        let s = self.s;
+        let theme = self.theme;
+        unsafe {
+            let row_rc = RECT {
+                left: self.pad_x,
+                top: y_pos,
+                right: self.w - self.pad_x,
+                bottom: y_pos + s(row_h),
+            };
+            draw_round_box(
+                self.mem_dc,
+                &row_rc,
+                s(8),
+                theme.card_bg,
+                Some(theme.card_border),
+            );
+            SelectObject(self.mem_dc, self.font_row);
+            let mut l_rc = RECT {
+                left: row_rc.left + s(10),
+                top: row_rc.top,
+                right: row_rc.right - s(label_right_inset),
+                bottom: row_rc.bottom,
+            };
+            draw_text(
+                self.mem_dc,
+                label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(self.mem_dc, self.font_pill);
+            let mut rx = row_rc.right - s(8);
+            for &(cmd, active, lbl, width) in pills {
+                let pr = RECT {
+                    left: rx - s(width),
+                    top: row_rc.top + s(4),
+                    right: rx,
+                    bottom: row_rc.bottom - s(4),
+                };
+                let idx = push_hit(hits, pr, cmd, false);
+                draw_pill_btn(
+                    self.mem_dc,
+                    &pr,
+                    lbl,
+                    active,
+                    self.hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    theme,
+                    s,
+                );
+                rx = pr.left - s(4);
+            }
+        }
+        y_pos + s(row_h + 4)
+    }
 }
 
 pub(super) unsafe fn paint_settings_view(
@@ -420,7 +485,7 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
         w,
         pad_x,
         font_row,
-        font_pill,
+        font_pill: _,
         s_tr,
         ref hover_blend,
         theme,
@@ -430,125 +495,68 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
         ctx.draw_toggle_row(hdc, y_pos, label, is_on, cmd_id, hover, hits);
     };
     unsafe {
-        // Taskbar Style row (Full / Compact / PercentOnly)
-        {
-            let row_rc = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(30),
-            };
-            draw_round_box(
-                mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
-            SelectObject(mem_dc, font_row);
-            let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: row_rc.left + s(112),
-                bottom: row_rc.bottom,
-            };
-            draw_text(
-                mem_dc,
-                s_tr.style_label,
-                &mut l_rc,
-                theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            SelectObject(mem_dc, font_pill);
-            let pw = s(48);
-            let mut rx = row_rc.right - s(8);
-            for (cmd, st, lbl) in [
-                (CMD_STYLE_RING, TaskbarStyle::Ring, s_tr.style_ring),
+        // Style row (Full / Compact / % / Ring)
+        y = ctx.draw_pill_row(
+            y,
+            30,
+            s_tr.style_label,
+            242,
+            &[
+                (
+                    CMD_STYLE_RING,
+                    state.config.taskbar_style == TaskbarStyle::Ring,
+                    s_tr.style_ring,
+                    50,
+                ),
                 (
                     CMD_STYLE_PERCENT,
-                    TaskbarStyle::PercentOnly,
+                    state.config.taskbar_style == TaskbarStyle::PercentOnly,
                     s_tr.style_percent,
+                    44,
                 ),
-                (CMD_STYLE_COMPACT, TaskbarStyle::Compact, s_tr.style_compact),
-                (CMD_STYLE_FULL, TaskbarStyle::Full, s_tr.style_full),
-            ] {
-                let pr = RECT {
-                    left: rx - pw,
-                    top: row_rc.top + s(4),
-                    right: rx,
-                    bottom: row_rc.bottom - s(4),
-                };
-                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &pr,
-                    lbl,
-                    state.config.taskbar_style == st,
-                    hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    theme,
-                    s,
-                );
-                rx = pr.left - s(4);
-            }
-            y += s(34);
-        }
+                (
+                    CMD_STYLE_COMPACT,
+                    state.config.taskbar_style == TaskbarStyle::Compact,
+                    s_tr.style_compact,
+                    64,
+                ),
+                (
+                    CMD_STYLE_FULL,
+                    state.config.taskbar_style == TaskbarStyle::Full,
+                    s_tr.style_full,
+                    60,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
         // Bar Scale row (Small / Normal / Large)
-        {
-            let row_rc = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(28),
-            };
-            draw_round_box(
-                mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
-            SelectObject(mem_dc, font_row);
-            let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: row_rc.left + s(112),
-                bottom: row_rc.bottom,
-            };
-            draw_text(
-                mem_dc,
-                s_tr.scale_label,
-                &mut l_rc,
-                theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            SelectObject(mem_dc, font_pill);
-            let pw = s(56);
-            let mut rx = row_rc.right - s(8);
-            for (cmd, sc, lbl) in [
-                (CMD_SCALE_LARGE, TaskbarScale::Large, s_tr.scale_large),
-                (CMD_SCALE_NORMAL, TaskbarScale::Normal, s_tr.scale_normal),
-                (CMD_SCALE_SMALL, TaskbarScale::Small, s_tr.scale_small),
-            ] {
-                let pr = RECT {
-                    left: rx - pw,
-                    top: row_rc.top + s(4),
-                    right: rx,
-                    bottom: row_rc.bottom - s(4),
-                };
-                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &pr,
-                    lbl,
-                    state.config.taskbar_scale == sc,
-                    hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    theme,
-                    s,
-                );
-                rx = pr.left - s(4);
-            }
-            y += s(32);
-        }
+        y = ctx.draw_pill_row(
+            y,
+            28,
+            s_tr.scale_label,
+            192,
+            &[
+                (
+                    CMD_SCALE_LARGE,
+                    state.config.taskbar_scale == TaskbarScale::Large,
+                    s_tr.scale_large,
+                    56,
+                ),
+                (
+                    CMD_SCALE_NORMAL,
+                    state.config.taskbar_scale == TaskbarScale::Normal,
+                    s_tr.scale_normal,
+                    56,
+                ),
+                (
+                    CMD_SCALE_SMALL,
+                    state.config.taskbar_scale == TaskbarScale::Small,
+                    s_tr.scale_small,
+                    56,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
         draw_toggle_row(
             mem_dc,
             y,
@@ -560,188 +568,95 @@ unsafe fn paint_taskbar_style_and_theme<S: Fn(i32) -> i32>(
         );
         y += s(32);
         // Theme row (Auto / Dark / Light / OLED)
-        {
-            let row_rc = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(30),
-            };
-            draw_round_box(
-                mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
-            SelectObject(mem_dc, font_row);
-            let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: row_rc.left + s(100),
-                bottom: row_rc.bottom,
-            };
-            draw_text(
-                mem_dc,
-                s_tr.theme_label,
-                &mut l_rc,
-                theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            SelectObject(mem_dc, font_pill);
-            let pw = s(50);
-            let mut rx = row_rc.right - s(8);
-            for (cmd, pref, lbl) in [
-                (CMD_THEME_OLED, ThemePref::Oled, s_tr.theme_oled),
-                (CMD_THEME_LIGHT, ThemePref::Light, s_tr.theme_light),
-                (CMD_THEME_DARK, ThemePref::Dark, s_tr.theme_dark),
-                (CMD_THEME_AUTO, ThemePref::Auto, s_tr.theme_auto),
-            ] {
-                let pr = RECT {
-                    left: rx - pw,
-                    top: row_rc.top + s(4),
-                    right: rx,
-                    bottom: row_rc.bottom - s(4),
-                };
-                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &pr,
-                    lbl,
-                    state.config.theme == pref,
-                    hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    theme,
-                    s,
-                );
-                rx = pr.left - s(4);
-            }
-            y += s(34);
-        }
+        y = ctx.draw_pill_row(
+            y,
+            30,
+            s_tr.theme_label,
+            224,
+            &[
+                (
+                    CMD_THEME_OLED,
+                    state.config.theme == ThemePref::Oled,
+                    s_tr.theme_oled,
+                    50,
+                ),
+                (
+                    CMD_THEME_LIGHT,
+                    state.config.theme == ThemePref::Light,
+                    s_tr.theme_light,
+                    50,
+                ),
+                (
+                    CMD_THEME_DARK,
+                    state.config.theme == ThemePref::Dark,
+                    s_tr.theme_dark,
+                    50,
+                ),
+                (
+                    CMD_THEME_AUTO,
+                    state.config.theme == ThemePref::Auto,
+                    s_tr.theme_auto,
+                    50,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
         // Taskbar Icon Color row (Auto / White / Black)
-        {
-            let row_rc = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(28),
-            };
-            draw_round_box(
-                mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
-            SelectObject(mem_dc, font_row);
-            let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: row_rc.right - s(212),
-                bottom: row_rc.bottom,
-            };
-            draw_text(
-                mem_dc,
-                s_tr.taskbar_tone_label,
-                &mut l_rc,
-                theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            SelectObject(mem_dc, font_pill);
-            let pw = s(64);
-            let mut rx = row_rc.right - s(8);
-            for (cmd, tone, lbl) in [
-                (CMD_TONE_BLACK, TaskbarTone::Black, s_tr.tone_black),
-                (CMD_TONE_WHITE, TaskbarTone::White, s_tr.tone_white),
-                (CMD_TONE_AUTO, TaskbarTone::Auto, s_tr.theme_auto),
-            ] {
-                let pr = RECT {
-                    left: rx - pw,
-                    top: row_rc.top + s(4),
-                    right: rx,
-                    bottom: row_rc.bottom - s(4),
-                };
-                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &pr,
-                    lbl,
-                    state.config.taskbar_tone == tone,
-                    hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    theme,
-                    s,
-                );
-                rx = pr.left - s(4);
-            }
-            y += s(32);
-        }
+        y = ctx.draw_pill_row(
+            y,
+            28,
+            s_tr.taskbar_tone_label,
+            212,
+            &[
+                (
+                    CMD_TONE_BLACK,
+                    state.config.taskbar_tone == TaskbarTone::Black,
+                    s_tr.tone_black,
+                    64,
+                ),
+                (
+                    CMD_TONE_WHITE,
+                    state.config.taskbar_tone == TaskbarTone::White,
+                    s_tr.tone_white,
+                    64,
+                ),
+                (
+                    CMD_TONE_AUTO,
+                    state.config.taskbar_tone == TaskbarTone::Auto,
+                    s_tr.theme_auto,
+                    64,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
         // Animation preference (system / on / off).
-        {
-            let row_rc = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(30),
-            };
-            draw_round_box(
-                mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
-            SelectObject(mem_dc, font_row);
-            let mut label = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: row_rc.right - s(180),
-                bottom: row_rc.bottom,
-            };
-            draw_text(
-                mem_dc,
-                s_tr.animations_label,
-                &mut label,
-                theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            SelectObject(mem_dc, font_pill);
-            let mut right = row_rc.right - s(8);
-            for (cmd, pref, name) in [
+        y = ctx.draw_pill_row(
+            y,
+            30,
+            s_tr.animations_label,
+            180,
+            &[
                 (
                     crate::tray::CMD_ANIM_OFF,
-                    AnimationPref::Off,
+                    state.config.animations == AnimationPref::Off,
                     s_tr.animations_off,
+                    53,
                 ),
                 (
                     crate::tray::CMD_ANIM_ON,
-                    AnimationPref::On,
+                    state.config.animations == AnimationPref::On,
                     s_tr.animations_on,
+                    53,
                 ),
                 (
                     crate::tray::CMD_ANIM_SYSTEM,
-                    AnimationPref::System,
+                    state.config.animations == AnimationPref::System,
                     s_tr.animations_system,
+                    53,
                 ),
-            ] {
-                let rect = RECT {
-                    left: right - s(53),
-                    right,
-                    top: row_rc.top + s(4),
-                    bottom: row_rc.bottom - s(4),
-                };
-                let idx = push_hit(&mut state.setting_hits, rect, cmd, false);
-                draw_pill_btn(
-                    mem_dc,
-                    &rect,
-                    name,
-                    state.config.animations == pref,
-                    hover_blend.amount(HoverTarget::SettingItem(idx)),
-                    theme,
-                    s,
-                );
-                right = rect.left - s(4);
-            }
-            y += s(34);
-        }
+            ],
+            &mut state.setting_hits,
+        );
         // Accent row (Auto / Cyan / Purple / Green / Orange / Rose)
         {
             let row_rc = RECT {
@@ -909,70 +824,27 @@ unsafe fn paint_position_and_monitor<S: Fn(i32) -> i32>(
     } = ctx;
     unsafe {
         // Position row (Right / Left)
-        {
-            let row_rc = RECT {
-                left: pad_x,
-                top: y,
-                right: w - pad_x,
-                bottom: y + s(30),
-            };
-            draw_round_box(
-                mem_dc,
-                &row_rc,
-                s(8),
-                theme.card_bg,
-                Some(theme.card_border),
-            );
-            SelectObject(mem_dc, font_row);
-            let mut l_rc = RECT {
-                left: row_rc.left + s(10),
-                top: row_rc.top,
-                right: row_rc.right - s(130),
-                bottom: row_rc.bottom,
-            };
-            draw_text(
-                mem_dc,
-                s_tr.pos_label,
-                &mut l_rc,
-                theme.text_primary,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-            SelectObject(mem_dc, font_pill);
-            let pw = s(54);
-            let r_pill = RECT {
-                left: row_rc.right - s(8) - pw,
-                top: row_rc.top + s(4),
-                right: row_rc.right - s(8),
-                bottom: row_rc.bottom - s(4),
-            };
-            let l_pill = RECT {
-                left: r_pill.left - s(4) - pw,
-                top: r_pill.top,
-                right: r_pill.left - s(4),
-                bottom: r_pill.bottom,
-            };
-            let li = push_hit(&mut state.setting_hits, l_pill, CMD_POS_LEFT, false);
-            draw_pill_btn(
-                mem_dc,
-                &l_pill,
-                s_tr.pos_left,
-                state.config.taskbar_position == TaskbarPosition::Left,
-                hover_blend.amount(HoverTarget::SettingItem(li)),
-                theme,
-                s,
-            );
-            let ri = push_hit(&mut state.setting_hits, r_pill, CMD_POS_RIGHT, false);
-            draw_pill_btn(
-                mem_dc,
-                &r_pill,
-                s_tr.pos_right,
-                state.config.taskbar_position == TaskbarPosition::Right,
-                hover_blend.amount(HoverTarget::SettingItem(ri)),
-                theme,
-                s,
-            );
-            y += s(34);
-        }
+        y = ctx.draw_pill_row(
+            y,
+            30,
+            s_tr.pos_label,
+            140,
+            &[
+                (
+                    CMD_POS_RIGHT,
+                    state.config.taskbar_position == TaskbarPosition::Right,
+                    s_tr.pos_right,
+                    62,
+                ),
+                (
+                    CMD_POS_LEFT,
+                    state.config.taskbar_position == TaskbarPosition::Left,
+                    s_tr.pos_left,
+                    62,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
 
         // Position Offset row (-50 / -10 / value [reset 0] / +10 / +50)
         {

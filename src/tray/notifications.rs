@@ -198,7 +198,8 @@ impl BatteryNotifications {
         } else {
             format!("{}: {}", s.full_batt_title, dev.name)
         };
-        if !send(&title, s.full_batt_body, NIIF_INFO) {
+        let body = crate::i18n::format_charge_target_body(target);
+        if !send(&title, &body, NIIF_INFO) {
             return false;
         }
         self.charge_alerts

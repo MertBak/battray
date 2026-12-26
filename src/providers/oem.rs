@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::hid_util::{HidDeviceEntry, HidHandle};
@@ -482,7 +481,9 @@ fn feature_query<const N: usize>(
     if !handle.set_feature(&request) {
         return None;
     }
-    thread::sleep(Duration::from_millis(delay_ms));
+    if !crate::hid_util::sleep_for_poll(delay_ms) {
+        return None;
+    }
     request.fill(0);
     request[0] = id;
     handle.get_feature(&mut request).then_some(request)
@@ -1003,7 +1004,9 @@ fn read_pulsar_feinmann(handle: &HidHandle) -> Option<Reading> {
         return None;
     }
     for _ in 0..6 {
-        thread::sleep(Duration::from_millis(50));
+        if !crate::hid_util::sleep_for_poll(50) {
+            return None;
+        }
         let mut reply = [0; 65];
         if !handle.get_feature(&mut reply) {
             break;

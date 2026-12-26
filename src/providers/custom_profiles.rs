@@ -1,8 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::config::config_path;
 use crate::hid_util::{HidDeviceEntry, HidHandle, physical_id_hash, poll_stopped};
@@ -289,7 +288,9 @@ fn query_entry(
                 if !handle.set_feature(&req) {
                     return None;
                 }
-                thread::sleep(Duration::from_millis(20));
+                if !crate::hid_util::sleep_for_poll(20) {
+                    return None;
+                }
             }
             let mut reply = vec![0u8; len];
             reply[0] = profile

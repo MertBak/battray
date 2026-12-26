@@ -1014,7 +1014,7 @@ impl TrayTracker {
 mod uia {
     //! Minimal COM UI Automation client via vtable slots (`windows-sys` has no COM interfaces).
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     const IID_IUIAUTOMATION: GUID = GUID {
         data1: 0x30cbe57d,
@@ -1139,10 +1139,21 @@ mod uia {
     }
 
     thread_local! {
+        static APARTMENT: Cell<bool> = const { Cell::new(false) };
         #[allow(clippy::missing_const_for_thread_local)]
         static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
         #[allow(clippy::missing_const_for_thread_local)]
         static TRAYS: RefCell<Vec<(isize, Com)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn shutdown() {
+        TRAYS.with(|trays| trays.borrow_mut().clear());
+        CLIENT.with(|client| *client.borrow_mut() = None);
+        if APARTMENT.with(|a| a.replace(false)) {
+            unsafe {
+                CoUninitialize();
+            }
+        }
     }
 
     unsafe fn client() -> Option<Client> {
@@ -1176,7 +1187,10 @@ mod uia {
                     return None;
                 }
             }
-            std::mem::forget(apartment);
+            if apartment.0 {
+                APARTMENT.with(|a| a.set(true));
+                std::mem::forget(apartment);
+            }
             Some(Client {
                 uia,
                 cond,
@@ -1388,6 +1402,9 @@ impl WidgetsCoordinator {
     }
 
     pub fn sync_monitors(&self, desired: HashMap<String, DesiredMonitor>) {
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
         let changed = match self.shared.lock() {
             Ok(mut st) => {
                 if st.desired == desired {
@@ -1399,7 +1416,7 @@ impl WidgetsCoordinator {
             }
             Err(_) => false,
         };
-        if changed {
+        if changed && !self.stopped.load(Ordering::Acquire) {
             unsafe {
                 SetEvent(self.wake_event as HANDLE);
             }
@@ -1426,15 +1443,15 @@ impl WidgetsCoordinator {
         {
             let _ = handle.join();
         }
-        unsafe {
-            CloseHandle(self.wake_event as HANDLE);
-        }
     }
 }
 
 impl Drop for WidgetsCoordinator {
     fn drop(&mut self) {
         self.shutdown();
+        unsafe {
+            CloseHandle(self.wake_event as HANDLE);
+        }
     }
 }
 
@@ -1448,17 +1465,22 @@ fn unregister_widget(key: &Key) {
 }
 
 fn run_worker(coord: Arc<WidgetsCoordinator>, owner_raw: usize) {
-    let Ok((mut root, mut widget_key)) = open_widget_keys(WIDGET_ID) else {
+    let Ok((init_root, init_key)) = open_widget_keys(WIDGET_ID) else {
         return;
     };
+    let mut keys = Some((init_root, init_key));
     let Some(start_time) = process_started(unsafe { GetCurrentProcess() }) else {
         return;
     };
-    let _ = announce_pid(&widget_key, start_time);
+    if let Some((_, ref widget_key)) = keys {
+        let _ = announce_pid(widget_key, start_time);
+    }
 
     let reg_event = unsafe { CreateEventW(null(), 0, 0, null()) };
     if reg_event.is_null() {
-        unregister_widget(&widget_key);
+        if let Some((_, ref widget_key)) = keys {
+            unregister_widget(widget_key);
+        }
         return;
     }
     let reg_event = Handle(reg_event);
@@ -1474,6 +1496,30 @@ fn run_worker(coord: Arc<WidgetsCoordinator>, owner_raw: usize) {
             .lock()
             .map(|st| st.desired.clone())
             .unwrap_or_default();
+
+        // Restore keys if deleted externally. Drop old handles first so Windows
+        // clears DELETE_PENDING instead of returning ERROR_KEY_DELETED.
+        let needs_reopen = match &keys {
+            Some((_, widget_key)) => widget_key.dword("", "Pid").is_none(),
+            None => true,
+        };
+        if needs_reopen {
+            keys = None;
+            armed = false;
+            if let Ok((new_root, new_key)) = open_widget_keys(WIDGET_ID) {
+                let _ = announce_pid(&new_key, start_time);
+                for (mon, &(want, min)) in &published {
+                    let _ = write_width(&new_key, mon, want, min);
+                }
+                keys = Some((new_root, new_key));
+            }
+        }
+
+        let Some((ref root, ref widget_key)) = keys else {
+            let wake = coord.wake_event as HANDLE;
+            let _ = unsafe { WaitForMultipleObjects(1, &wake, 0, 1000) };
+            continue;
+        };
 
         // Remove monitors BatTray no longer occupies.
         let removed: Vec<String> = published
@@ -1496,23 +1542,10 @@ fn run_worker(coord: Arc<WidgetsCoordinator>, owner_raw: usize) {
             let want = info.want.clamp(1, layout::MAX_WIDTH);
             let min = info.min.clamp(1, want);
             if published.get(mon) != Some(&(want, min))
-                && write_width(&widget_key, mon, want, min).is_ok()
+                && write_width(widget_key, mon, want, min).is_ok()
             {
                 published.insert(mon.clone(), (want, min));
             }
-        }
-
-        // Restore keys if deleted externally.
-        if widget_key.dword("", "Pid").is_none()
-            && let Ok((new_root, new_key)) = open_widget_keys(WIDGET_ID)
-        {
-            let _ = announce_pid(&new_key, start_time);
-            for (mon, &(want, min)) in &published {
-                let _ = write_width(&new_key, mon, want, min);
-            }
-            root = new_root;
-            widget_key = new_key;
-            armed = false;
         }
 
         // Arm registry watcher before reading so no change is missed.
@@ -1523,7 +1556,7 @@ fn run_worker(coord: Arc<WidgetsCoordinator>, owner_raw: usize) {
             armed = status == ERROR_SUCCESS;
         }
 
-        let mut snapshot = read_registry(&root);
+        let mut snapshot = read_registry(root);
         let mut wrote_space = false;
         let mut tray_lefts: HashMap<String, i32> = HashMap::new();
 
@@ -1541,7 +1574,7 @@ fn run_worker(coord: Arc<WidgetsCoordinator>, owner_raw: usize) {
                 let measurer = measurers.entry(mon.clone()).or_default();
                 if let Some(measured) = measurer.update(bar, &snapshot) {
                     tray_lefts.insert(mon.clone(), measured.tray_left);
-                    if write_space(&root, mon, measured.space, measured.reserved).unwrap_or(false) {
+                    if write_space(root, mon, measured.space, measured.reserved).unwrap_or(false) {
                         wrote_space = true;
                     }
                 }
@@ -1556,7 +1589,7 @@ fn run_worker(coord: Arc<WidgetsCoordinator>, owner_raw: usize) {
         }
 
         if wrote_space {
-            snapshot = read_registry(&root);
+            snapshot = read_registry(root);
         }
 
         let mut next_placements = HashMap::with_capacity(desired.len());
@@ -1601,7 +1634,10 @@ fn run_worker(coord: Arc<WidgetsCoordinator>, owner_raw: usize) {
         }
     }
 
-    unregister_widget(&widget_key);
+    if let Some((_, ref widget_key)) = keys {
+        unregister_widget(widget_key);
+    }
+    uia::shutdown();
 }
 
 // ---------------------------------------------------------------------------

@@ -35,13 +35,32 @@ pub fn play_alert_sound(custom_path: &str) {
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+fn system32_exe(rel_path: &str) -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    Path::new(&root).join("System32").join(rel_path)
+}
+
 fn sanitize_shell_arg(value: &str) -> String {
     value
         .chars()
         .filter(|&c| {
             !matches!(
                 c,
-                '&' | '|' | '<' | '>' | '^' | '%' | '!' | '"' | '\r' | '\n'
+                '&' | '|'
+                    | '<'
+                    | '>'
+                    | '^'
+                    | '%'
+                    | '!'
+                    | '"'
+                    | '\''
+                    | ';'
+                    | '$'
+                    | '`'
+                    | '('
+                    | ')'
+                    | '\r'
+                    | '\n'
             )
         })
         .collect()
@@ -85,7 +104,11 @@ pub fn run_low_battery_command(template: &str, dev: &DeviceBattery, pct: u8) {
             .unwrap_or_default();
         match ext.as_str() {
             "ps1" => {
-                let mut c = Command::new("powershell.exe");
+                let safe_name = sanitize_shell_arg(&dev.name);
+                let safe_id = sanitize_shell_arg(&dev.id);
+                let ps_name = safe_name.trim_start_matches('-');
+                let ps_id = safe_id.trim_start_matches('-');
+                let mut c = Command::new(system32_exe(r"WindowsPowerShell\v1.0\powershell.exe"));
                 c.args([
                     "-NoProfile",
                     "-WindowStyle",
@@ -94,14 +117,14 @@ pub fn run_low_battery_command(template: &str, dev: &DeviceBattery, pct: u8) {
                     "Bypass",
                     "-File",
                     trimmed,
-                    &dev.name,
+                    ps_name,
                     &pct_str,
-                    &dev.id,
+                    ps_id,
                 ]);
                 c
             }
             "bat" | "cmd" => {
-                let mut c = Command::new("cmd.exe");
+                let mut c = Command::new(system32_exe("cmd.exe"));
                 c.arg("/C").raw_arg(format_cmd_c_bat_arg(trimmed, dev, pct));
                 c
             }
@@ -112,7 +135,7 @@ pub fn run_low_battery_command(template: &str, dev: &DeviceBattery, pct: u8) {
             }
         }
     } else {
-        let mut c = Command::new("cmd.exe");
+        let mut c = Command::new(system32_exe("cmd.exe"));
         c.arg("/C")
             .raw_arg(format_cmd_c_template_arg(trimmed, dev, pct));
         c
@@ -555,7 +578,9 @@ impl TrayManager {
                 }
             }
 
-            if checking_updates || installing_update {
+            if installing_update {
+                // Top of the menu already shows grayed `menu_installing_update`.
+            } else if checking_updates {
                 let w = to_wide(s.menu_checking_updates);
                 AppendMenuW(hmenu, MF_STRING | MF_GRAYED, 0, w.as_ptr());
             } else {
@@ -856,15 +881,19 @@ mod tests {
 
         dev.percent = Some(80);
         let mut titles = Vec::new();
+        let mut bodies = Vec::new();
         assert!(
             mgr.notifications
-                .observe_batteries(&[dev.clone()], &cfg, |t, _, _| {
+                .observe_batteries(&[dev.clone()], &cfg, |t, b, _| {
                     titles.push(t.to_string());
+                    bodies.push(b.to_string());
                     true
                 })
         );
         assert_eq!(titles.len(), 1);
         assert!(titles[0].contains(&format_percent(80)));
+        assert!(bodies[0].contains(&format_percent(80)));
+        assert!(!bodies[0].contains("100"));
 
         // Staying at 85% while still charging should not re-fire
         dev.percent = Some(85);
@@ -917,6 +946,13 @@ mod tests {
         );
         let tpl_arg = format_cmd_c_template_arg("notify.exe --dev \"{device}\"", &dev, 15);
         assert_eq!(tpl_arg, "\"notify.exe --dev \"Mouse  calcwhoamioutPATH\"\"");
+
+        dev.name = "Buds'; $(Write-Host `id`)".into();
+        let ps_sanitized = expand_low_battery_command("notify.exe \"{device}\"", &dev, 15);
+        assert_eq!(ps_sanitized, "notify.exe \"Buds Write-Host id\"");
+        for bad in ['\'', ';', '$', '`', '(', ')'] {
+            assert!(!ps_sanitized.contains(bad), "unexpected char {bad:?}");
+        }
     }
 
     #[test]

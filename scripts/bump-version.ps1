@@ -18,7 +18,7 @@ if (-not $Check -and -not $Version) {
     throw 'Specify -Version X.Y.Z to update all version files, or -Check to verify current consistency.'
 }
 
-if ($Version) {
+if ($Version -and -not $Check) {
     $parts = $Version.Split('.')
     $commaVer = "$($parts[0]),$($parts[1]),$($parts[2]),0"
     $fourDotVer = "$Version.0"
@@ -75,6 +75,12 @@ if (-not (Select-String -Path $htmlPath -SimpleMatch "Latest Release: v$cargoVer
 }
 if (-not (Select-String -Path $readmePath -SimpleMatch "battray-$cargoVer-x64.zip" -Quiet)) {
     throw "README.md rustyfiles zip reference does not match $cargoVer"
+}
+
+$cargoLockPath = Join-Path $root 'Cargo.lock'
+$lockText = [IO.File]::ReadAllText($cargoLockPath)
+if ($lockText -notmatch "(?ms)^\[\[package\]\]\r?\nname = `"battray`"\r?\nversion = `"$([regex]::Escape($cargoVer))`"") {
+    throw "Cargo.lock package version for battray does not match $cargoVer"
 }
 
 Write-Output "All version files verified in sync at v$cargoVer."

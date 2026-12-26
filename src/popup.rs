@@ -111,7 +111,7 @@ struct FramePacer {
 }
 
 impl FramePacer {
-    fn new(hwnd: HWND) -> Self {
+    fn new(hwnd: HWND) -> Option<Self> {
         let shared = Arc::new((
             Mutex::new(PacerState {
                 active: false,
@@ -123,7 +123,7 @@ impl FramePacer {
         let shared_bg = Arc::clone(&shared);
         let pending_bg = Arc::clone(&pending);
         let hwnd_raw = hwnd as usize;
-        let _ = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("battray-popup-pacer".to_owned())
             .spawn(move || {
                 let (lock, cv) = &*shared_bg;
@@ -169,8 +169,9 @@ impl FramePacer {
                         }
                     }
                 }
-            });
-        Self { shared, pending }
+            })
+            .ok()?;
+        Some(Self { shared, pending })
     }
 
     fn set_active(&self, active: bool) {
@@ -196,6 +197,12 @@ impl FramePacer {
         guard.stop = true;
         guard.active = false;
         cv.notify_all();
+    }
+}
+
+impl Drop for FramePacer {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -887,7 +894,10 @@ impl PopupWindow {
             }
 
             let pacer = FramePacer::new(hwnd);
-            let pacer_pending = Arc::clone(&pacer.pending);
+            let pacer_pending = pacer
+                .as_ref()
+                .map(|p| Arc::clone(&p.pending))
+                .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
             let popup_state = PopupState {
                 owner_hwnd,
                 view: PopupView::Devices,
@@ -923,7 +933,7 @@ impl PopupWindow {
                 displayed_theme: None,
                 last_dwm_style: Some((!is_apps_light_theme(), false)),
                 motion_timer_interval: 0,
-                pacer: Some(pacer),
+                pacer,
                 detail_hits: Vec::new(),
                 show_week: false,
                 anchor_top: None,
@@ -1558,6 +1568,7 @@ unsafe extern "system" fn popup_wnd_proc(
                 HoverTarget::SettingsTab(tab) => {
                     if state.settings_tab != tab {
                         state.settings_tab = tab;
+                        state.setting_hits.clear();
                         state.scroll_y = 0;
                         state.hover = HoverTarget::None;
                         state.hover_transition = None;
@@ -1623,6 +1634,9 @@ unsafe extern "system" fn popup_wnd_proc(
 
 fn switch_view(hwnd: HWND, state: &mut PopupState, view: PopupView) {
     state.view = view;
+    state.setting_hits.clear();
+    state.card_hits.clear();
+    state.detail_hits.clear();
     state.scroll_y = 0;
     state.hover = HoverTarget::None;
     state.hover_transition = None;
@@ -2977,6 +2991,12 @@ mod tests {
                 ("monitor_primary", s.monitor_primary, 48),
                 ("monitor_all", s.monitor_all, 48),
                 ("lang_auto_short", s.lang_auto_short, 48),
+                ("style_full", s.style_full, 60),
+                ("style_compact", s.style_compact, 64),
+                ("style_percent", s.style_percent, 44),
+                ("style_ring", s.style_ring, 50),
+                ("pos_left", s.pos_left, 62),
+                ("pos_right", s.pos_right, 62),
             ] {
                 let width =
                     gdi_text_width(crate::font::DEFAULT_FACE, 11, FW_SEMIBOLD as i32, label);

@@ -61,19 +61,20 @@ unsafe extern "system" fn dialog_wnd_proc(
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
-    let state = unsafe { &mut *ptr };
 
     match msg {
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as i32;
             match id {
                 ID_OK => {
+                    let state = unsafe { &mut *ptr };
                     state.result_text = unsafe { read_edit_text(state.edit_hwnd) };
                     state.accepted = true;
                     state.done = true;
                     0
                 }
                 ID_CANCEL => {
+                    let state = unsafe { &mut *ptr };
                     state.accepted = false;
                     state.done = true;
                     0
@@ -82,11 +83,13 @@ unsafe extern "system" fn dialog_wnd_proc(
             }
         }
         WM_CLOSE => {
+            let state = unsafe { &mut *ptr };
             state.accepted = false;
             state.done = true;
             0
         }
         WM_DESTROY => {
+            let state = unsafe { &mut *ptr };
             state.done = true;
             0
         }
