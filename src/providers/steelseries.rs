@@ -8,6 +8,10 @@ const STEELSERIES_VID: u16 = 0x1038;
 
 #[derive(Clone, Copy)]
 enum SsProtocol {
+    /// Arctis Nova 4 / 4P / 4X (`1038:12F2/12F4/12F6`): MI_03 (UP 0xFFC0), cmd [0x00, 0xB0].
+    /// Supports Gen-1 discrete 0..=4 steps (25% increments) at r[3] with state at r[4],
+    /// as well as Nova 5 (percentage at r[4], charging at r[5]) or direct percentage firmware.
+    Nova4Adaptive,
     /// Nova 3X / 5 / 5X reports have an extra state byte before the percentage.
     Nova5Layout,
     /// Nova 7 Gen 2 / Jan 2026+ firmware: MI_03 (UP 0xFFC0), cmd [0x00, 0xB0], direct 0..=100% at r[3], status at r[4]
@@ -94,6 +98,22 @@ const KNOWN_STEELSERIES: &[SsSpec] = &[
         pid: 0x2290,
         name: "Arctis Nova Pro Omni",
         proto: SsProtocol::NovaProOmni,
+    },
+    // #58: Arctis Nova 4 / 4P / 4X wireless receivers
+    SsSpec {
+        pid: 0x12F2,
+        name: "Arctis Nova 4",
+        proto: SsProtocol::Nova4Adaptive,
+    },
+    SsSpec {
+        pid: 0x12F4,
+        name: "Arctis Nova 4P",
+        proto: SsProtocol::Nova4Adaptive,
+    },
+    SsSpec {
+        pid: 0x12F6,
+        name: "Arctis Nova 4X",
+        proto: SsProtocol::Nova4Adaptive,
     },
     // #50: the Nova 3X shares the Nova 5 status layout. The online state
     // and the next device field precede the percentage (Windows byte 4).
@@ -211,6 +231,42 @@ fn parse_nova_status_packet(resp: &[u8], discrete: bool) -> Option<(Option<u8>, 
     };
 
     Some((Some(pct), status))
+}
+
+fn parse_nova4_status_packet(report: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
+    let payload = report.strip_prefix(&[0]).unwrap_or(report);
+    if payload.len() < 5 || payload[0] != 0xB0 {
+        return None;
+    }
+    let (b2, b3, b4, b5) = (payload[1], payload[2], payload[3], payload[4]);
+    if b2 == 0x02 && b4 == 0x00 {
+        return Some((None, ChargeStatus::Disconnected));
+    }
+    if b4 == 0x00 && b5 == 0x00 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    let status_from = |state: u8, pct: u8| match state {
+        1 | 2 if pct >= 100 => ChargeStatus::Full,
+        1 | 2 => ChargeStatus::Charging,
+        _ => ChargeStatus::Discharging,
+    };
+    if b3 <= 4 && (5..=100).contains(&b4) && matches!(b5, 0..=3) {
+        // Nova 5 / 3X layout: percentage at b4, charging state at b5
+        return Some((Some(b4), status_from(b5, b4)));
+    }
+    if (5..=100).contains(&b3) && b4 <= 3 {
+        // Direct percentage firmware: percentage at b3, state at b4
+        return Some((Some(b3), status_from(b4, b3)));
+    }
+    if b3 <= 4 && b4 <= 3 {
+        if b4 == 0 {
+            return Some((None, ChargeStatus::Sleeping));
+        }
+        // Gen-1 discrete 0..=4 steps (25% increments) at b3, state at b4
+        let pct = b3 * 25;
+        return Some((Some(pct), status_from(b4, pct)));
+    }
+    None
 }
 
 fn parse_nova5_status_packet(report: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
@@ -334,6 +390,7 @@ fn poll_nova_pro_omni(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)
 
 fn parse_nova_reply(packet: &[u8], proto: SsProtocol) -> Option<(Option<u8>, ChargeStatus)> {
     match proto {
+        SsProtocol::Nova4Adaptive => parse_nova4_status_packet(packet),
         SsProtocol::Nova5Layout => parse_nova5_status_packet(packet),
         SsProtocol::NovaPercentage => parse_nova_status_packet(packet, false),
         SsProtocol::NovaDiscrete => parse_nova_status_packet(packet, true),
@@ -361,18 +418,32 @@ fn poll_nova(dev: &HidDeviceEntry, proto: SsProtocol) -> Option<(Option<u8>, Cha
         return None;
     }
 
+    let mut seen_b0: Option<[u8; 4]> = None;
+    let mut result = None;
     let mut resp = vec![0u8; in_len];
     for _ in 0..6 {
         let Some(n) = handle.read_overlapped(&mut resp, 350) else {
             break;
         };
         let packet = &resp[..n];
+        let payload = packet.strip_prefix(&[0]).unwrap_or(packet);
+        if seen_b0.is_none() && payload.len() >= 5 && payload[0] == 0xB0 {
+            seen_b0 = Some([payload[1], payload[2], payload[3], payload[4]]);
+        }
         if let Some(parsed) = parse_nova_reply(packet, proto) {
-            return Some(parsed);
+            result = Some(parsed);
+            break;
         }
     }
 
-    None
+    crate::diagnostics::protocol_result(&dev.path, || match seen_b0 {
+        Some([b2, b3, b4, b5]) => {
+            format!("Nova B0 b2=0x{b2:02X} b3=0x{b3:02X} b4=0x{b4:02X} b5=0x{b5:02X}")
+        }
+        None => "Nova B0: no matching status reply".into(),
+    });
+
+    result
 }
 
 fn poll_legacy(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
@@ -772,9 +843,10 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         };
 
         let result = match proto {
-            SsProtocol::Nova5Layout | SsProtocol::NovaPercentage | SsProtocol::NovaDiscrete => {
-                poll_nova(dev, proto)
-            }
+            SsProtocol::Nova4Adaptive
+            | SsProtocol::Nova5Layout
+            | SsProtocol::NovaPercentage
+            | SsProtocol::NovaDiscrete => poll_nova(dev, proto),
             SsProtocol::NovaProWireless => poll_nova_pro_wireless(dev),
             SsProtocol::NovaProOmni => poll_nova_pro_omni(dev),
             SsProtocol::LegacyArctis => poll_legacy(dev),
@@ -826,7 +898,7 @@ fn headset_protocol(dev: &HidDeviceEntry) -> Option<(SsProtocol, Option<&'static
                     .any(|part| part == "mi_04")
         }
         SsProtocol::LegacyArctis => dev.usage_page == 0xFF43,
-        SsProtocol::Nova5Layout | SsProtocol::NovaProOmni => {
+        SsProtocol::Nova4Adaptive | SsProtocol::Nova5Layout | SsProtocol::NovaProOmni => {
             dev.usage_page == 0xFFC0
                 && (dev.usage == 1 || matches!(model.proto, SsProtocol::NovaProOmni))
                 && crate::diagnostics::interface_name(&dev.path_str)
@@ -989,6 +1061,74 @@ mod tests {
         assert_eq!(
             parse_nova_reply(&packet, proto),
             Some((None, ChargeStatus::Disconnected))
+        );
+    }
+
+    #[test]
+    fn nova4_matches_only_mi03_status_interface() {
+        for pid in [0x12F2u16, 0x12F4, 0x12F6] {
+            let mut dev = HidDeviceEntry {
+                path: vec![],
+                path_str: format!(r"\\?\hid#vid_1038&pid_{pid:04x}&mi_03#test"),
+                vid: STEELSERIES_VID,
+                pid,
+                usage_page: 0xFFC0,
+                usage: 1,
+                input_len: 65,
+                output_len: 65,
+                feature_len: 515,
+                product: "Arctis Nova 4".into(),
+                container_id: None,
+            };
+            assert!(matches!(
+                headset_protocol(&dev),
+                Some((SsProtocol::Nova4Adaptive, _))
+            ));
+            dev.path_str = format!(r"\\?\hid#vid_1038&pid_{pid:04x}&mi_05#test");
+            dev.usage_page = 0xFF00;
+            assert!(headset_protocol(&dev).is_none());
+            dev.path_str = format!(r"\\?\hid#vid_1038&pid_{pid:04x}&mi_04#test");
+            dev.usage_page = 0x000C;
+            assert!(headset_protocol(&dev).is_none());
+        }
+    }
+
+    #[test]
+    fn nova4_parses_discrete_bars_nova5_layout_and_direct_percentage() {
+        // Issue #58: Gen-1 discrete 0..=4 steps (byte 3 = 3 means 75%, not 3%)
+        assert_eq!(
+            parse_nova4_status_packet(&[0, 0xB0, 3, 3, 3, 0]),
+            Some((Some(75), ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            parse_nova4_status_packet(&[0, 0xB0, 3, 4, 1, 0]),
+            Some((Some(100), ChargeStatus::Full))
+        );
+        assert_eq!(
+            parse_nova4_status_packet(&[0, 0xB0, 3, 2, 1, 0]),
+            Some((Some(50), ChargeStatus::Charging))
+        );
+        assert_eq!(
+            parse_nova4_status_packet(&[0, 0xB0, 0, 0, 0, 0]),
+            Some((None, ChargeStatus::Sleeping))
+        );
+        // Nova 5 / 3X layout
+        assert_eq!(
+            parse_nova4_status_packet(&[0, 0xB0, 3, 3, 87, 3]),
+            Some((Some(87), ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            parse_nova4_status_packet(&[0, 0xB0, 3, 3, 87, 1]),
+            Some((Some(87), ChargeStatus::Charging))
+        );
+        assert_eq!(
+            parse_nova4_status_packet(&[0, 0xB0, 2, 0, 0, 0]),
+            Some((None, ChargeStatus::Disconnected))
+        );
+        // Direct percentage firmware
+        assert_eq!(
+            parse_nova4_status_packet(&[0, 0xB0, 3, 62, 3, 0]),
+            Some((Some(62), ChargeStatus::Discharging))
         );
     }
 

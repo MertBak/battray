@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.25.3] - 2026-12-26
+
+### Fixed
+- **SteelSeries Arctis Nova 4 / 4P / 4X Support (#58):** Added explicit support for Arctis Nova 4 (`1038:12F2`), Nova 4P (`1038:12F4`), and Nova 4X (`1038:12F6`) on `mi_03` (`0xFFC0:0x0001`) with adaptive `0xB0` decoding (fixing the `3%` misread caused by falling back to raw percentage parsing), plus zero-overhead `Nova B0` byte summaries in `--diagnostics`.
+
 ## [2.25.2] - 2026-12-26
 
 ### Fixed
