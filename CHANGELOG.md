@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.27.2] - 2026-12-27
+
+### Fixed
+- **Razer Barracuda X (2022) `1532:0552` Protocol Cleanup:** Removed the experimental CRC-framed `E1_crc` write on Macronix (`0x0552`) dongles (keeping CRC-16/XMODEM strictly on YS-Tech `0x0550`), increased the `[01 40]` handshake read window to `500 ms`, attempted direct `08 21` / `06 31` reads after `50 ms` even when `E1 01` does not emit a separate ACK (unless `E3` explicitly reports unlinked), and added `batt_rx`/`volt_rx` diagnostics logging (`src/providers/razer.rs`).
+
 ## [2.27.1] - 2026-12-27
 
 ### Fixed

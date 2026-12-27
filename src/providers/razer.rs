@@ -241,12 +241,12 @@ fn poll_barracuda_x_2022(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
         hs[1] = 0x40;
         let _ = handle.write_overlapped(&hs, 300);
         let mut hs_reply: Option<String> = None;
-        let deadline = Instant::now() + Duration::from_millis(400);
+        let deadline = Instant::now() + Duration::from_millis(500);
         while Instant::now() < deadline && !crate::hid_util::poll_stopped() {
             let rem = deadline
                 .saturating_duration_since(Instant::now())
                 .as_millis()
-                .min(200) as u32;
+                .min(500) as u32;
             let Some(n) = handle.read_overlapped(&mut rbuf, rem.max(1)) else {
                 break;
             };
@@ -359,7 +359,8 @@ fn poll_barracuda_x_2022(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
             || barracuda_parse_link_reply(f, 0xE1).is_some()
     };
 
-    let mut use_crc = report_id == BARRACUDA_REPORT_ID_YS_TECH;
+    // Only YS-Tech (0x0550) uses CRC-16/XMODEM framing; Macronix (0x0552) is plain 01 80.
+    let use_crc = report_id == BARRACUDA_REPORT_ID_YS_TECH;
     let (mut remote_on, mut remote_seq, unexpected) =
         exchange(use_crc, 0x0E, &[0x02, 0xE1, 0x01], 800, &is_remote_match);
 
@@ -409,42 +410,26 @@ fn poll_barracuda_x_2022(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
                 exchange(false, 0x0E, &[0x02, 0xE1, 0x01], 800, &is_remote_match);
             remote_on = retry;
             remote_seq = rseq;
-        } else if e3_reply.is_none() {
-            // Try CRC-16/XMODEM framing on report ID 0x01 as a fallback.
-            let (crc_reply, cseq, crc_rx) =
-                exchange(true, 0x0E, &[0x02, 0xE1, 0x01], 800, &is_remote_match);
-            crate::diagnostics::protocol_result(&dev.path, || {
-                let s = crc_reply
-                    .as_deref()
-                    .map(|f| fmt_hex_prefix(f, 16))
-                    .unwrap_or_else(|| "timeout".into());
-                let rx_s = if crc_rx.is_empty() {
-                    "none".to_string()
-                } else {
-                    crc_rx.join(" | ")
-                };
-                format!("Barracuda E1_crc={s} rx={rx_s}")
-            });
-            if crc_reply.is_some() {
-                use_crc = true;
-                remote_on = crc_reply;
-                remote_seq = cseq;
-            }
         }
     }
 
-    if !remote_on
+    let remote_acked = remote_on
         .as_deref()
-        .is_some_and(|f| is_remote_ok(f, remote_seq))
-    {
+        .is_some_and(|f| is_remote_ok(f, remote_seq));
+    if !remote_acked && report_id != BARRACUDA_REPORT_ID_MACRONIX {
         return Some(disconnected());
     }
+    if !remote_acked {
+        // Some firmware does not ACK E1 01; wait briefly and still try direct reads.
+        let _ = crate::hid_util::sleep_for_poll(50);
+    }
 
-    let (pct_reply, _, _) = exchange(
+    let query_timeout_ms = if remote_acked { 1200 } else { 800 };
+    let (pct_reply, _, pct_rx) = exchange(
         use_crc,
         0x08,
         &[0x03, BARRACUDA_CMD_BATTERY, 0x00, 0x00],
-        1200,
+        query_timeout_ms,
         &|f, _| barracuda_parse_get_value(f, BARRACUDA_CMD_BATTERY).is_some(),
     );
     let mut pct = pct_reply
@@ -454,18 +439,28 @@ fn poll_barracuda_x_2022(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
     let mut volt_mv: Option<u16> = None;
 
     if pct.is_none() {
+        if !pct_rx.is_empty() {
+            crate::diagnostics::protocol_result(&dev.path, || {
+                format!("Barracuda batt_rx={}", pct_rx.join(" | "))
+            });
+        }
         // Fallback: family 0x06 GET_BATTERY (0x31) voltage in mV.
-        let (v_reply, v_seq, _) = exchange(
+        let (v_reply, v_seq, volt_rx) = exchange(
             use_crc,
             0x06,
             &[0x01, 0x00, BARRACUDA_CMD_VOLTAGE],
-            1200,
+            query_timeout_ms,
             &|f, seq| barracuda_parse_voltage_mv(f, seq).is_some(),
         );
         volt_mv = v_reply
             .as_deref()
             .and_then(|f| barracuda_parse_voltage_mv(f, v_seq));
         pct = volt_mv.and_then(barracuda_mv_to_percent);
+        if pct.is_none() && !volt_rx.is_empty() {
+            crate::diagnostics::protocol_result(&dev.path, || {
+                format!("Barracuda volt_rx={}", volt_rx.join(" | "))
+            });
+        }
     }
 
     let cable = if pct.is_some() {
