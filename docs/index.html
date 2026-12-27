@@ -1396,6 +1396,7 @@
       .headline-line { padding: 0.03em 0 0.08em; }
       .headline-line > span { display: inline !important; }
       .hero-actions { width: 100%; flex-direction: column; }
+      .hero-actions .star-border,
       .hero-actions .btn { width: 100%; }
       .hero-channels { gap: 6px 10px; font-size: 12px; }
       .stat { font-size: 12.5px; gap: 10px; }
@@ -1412,10 +1413,90 @@
       }
       .appear, .hero-video { opacity: 1 !important; transform: none !important; }
       .manifesto .w { color: #ffffff !important; }
+      .shiny-text { background: none !important; -webkit-text-fill-color: currentColor !important; color: #f4f4f5 !important; }
+      .star-border::before { display: none !important; }
+      .spotlight-card::before { display: none !important; }
+      #click-spark { display: none !important; }
+    }
+
+    /* =====================================================================
+       React Bits Interactions (SpotlightCard, ShinyText, StarBorder, ClickSpark)
+       ===================================================================== */
+    .spotlight-card {
+      position: relative;
+      overflow: hidden;
+    }
+    .spotlight-card::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      opacity: 0;
+      background: radial-gradient(360px circle at var(--mx, 50%) var(--my, 50%), rgba(232, 80, 26, 0.14), transparent 65%);
+      transition: opacity 0.3s ease;
+    }
+    .spotlight-card:hover::before {
+      opacity: 1;
+    }
+    .spotlight-card > * {
+      position: relative;
+      z-index: 1;
+    }
+
+    .shiny-text {
+      background: linear-gradient(110deg, #b8b8c2 34%, #ffffff 50%, #b8b8c2 66%);
+      background-size: 220% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: rb-shine 5s linear infinite;
+    }
+    @keyframes rb-shine {
+      from { background-position: 140% 0; }
+      to { background-position: -80% 0; }
+    }
+
+    @property --rb-angle {
+      syntax: "<angle>";
+      initial-value: 0deg;
+      inherits: false;
+    }
+    .star-border {
+      position: relative;
+      isolation: isolate;
+      overflow: visible;
+    }
+    .star-border::before {
+      content: "";
+      position: absolute;
+      inset: -1.5px;
+      border-radius: 9px;
+      padding: 1.5px;
+      background: conic-gradient(from var(--rb-angle), transparent 0deg, transparent 275deg, rgba(232, 80, 26, 0.88) 325deg, rgba(255, 255, 255, 0.9) 350deg, transparent 360deg);
+      -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      -webkit-mask-composite: xor;
+      mask-composite: exclude;
+      opacity: 0.65;
+      pointer-events: none;
+      animation: rb-spin-border 6s linear infinite;
+    }
+    @keyframes rb-spin-border {
+      to { --rb-angle: 360deg; }
+    }
+
+    #click-spark {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 95;
     }
   </style>
 </head>
 <body style="background:#000;color:#fff">
+  <canvas id="click-spark" aria-hidden="true"></canvas>
   <div class="grain" aria-hidden="true"></div>
   <div class="menu-backdrop" id="menu-backdrop" aria-hidden="true"></div>
 
@@ -1438,7 +1519,7 @@
           <path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2.1c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
         </svg>
       </a>
-      <a class="btn btn-solid header-cta appear appear--scale" style="--d:0.28s" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download Free</a>
+      <a class="btn btn-solid header-cta appear appear--scale" data-magnet style="--d:0.28s" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download Free</a>
     </div>
 
     <button class="burger" id="burger" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Open menu">
@@ -1466,7 +1547,7 @@
       <div class="hero-inner">
         <a id="dl-release" class="badge appear appear--scale" style="--d:0.14s" href="https://github.com/MertBak/battray/releases/latest">
           <span class="badge-dot" aria-hidden="true"></span>
-          <span id="version-badge">Latest Release: v2.30.0</span>
+          <span id="version-badge" class="shiny-text">Latest Release: v2.30.0</span>
           <span class="badge-sep" aria-hidden="true"></span>
           <span class="badge-sub">32.8k+ Downloads ↗</span>
         </a>
@@ -1481,13 +1562,15 @@
         </p>
 
         <div class="hero-actions appear appear--soft" style="--d:0.64s">
-          <a id="dl-setup" class="btn btn-solid btn-hero" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">
-            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M2 4.5 10.5 3.3v8.2H2V4.5Zm9.5-1.3L22 1.7v9.8H11.5V3.2ZM2 12.5h8.5v8.2L2 19.5v-7Zm9.5 0H22v9.8l-10.5-1.5v-8.3Z" />
-            </svg>
-            Download for Windows
-          </a>
-          <a class="btn btn-ghost btn-hero" href="#demo">
+          <div class="star-border" data-magnet>
+            <a id="dl-setup" class="btn btn-solid btn-hero" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M2 4.5 10.5 3.3v8.2H2V4.5Zm9.5-1.3L22 1.7v9.8H11.5V3.2ZM2 12.5h8.5v8.2L2 19.5v-7Zm9.5 0H22v9.8l-10.5-1.5v-8.3Z" />
+              </svg>
+              Download for Windows
+            </a>
+          </div>
+          <a class="btn btn-ghost btn-hero" data-magnet href="#demo">
             Try live widget
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M5 12h14M13 6l6 6-6 6" />
@@ -1531,7 +1614,7 @@
               <path d="m9 12 2 2 4-4" />
             </svg>
           </span>
-          <span><strong>32.8k+ downloads</strong> · SHA-256 + RSA signed</span>
+          <span><strong><span data-countup="32.8" data-decimals="1">32.8</span>k+ downloads</strong> · SHA-256 + RSA signed</span>
         </div>
       </div>
     </section>
@@ -1543,7 +1626,7 @@
           Your wireless gear shouldn't need 800 MB of background bloat just to show a percentage. Pure Rust. Direct Win32 HID. Nothing else.
         </p>
 
-        <div class="stage-frame">
+        <div class="stage-frame spotlight-card">
           <div class="stage-bar">
             <span class="stage-bar-left"><span class="stage-dot" aria-hidden="true"></span>BatTray · Swiss Hardware Instrument UI</span>
             <span>Windows 10 / 11 · 8×/4× Supersampled</span>
@@ -1586,13 +1669,13 @@
       <div class="container">
         <div class="section-head">
           <div>
-            <span class="eyebrow">01 // Live Workbench</span>
+            <span class="eyebrow" data-decrypt>01 // Live Workbench</span>
             <h2 id="demo-title">Test the taskbar widget.</h2>
           </div>
           <p class="section-note">Switch between the 12-segment meter and crisp circular ring, drag the level, or move the dock edge.</p>
         </div>
 
-        <div class="workbench">
+        <div class="workbench spotlight-card">
           <div class="wb-canvas">
             <div class="wb-dock" id="demo-dock" data-edge="bottom" data-style="full">
               <div class="wb-chip" id="demo-mouse" data-state="normal">
@@ -1682,14 +1765,14 @@
       <div class="container">
         <div class="section-head">
           <div>
-            <span class="eyebrow">02 // Engineering</span>
+            <span class="eyebrow" data-decrypt>02 // Engineering</span>
             <h2>Built like a native tool.</h2>
           </div>
           <p class="section-note">No frameworks, no background web views — direct Win32, GDI, DWM, HID, and WinRT BLE.</p>
         </div>
 
         <div class="caps-grid">
-          <div class="cap-card">
+          <div class="cap-card spotlight-card">
             <div class="cap-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="2" y="3" width="20" height="14" rx="2" />
@@ -1700,7 +1783,7 @@
             <p>Embeds directly inside the Windows 10/11 taskbar with ultra-crisp icons, optional <strong>Match primary size</strong> across mixed-DPI displays, and 4-edge <strong>rustyfiles</strong> dock following.</p>
           </div>
 
-          <div class="cap-card">
+          <div class="cap-card spotlight-card">
             <div class="cap-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 3v18h18" />
@@ -1711,7 +1794,7 @@
             <p>Expand any card for interactive discharge charts, charging ETA, days since last charge, weekly charge cycles, long-term wear trend, and one-click CSV export.</p>
           </div>
 
-          <div class="cap-card">
+          <div class="cap-card spotlight-card">
             <div class="cap-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="m6.5 6.5 11 11L12 23V1l5.5 5.5-11 11" />
@@ -1721,7 +1804,7 @@
             <p>Speaks native HID protocols for 11+ vendors, reads passive AirPods/Beats L/R/Case telemetry, and runs dual-stage wake-from-sleep refreshes for slow 2.4 GHz dongles.</p>
           </div>
 
-          <div class="cap-card">
+          <div class="cap-card spotlight-card">
             <div class="cap-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
@@ -1740,7 +1823,7 @@
       <div class="container">
         <div class="section-head">
           <div>
-            <span class="eyebrow">03 // Compatibility</span>
+            <span class="eyebrow" data-decrypt>03 // Compatibility</span>
             <h2 id="devices-title">Find your device.</h2>
           </div>
           <p class="section-note">Search by brand, model, or USB VID:PID (e.g. <code>G915</code>, <code>Viper</code>, <code>03F0</code>, <code>DualSense</code>, <code>AirPods</code>).</p>
@@ -1769,7 +1852,7 @@
       <div class="container">
         <div class="section-head">
           <div>
-            <span class="eyebrow">04 // Custom Profiles</span>
+            <span class="eyebrow" data-decrypt>04 // Custom Profiles</span>
             <h2 id="recipes-title">Add any 2.4 GHz dongle.</h2>
           </div>
           <a class="btn btn-ghost" href="https://github.com/MertBak/battray/blob/main/CUSTOM_DEVICES.md">Full Recipe Guide ↗</a>
@@ -1794,9 +1877,9 @@
     <!-- Section 6: Closing Conversion CTA & Install -->
     <section id="install" class="section">
       <div class="container">
-        <div class="cta-card">
+        <div class="cta-card spotlight-card">
           <h2>Take back your <em>taskbar.</em></h2>
-          <p>Free, open-source, MIT-licensed. Download the ~1 MB binary and see every wireless battery in seconds.</p>
+          <p class="shiny-text">Free, open-source, MIT-licensed. Download the ~1 MB binary and see every wireless battery in seconds.</p>
           <div class="hero-actions" style="margin-top:0">
             <a class="btn btn-solid btn-hero" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download BatTray-Setup.exe</a>
             <a class="btn btn-ghost btn-hero" href="https://github.com/MertBak/battray/releases/latest/download/battray.exe">Portable .exe</a>
@@ -2154,6 +2237,142 @@ battray.exe --dump-hid</pre>
           }).catch(function () {});
         });
       });
+
+      // 11. React Bits interactions (SpotlightCard, DecryptedText, CountUp, Magnet, ClickSpark)
+      var reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var canHover = window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+
+      // SpotlightCard
+      if (!reducedMotion && canHover) {
+        document.querySelectorAll(".spotlight-card").forEach(function (card) {
+          card.addEventListener("pointermove", function (e) {
+            var r = card.getBoundingClientRect();
+            card.style.setProperty("--mx", (e.clientX - r.left).toFixed(1) + "px");
+            card.style.setProperty("--my", (e.clientY - r.top).toFixed(1) + "px");
+          });
+        });
+      }
+
+      // Magnet
+      if (!reducedMotion && canHover) {
+        document.querySelectorAll("[data-magnet]").forEach(function (el) {
+          el.style.transition = el.style.transition ? el.style.transition + ", transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)" : "transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)";
+          el.addEventListener("pointermove", function (e) {
+            var r = el.getBoundingClientRect();
+            var dx = Math.max(-6, Math.min(6, (e.clientX - (r.left + r.width / 2)) * 0.16));
+            var dy = Math.max(-6, Math.min(6, (e.clientY - (r.top + r.height / 2)) * 0.16));
+            el.style.transform = "translate(" + dx.toFixed(1) + "px, " + dy.toFixed(1) + "px)";
+          });
+          el.addEventListener("pointerleave", function () {
+            el.style.transform = "";
+          });
+        });
+      }
+
+      // DecryptedText
+      if (!reducedMotion && "IntersectionObserver" in window) {
+        var glyphs = "0123456789ABCDEF/#";
+        var decObs = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (!entry.isIntersecting) return;
+            var el = entry.target;
+            decObs.unobserve(el);
+            var target = el.textContent;
+            var start = performance.now();
+            var dur = 460;
+            function tick(now) {
+              var p = Math.min(1, (now - start) / dur);
+              var revealed = Math.floor(p * target.length);
+              var out = "";
+              for (var i = 0; i < target.length; i++) {
+                var ch = target[i];
+                if (i < revealed || ch === " ") out += ch;
+                else out += glyphs[Math.floor(Math.random() * glyphs.length)];
+              }
+              el.textContent = p >= 1 ? target : out;
+              if (p < 1) requestAnimationFrame(tick);
+            }
+            requestAnimationFrame(tick);
+          });
+        }, { threshold: 0.4 });
+        document.querySelectorAll("[data-decrypt]").forEach(function (el) { decObs.observe(el); });
+      }
+
+      // CountUp
+      if (!reducedMotion && "IntersectionObserver" in window) {
+        var countObs = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (!entry.isIntersecting) return;
+            var el = entry.target;
+            countObs.unobserve(el);
+            var endVal = parseFloat(el.getAttribute("data-countup"));
+            var decimals = parseInt(el.getAttribute("data-decimals") || "0", 10);
+            if (!isFinite(endVal)) return;
+            var start = performance.now();
+            var dur = 1100;
+            function tick(now) {
+              var t = Math.min(1, (now - start) / dur);
+              var eased = 1 - Math.pow(1 - t, 3);
+              el.textContent = (endVal * eased).toFixed(decimals);
+              if (t < 1) requestAnimationFrame(tick);
+              else el.textContent = endVal.toFixed(decimals);
+            }
+            requestAnimationFrame(tick);
+          });
+        }, { threshold: 0.35 });
+        document.querySelectorAll("[data-countup]").forEach(function (el) { countObs.observe(el); });
+      }
+
+      // ClickSpark
+      var sparkCanvas = document.getElementById("click-spark");
+      if (!reducedMotion && sparkCanvas && sparkCanvas.getContext) {
+        var sctx = sparkCanvas.getContext("2d");
+        var sparks = [];
+        var sparkRaf = null;
+        function resizeSparks() {
+          sparkCanvas.width = window.innerWidth;
+          sparkCanvas.height = window.innerHeight;
+        }
+        window.addEventListener("resize", resizeSparks);
+        resizeSparks();
+        function drawSparks(now) {
+          sctx.clearRect(0, 0, sparkCanvas.width, sparkCanvas.height);
+          sparks = sparks.filter(function (s) { return now - s.t0 < s.dur; });
+          for (var i = 0; i < sparks.length; i++) {
+            var sp = sparks[i];
+            var p = (now - sp.t0) / sp.dur;
+            var eased = 1 - Math.pow(1 - p, 2);
+            var r1 = eased * 26;
+            var r2 = r1 + (1 - p) * 9;
+            sctx.strokeStyle = sp.color;
+            sctx.globalAlpha = 1 - p;
+            sctx.lineWidth = 2 * (1 - p * 0.5);
+            sctx.lineCap = "round";
+            sctx.beginPath();
+            sctx.moveTo(sp.x + Math.cos(sp.a) * r1, sp.y + Math.sin(sp.a) * r1);
+            sctx.lineTo(sp.x + Math.cos(sp.a) * r2, sp.y + Math.sin(sp.a) * r2);
+            sctx.stroke();
+          }
+          sctx.globalAlpha = 1;
+          if (sparks.length) sparkRaf = requestAnimationFrame(drawSparks);
+          else sparkRaf = null;
+        }
+        document.addEventListener("click", function (e) {
+          if (!e.target.closest("a.btn, button")) return;
+          var now = performance.now();
+          for (var i = 0; i < 8; i++) {
+            sparks.push({
+              x: e.clientX,
+              y: e.clientY,
+              a: (Math.PI * 2 * i) / 8 + (Math.random() * 0.25 - 0.125),
+              t0: now,
+              dur: 360,
+              color: i % 2 === 0 ? "#e8501a" : "#ffffff"
+            });
+          }
+          if (!sparkRaf) sparkRaf = requestAnimationFrame(drawSparks);
+        });
+      }
 
       // 10. Live GitHub Releases hydration
       fetch("https://api.github.com/repos/MertBak/battray/releases/latest")
