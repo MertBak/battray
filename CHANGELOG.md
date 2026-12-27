@@ -3,6 +3,14 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.26.0] - 2026-12-27
+
+### Added
+- **Logitech G735 LIGHTSPEED Support (#59):** Added native battery support for the Logitech G735 wireless headset (`046D:0AD8`, `FF03:0001`) via a standalone read-only provider (`src/providers/g735.rs`). Thanks to `@iGeTT`.
+
+### Changed
+- **Retain Last Known Battery for Disconnected Devices (#60):** `apply_sleep_cache` now retains the last known battery percentage from in-memory cache or persistent history for disconnected devices without polluting `last_known` or recording new history samples, and taskbar tooltips display `~XX% · Disconnected`. Thanks to `@iGeTT`.
+
 ## [2.25.5] - 2026-12-26
 
 ### Added
