@@ -35,7 +35,7 @@ For a confirmation, include the BatTray version, connection mode, VID:PID if app
 | :--- | :--- | :--- |
 | **Razer** | Viper V2/V3 Pro, DeathAdder V2 X / V3 / V4 Pro, Basilisk V3 Pro / V3 X HyperSpeed, Naga, Cobra Pro, BlackWidow V3 Pro / Mini, DeathStalker V2 Pro / TKL, BlackShark (including V3 X) / Barracuda | Native Razer USB HID Feature Reports (`0x1532`) |
 | **ASUS ROG** | Harpe Ace, Keris II Ace, Gladius III Wireless, Chakram, Azoth, Delta / Cetra | ASUS ROG USB HID (`0x0B05`) |
-| **Logitech** | G Pro X Superlight / 2, G305, G502 X, G915 / G915 X (sleep/wake & `0xB5` paired-slot check), G733 / G Pro X 2, MX Master / MX Keys (Bolt/Unifying/Lightspeed) | Logitech HID++ 2.0 (`0x046D`) |
+| **Logitech** | G Pro X Superlight / 2, G305, G502 X, G915 / G915 X (sleep/wake & `0xB5` paired-slot check), G733 / G Pro X 2 / G735 (LIGHTSPEED receiver), MX Master / MX Keys (Bolt/Unifying/Lightspeed) | Logitech HID++ 2.0 (`0x046D`) |
 | **SteelSeries** | Aerox 3/5/9 Wireless, Rival Wireless, Arctis Nova 3X / Nova 4 / Nova 5 / Nova 7 / Nova 7 Gen 2 / Pro Wireless | SteelSeries HID (`0x1038`) |
 | **Corsair** | Void Pro/Elite, HS70/HS80, Virtuoso, Dark Core / Sabre / Katar / M75 Wireless | Corsair Bragi & Void HID (`0x1B1C`) |
 | **HyperX** | Cloud II Wireless, Cloud III / III S, Cloud Alpha 2, Cloud Flight, Cloud Stinger 2 Wireless, Pulsefire Haste Wireless | HyperX HID (`0x03F0` / `0x0951`) |

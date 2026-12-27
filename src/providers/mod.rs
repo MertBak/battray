@@ -5,6 +5,7 @@ pub mod compx;
 pub mod controllers;
 pub mod corsair;
 pub mod custom_profiles;
+mod g735;
 pub mod galaxy_buds;
 pub mod hyperx;
 pub mod logitech;
@@ -448,6 +449,9 @@ impl DevicePoller {
             devices.extend(poll_provider("Logitech", || {
                 logitech::poll_logitech_cached(&hid_devices, blocked, &mut self.logitech)
             }));
+        }
+        if !disabled_providers.contains("logitech") {
+            devices.extend(poll_provider("Logitech G735", || g735::poll(&hid_devices)));
         }
         devices.extend(poll_provider("Meetion", || {
             meetion::poll_meetion(&hid_devices)
