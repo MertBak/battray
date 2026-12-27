@@ -421,7 +421,7 @@ impl DevicePoller {
         // Specific HID hardware providers first (richer telemetry: charging state, DualSense BT report, etc.)
         if !disabled_providers.contains("razer") {
             devices.extend(poll_provider("Razer", || {
-                razer::poll_razer(&hid_devices, &mut self.viper_v3_pro)
+                razer::poll_razer(&hid_devices, &mut self.viper_v3_pro, &self.watchers)
             }));
         }
         if !disabled_providers.contains("asus") {

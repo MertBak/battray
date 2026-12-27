@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.27.4] - 2026-12-27
+
+### Fixed
+- **Razer Barracuda X (2022) `1532:0552` Passive Listener & Active Poll Fix:** Added a background `BarracudaStream` listener (`src/providers/wake_events.rs`) that tracks live link (`0x20`), battery (`0x21`), and charging cable (`0x2A`) notifications without colliding with active polls, removed the blocking `E3` gate introduced in `v2.27.3`, added early bailout on `01 FE` bridge errors, and integrated passive cache fallback on active poll timeouts (`src/providers/razer.rs`).
+
 ## [2.27.3] - 2026-12-27
 
 ### Fixed

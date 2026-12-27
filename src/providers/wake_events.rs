@@ -8,6 +8,9 @@ use super::oem;
 use crate::hid_util::{HidDeviceEntry, HidHandle};
 
 pub fn supported(entry: &HidDeviceEntry) -> bool {
+    if super::razer::is_barracuda_x_2022(entry) {
+        return true;
+    }
     match (
         entry.vid,
         entry.pid,
@@ -50,6 +53,132 @@ struct Reader {
     stop: Arc<AtomicBool>,
     finished: JoinHandle<()>,
     sc900: Option<Arc<Sc900Stream>>,
+    barracuda: Option<Arc<BarracudaStream>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct BarracudaSnapshot {
+    pub linked: Option<bool>,
+    pub percent: Option<u8>,
+    pub charging: Option<bool>,
+    pub updated_at: Option<Instant>,
+}
+
+struct BarracudaStreamInner {
+    report_id: u8,
+    frames: super::razer::BarracudaFrames,
+    snapshot: BarracudaSnapshot,
+}
+
+pub(super) struct BarracudaStream(Mutex<BarracudaStreamInner>);
+
+impl BarracudaStream {
+    pub(super) fn new(pid: u16) -> Self {
+        let report_id = if pid == super::razer::BARRACUDA_X_2022_MACRONIX {
+            super::razer::BARRACUDA_REPORT_ID_MACRONIX
+        } else {
+            super::razer::BARRACUDA_REPORT_ID_YS_TECH
+        };
+        Self(Mutex::new(BarracudaStreamInner {
+            report_id,
+            frames: super::razer::BarracudaFrames::default(),
+            snapshot: BarracudaSnapshot::default(),
+        }))
+    }
+
+    fn receive(&self, data: &[u8], now: Instant) -> bool {
+        let Ok(mut inner) = self.0.lock() else {
+            return false;
+        };
+        let chunk = super::razer::barracuda_chunk(data, inner.report_id);
+        let parsed = inner.frames.feed(chunk);
+        let mut notify = false;
+        for f in parsed {
+            // Link event (0x20, op 0x02) or E3 link reply.
+            let link_val = if f.len() >= 14
+                && f[2] == 0x08
+                && f[10] == 0x20
+                && f[11] == 0x02
+                && f[12] == 1
+                && f[13] <= 1
+            {
+                Some(f[13])
+            } else {
+                super::razer::barracuda_parse_link_reply(&f, 0xE3).filter(|&v| v <= 1)
+            };
+            if let Some(val) = link_val {
+                let is_linked = val == 1;
+                if inner.snapshot.linked != Some(is_linked) {
+                    inner.snapshot.linked = Some(is_linked);
+                    if !is_linked {
+                        inner.snapshot.charging = None;
+                    } else {
+                        // Force a fresh active poll on reconnect.
+                        inner.snapshot.updated_at = None;
+                    }
+                    notify = true;
+                }
+                continue;
+            }
+            // Battery percentage (0x21, op 0x01 reply or 0x02 unsolicited).
+            if f.len() >= 14
+                && f[2] == 0x08
+                && f[10] == 0x21
+                && (f[11] == 0x01 || f[11] == 0x02)
+                && f[12] == 1
+                && f[13] <= 100
+            {
+                let unsolicited = f[11] == 0x02;
+                let changed =
+                    inner.snapshot.percent != Some(f[13]) || inner.snapshot.linked != Some(true);
+                inner.snapshot.percent = Some(f[13]);
+                inner.snapshot.linked = Some(true);
+                inner.snapshot.updated_at = Some(now);
+                if unsolicited && changed {
+                    notify = true;
+                }
+                continue;
+            }
+            // Cable / charging (0x2A, op 0x01 reply or 0x02 unsolicited).
+            if f.len() >= 14
+                && f[2] == 0x08
+                && f[10] == 0x2A
+                && (f[11] == 0x01 || f[11] == 0x02)
+                && f[12] == 1
+                && f[13] <= 1
+            {
+                let unsolicited = f[11] == 0x02;
+                let chg = f[13] == 1;
+                let changed =
+                    inner.snapshot.charging != Some(chg) || inner.snapshot.linked != Some(true);
+                inner.snapshot.charging = Some(chg);
+                inner.snapshot.linked = Some(true);
+                inner.snapshot.updated_at = Some(now);
+                if unsolicited && changed {
+                    notify = true;
+                }
+            }
+        }
+        notify
+    }
+
+    pub(super) fn snapshot(&self) -> BarracudaSnapshot {
+        self.0
+            .lock()
+            .map(|inner| inner.snapshot)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn record_poll(&self, percent: u8, charging: Option<bool>, now: Instant) {
+        if let Ok(mut inner) = self.0.lock() {
+            inner.snapshot.linked = Some(true);
+            inner.snapshot.percent = Some(percent);
+            if charging.is_some() {
+                inner.snapshot.charging = charging;
+            }
+            inner.snapshot.updated_at = Some(now);
+        }
+    }
 }
 
 // The status frame is the measurement. A new handle opened by the worker
@@ -109,6 +238,14 @@ impl Watchers {
         reader.sc900.as_deref()
     }
 
+    pub(super) fn barracuda_stream(&self, device: &HidDeviceEntry) -> Option<&BarracudaStream> {
+        let reader = self.readers.get(&device.path)?;
+        if reader.finished.is_finished() {
+            return None;
+        }
+        reader.barracuda.as_deref()
+    }
+
     pub fn reconcile(&mut self, inventory: Vec<HidDeviceEntry>, notify: Arc<Notify>) {
         self.readers.retain(|path, reader| {
             !reader.finished.is_finished() && inventory.iter().any(|dev| &dev.path == path)
@@ -132,11 +269,15 @@ impl Watchers {
             let failed_set = Arc::clone(&self.open_failed);
             let sc900 = oem::sc900_receiver(&device).then(|| Arc::new(Sc900Stream::default()));
             let stream = sc900.clone();
+            let barracuda = super::razer::is_barracuda_x_2022(&device)
+                .then(|| Arc::new(BarracudaStream::new(device.pid)));
+            let b_stream = barracuda.clone();
             let Ok(finished) = thread::Builder::new()
                 .name("battray-hid-events".into())
                 .spawn(move || {
                     let Some(handle) = HidHandle::open_read(&device.path, true) else {
                         if stream.is_none()
+                            && b_stream.is_none()
                             && let Ok(mut failed) = failed_set.lock()
                         {
                             failed.insert(device.path);
@@ -166,6 +307,14 @@ impl Watchers {
                             }
                             continue;
                         }
+                        if let Some(receiver) = &b_stream {
+                            if receiver.receive(&report[..len], Instant::now())
+                                && !running.load(Ordering::Relaxed)
+                            {
+                                notify(&device);
+                            }
+                            continue;
+                        }
                         let Some(status) = status_event(&device, &report[..len]) else {
                             continue;
                         };
@@ -188,6 +337,7 @@ impl Watchers {
                     stop,
                     finished,
                     sc900,
+                    barracuda,
                 },
             );
         }
@@ -257,6 +407,7 @@ mod tests {
                 stop: Arc::clone(&stop),
                 finished,
                 sc900: Some(Arc::clone(&stream)),
+                barracuda: None,
             },
         );
         let hid = std::slice::from_ref(&entry);
@@ -342,5 +493,67 @@ mod tests {
         // Normal poll reply (sw_id != 0) must NOT trigger a wake event.
         recon[3] = 0x05;
         assert_eq!(status_event(&rx, &recon), None);
+    }
+
+    #[test]
+    fn barracuda_stream_tracks_passive_events_replies_and_splits() {
+        let stream = BarracudaStream::new(super::super::razer::BARRACUDA_X_2022_MACRONIX);
+        let t0 = Instant::now();
+
+        // Unsolicited battery 57% (0x39).
+        let batt = [
+            0x01, 0x80, 14, 0x50, 0x49, 0x08, 0x01, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x21, 0x02,
+            0x01, 0x39,
+        ];
+        assert!(stream.receive(&batt, t0));
+        assert!(!stream.receive(&batt, t0 + Duration::from_secs(1)));
+        let s = stream.snapshot();
+        assert_eq!(s.linked, Some(true));
+        assert_eq!(s.percent, Some(57));
+        assert_eq!(s.charging, None);
+        assert_eq!(s.updated_at, Some(t0 + Duration::from_secs(1)));
+
+        // Active poll reply (op 0x01) updates value without notifying.
+        let mut batt_reply = batt;
+        batt_reply[14] = 0x01;
+        batt_reply[16] = 0x3A;
+        assert!(!stream.receive(&batt_reply, t0 + Duration::from_secs(2)));
+        assert_eq!(stream.snapshot().percent, Some(58));
+
+        // Cable plugged (0x2A, op 0x02, val 0x01) -> notify, then split cable unplugged -> notify.
+        let cable_on = [
+            0x01, 0x80, 14, 0x50, 0x49, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x2A, 0x02,
+            0x01, 0x01,
+        ];
+        assert!(stream.receive(&cable_on, t0 + Duration::from_secs(3)));
+        assert_eq!(stream.snapshot().charging, Some(true));
+
+        let cable_off_raw = [
+            0x50, 0x49, 0x08, 0x03, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x2A, 0x02, 0x01, 0x00,
+        ];
+        let mut r1 = vec![0x01, 0x80, 6];
+        r1.extend_from_slice(&cable_off_raw[..6]);
+        let mut r2 = vec![0x01, 0x80, 8];
+        r2.extend_from_slice(&cable_off_raw[6..]);
+        assert!(!stream.receive(&r1, t0 + Duration::from_secs(4)));
+        assert!(stream.receive(&r2, t0 + Duration::from_secs(4)));
+        assert_eq!(stream.snapshot().charging, Some(false));
+
+        // Disconnect clears charging; reconnect clears updated_at to force fresh active poll.
+        let disc = [
+            0x01, 0x80, 14, 0x50, 0x49, 0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x20, 0x02,
+            0x01, 0x00,
+        ];
+        assert!(stream.receive(&disc, t0 + Duration::from_secs(5)));
+        let sd = stream.snapshot();
+        assert_eq!(sd.linked, Some(false));
+        assert_eq!(sd.charging, None);
+
+        let mut recon = disc;
+        recon[16] = 0x01;
+        assert!(stream.receive(&recon, t0 + Duration::from_secs(6)));
+        let sr = stream.snapshot();
+        assert_eq!(sr.linked, Some(true));
+        assert_eq!(sr.updated_at, None);
     }
 }
