@@ -1768,6 +1768,7 @@ mod tests {
             offset_px: 0,
             monitor_idx: 0,
             bar_scale: TaskbarScale::Normal,
+            match_primary_size: false,
             taskbar_tone: TaskbarTone::Auto,
             thin_ring: false,
             bar_opacity_pct: 100,

@@ -1180,12 +1180,16 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
 }
 
 fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
-    let extra_mon = match state.monitor_count {
+    let mut extra_mon = match state.monitor_count {
         0 | 1 => 0,
         2 | 3 => s(34),
         4..=7 => s(62),
         _ => s(90),
     };
+    if state.monitor_count > 1 && state.config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL
+    {
+        extra_mon += s(30);
+    }
     let extra_ring = if state.config.taskbar_style == TaskbarStyle::Ring {
         s(30)
     } else {
@@ -2552,6 +2556,34 @@ mod tests {
                 .iter()
                 .any(|hit| hit.cmd_id == CMD_MONITOR_BASE + 7)
         );
+    }
+
+    #[test]
+    fn physical_size_toggle_only_appears_for_all_monitors() {
+        let mut st = state_fixture();
+        st.view = PopupView::Settings;
+        st.settings_tab = SettingsTab::Appearance;
+        let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
+        let all = crate::config::TASKBAR_MONITOR_ALL;
+        for (count, selection, expected) in [(1, all, false), (2, 0, false), (2, all, true)] {
+            st.monitor_count = count;
+            st.config.taskbar_monitor = selection;
+            let (w, h) = compute_popup_size(&st, 96, 1200);
+            unsafe {
+                let dc = CreateCompatibleDC(null_mut());
+                assert!(!dc.is_null());
+                let mut canvas = PopupCanvas::headless(dc);
+                let bottom = paint_settings_view(&mut canvas, w, h, &|n| n, &theme, &mut st);
+                DeleteDC(dc);
+                assert!(bottom <= h - 44);
+            }
+            assert_eq!(
+                st.setting_hits
+                    .iter()
+                    .any(|hit| hit.cmd_id == crate::tray::CMD_TOGGLE_MATCH_PRIMARY_SIZE),
+                expected
+            );
+        }
     }
 
     #[test]

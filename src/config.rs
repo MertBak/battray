@@ -276,6 +276,7 @@ pub struct AppConfig {
     pub compact_bar: bool,
     pub taskbar_style: TaskbarStyle,
     pub taskbar_scale: TaskbarScale,
+    pub match_primary_size: bool,
     pub taskbar_tone: TaskbarTone,
     pub thin_ring_bar: bool,
     pub taskbar_opacity_pct: u8,
@@ -336,6 +337,7 @@ impl Default for AppConfig {
             compact_bar: false,
             taskbar_style: TaskbarStyle::Full,
             taskbar_scale: TaskbarScale::Normal,
+            match_primary_size: false,
             taskbar_tone: TaskbarTone::Auto,
             thin_ring_bar: false,
             taskbar_opacity_pct: 100,
@@ -691,6 +693,9 @@ impl AppConfig {
                     }
                 }
                 "taskbar_scale" => cfg.taskbar_scale = TaskbarScale::from_str(v),
+                "match_primary_size" => {
+                    cfg.match_primary_size = v == "1" || v.eq_ignore_ascii_case("true")
+                }
                 "taskbar_tone" => cfg.taskbar_tone = TaskbarTone::from_str(v),
                 "thin_ring_bar" => cfg.thin_ring_bar = v == "1" || v.eq_ignore_ascii_case("true"),
                 "taskbar_opacity_pct" => {
@@ -909,6 +914,10 @@ impl AppConfig {
         ));
         out.push_str(&format!("taskbar_style={}\n", self.taskbar_style.as_str()));
         out.push_str(&format!("taskbar_scale={}\n", self.taskbar_scale.as_str()));
+        out.push_str(&format!(
+            "match_primary_size={}\n",
+            u8::from(self.match_primary_size)
+        ));
         out.push_str(&format!("taskbar_tone={}\n", self.taskbar_tone.as_str()));
         out.push_str(&format!("thin_ring_bar={}\n", u8::from(self.thin_ring_bar)));
         out.push_str(&format!(
@@ -1667,6 +1676,7 @@ mod tests {
             compact_bar: true,
             taskbar_style: TaskbarStyle::PercentOnly,
             taskbar_scale: TaskbarScale::Large,
+            match_primary_size: true,
             taskbar_pill_bg: false,
             monochrome_bar: true,
             hide_sleeping_bar: true,
@@ -1697,6 +1707,8 @@ mod tests {
         assert!(parsed.compact_bar);
         assert_eq!(parsed.taskbar_style, TaskbarStyle::PercentOnly);
         assert_eq!(parsed.taskbar_scale, TaskbarScale::Large);
+        assert!(parsed.match_primary_size);
+        assert!(!AppConfig::parse_ini("taskbar_monitor=all\n").match_primary_size);
         assert!(!parsed.taskbar_pill_bg);
         assert!(parsed.monochrome_bar);
         assert!(parsed.hide_sleeping_bar);

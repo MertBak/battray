@@ -858,6 +858,18 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
         if state.monitor_count > 1 {
             ctx.draw_row_divider(canvas, y);
             y = paint_monitor_row(ctx, canvas, state, y);
+            if state.config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL {
+                y = ctx.draw_toggle_row(
+                    canvas,
+                    y,
+                    30,
+                    s_tr.match_primary_size,
+                    state.config.match_primary_size,
+                    crate::tray::CMD_TOGGLE_MATCH_PRIMARY_SIZE,
+                    true,
+                    &mut state.setting_hits,
+                );
+            }
         }
 
         // Progressive disclosure: Advanced Appearance
