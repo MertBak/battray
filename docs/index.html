@@ -67,6 +67,10 @@
       --point-hi: oklch(95% 0.015 215);
       --point-signal-dim: oklch(58% 0.18 35);
       --point-signal-hi: oklch(70% 0.19 35);
+      --color-glare: oklch(95% 0.01 230 / 0.16);
+      --color-glare-accent: oklch(70% 0.19 35 / 0.14);
+      --color-crosshair: oklch(74% 0.03 232 / 0.22);
+      --color-crosshair-hot: oklch(64% 0.20 35 / 0.65);
 
       --font-display: "Geologica", ui-sans-serif, system-ui, sans-serif;
       --font-body: "Geologica", ui-sans-serif, system-ui, sans-serif;
@@ -201,6 +205,8 @@
 
     /* Controls */
     .btn {
+      position: relative;
+      overflow: hidden;
       display: inline-flex;
       align-items: center;
       justify-content: center;
@@ -217,6 +223,20 @@
       line-height: 1;
       white-space: nowrap;
       transition: background-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+    }
+
+    .btn::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: linear-gradient(110deg, transparent 22%, var(--color-glare) 50%, transparent 78%);
+      transform: translateX(-140%) skewX(-20deg);
+      transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .btn:hover::before {
+      transform: translateX(140%) skewX(-20deg);
     }
 
     .btn:hover {
@@ -443,6 +463,126 @@
       aspect-ratio: 16 / 11;
       max-height: 520px;
       width: 100%;
+      overflow: hidden;
+      cursor: crosshair;
+    }
+
+    /* LogoLoop hardware brand marquee */
+    .logo-loop {
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      background: var(--color-paper);
+      padding: var(--space-5) 0;
+      overflow: hidden;
+    }
+
+    .logo-loop-viewport {
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      -webkit-mask-image: linear-gradient(90deg, transparent, var(--color-ink) 7%, var(--color-ink) 93%, transparent);
+      mask-image: linear-gradient(90deg, transparent, var(--color-ink) 7%, var(--color-ink) 93%, transparent);
+    }
+
+    .logo-loop-track {
+      display: flex;
+      flex-shrink: 0;
+      align-items: center;
+      gap: var(--space-8);
+      padding-right: var(--space-8);
+      will-change: transform;
+      animation: battray-logo-loop 32s linear infinite;
+    }
+
+    .logo-loop:hover .logo-loop-track {
+      animation-play-state: paused;
+    }
+
+    .logo-loop-item {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-2);
+      font-size: 14px;
+      font-weight: 400;
+      letter-spacing: -0.01em;
+      color: var(--color-muted);
+      white-space: nowrap;
+      transition: color 0.18s ease;
+    }
+
+    .logo-loop-item::before {
+      content: "";
+      width: 4px;
+      height: 4px;
+      background: var(--color-rule-2);
+      transition: background-color 0.18s ease;
+    }
+
+    .logo-loop-item:hover {
+      color: var(--color-ink);
+    }
+
+    .logo-loop-item:hover::before {
+      background: var(--color-accent);
+    }
+
+    @keyframes battray-logo-loop {
+      from { transform: translate3d(0, 0, 0); }
+      to { transform: translate3d(-100%, 0, 0); }
+    }
+
+    /* Crosshair reticle overlay */
+    .crosshair-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 2;
+      opacity: 0;
+      transition: opacity 0.22s ease;
+    }
+
+    .crosshair-layer.is-active {
+      opacity: 1;
+    }
+
+    .crosshair-x {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      height: 1px;
+      background: var(--color-crosshair);
+      will-change: transform;
+    }
+
+    .crosshair-y {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 1px;
+      background: var(--color-crosshair);
+      will-change: transform;
+    }
+
+    .crosshair-reticle {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 16px;
+      height: 16px;
+      margin: calc(var(--space-2) * -1) 0 0 calc(var(--space-2) * -1);
+      border: 1px solid var(--color-crosshair-hot);
+      will-change: transform;
+    }
+
+    /* ClickSpark overlay canvas */
+    .click-spark-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 60;
     }
 
     .cloud-canvas {
@@ -546,6 +686,7 @@
       gap: var(--space-4);
       padding: var(--space-4) 0;
       border-bottom: var(--rule-hair) solid var(--color-rule);
+      transition: border-color 0.18s ease, background-color 0.18s ease;
     }
 
     .switch-title {
@@ -600,8 +741,25 @@
     }
 
     .preview-frame {
+      position: relative;
+      overflow: hidden;
       padding: var(--space-4);
       min-width: 0;
+    }
+
+    .preview-frame::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 1;
+      background: linear-gradient(110deg, transparent 22%, var(--color-glare) 50%, transparent 78%);
+      transform: translateX(-140%) skewX(-20deg);
+      transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .preview-frame:hover::before {
+      transform: translateX(140%) skewX(-20deg);
     }
 
     .preview-frame img {
@@ -632,6 +790,8 @@
     }
 
     .wb-canvas {
+      position: relative;
+      overflow: hidden;
       min-height: 320px;
       padding: var(--space-8);
       display: grid;
@@ -867,6 +1027,7 @@
       border-bottom: var(--rule-hair) solid var(--color-rule);
       align-items: baseline;
       font-size: 15px;
+      transition: border-color 0.18s ease, background-color 0.18s ease;
     }
 
     .comp-head {
@@ -924,6 +1085,7 @@
       border-bottom: var(--rule-hair) solid var(--color-rule);
       align-items: baseline;
       font-size: 14px;
+      transition: border-color 0.18s ease, background-color 0.18s ease;
     }
 
     .compat-head {
@@ -1227,6 +1389,16 @@
       }
     }
 
+    @media (hover: none), (pointer: coarse) {
+      .crosshair-layer {
+        display: none;
+      }
+
+      .hero-visual {
+        cursor: default;
+      }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       html {
         scroll-behavior: auto;
@@ -1235,6 +1407,22 @@
       *, *::before, *::after {
         transition: none !important;
         animation: none !important;
+      }
+
+      .logo-loop-viewport {
+        flex-wrap: wrap;
+        -webkit-mask-image: none;
+        mask-image: none;
+      }
+
+      .logo-loop-track {
+        animation: none !important;
+        flex-wrap: wrap;
+        gap: var(--space-4);
+      }
+
+      .logo-loop-track[aria-hidden="true"] {
+        display: none;
       }
     }
   </style>
@@ -1256,7 +1444,7 @@
 
       <div class="header-actions">
         <a class="header-link" href="https://github.com/MertBak/battray">GitHub</a>
-        <a class="btn btn-sm header-cta" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download</a>
+        <a class="btn btn-sm header-cta" data-magnet href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download</a>
         <button class="burger" id="burger" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Open menu">
           <span class="burger-lines" aria-hidden="true"><span></span><span></span><span></span></span>
         </button>
@@ -1271,8 +1459,8 @@
           <h1>Every wireless battery, measured on your taskbar.</h1>
           <p class="hero-lead">One standalone Rust binary replaces vendor suites across thirty-four hardware families.</p>
           <div class="hero-actions">
-            <a id="dl-setup" class="btn" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download for Windows</a>
-            <a class="btn btn-line" href="#demo">Open live workbench</a>
+            <a id="dl-setup" class="btn" data-magnet href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download for Windows</a>
+            <a class="btn btn-line" data-magnet href="#demo">Open live workbench</a>
           </div>
           <div class="hero-links">
             <a id="dl-portable" href="https://github.com/MertBak/battray/releases/latest/download/battray.exe">Portable .exe</a>
@@ -1300,7 +1488,12 @@
           </div>
         </div>
 
-        <div class="hero-visual ticks" aria-label="Measured point-cloud preview of wireless hardware">
+        <div class="hero-visual ticks" data-crosshair aria-label="Measured point-cloud preview of wireless hardware">
+          <div class="crosshair-layer" aria-hidden="true">
+            <span class="crosshair-x"></span>
+            <span class="crosshair-y"></span>
+            <span class="crosshair-reticle"></span>
+          </div>
           <canvas class="cloud-canvas" id="vantage-cloud"></canvas>
           <div class="callout callout-top">
             <span class="callout-name">PRO X 2</span>
@@ -1309,6 +1502,49 @@
           <div class="callout callout-bottom">
             <span class="callout-name">AirPods Pro</span>
             <span class="callout-num num">80<span class="u">%</span></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="logo-loop" aria-label="Supported wireless hardware brands">
+      <div class="container">
+        <div class="logo-loop-viewport">
+          <div class="logo-loop-track">
+            <span class="logo-loop-item">Razer</span>
+            <span class="logo-loop-item">Logitech HID++</span>
+            <span class="logo-loop-item">ASUS ROG</span>
+            <span class="logo-loop-item">SteelSeries</span>
+            <span class="logo-loop-item">Corsair</span>
+            <span class="logo-loop-item">HyperX</span>
+            <span class="logo-loop-item">Sony DualSense</span>
+            <span class="logo-loop-item">Xbox</span>
+            <span class="logo-loop-item">AirPods BLE</span>
+            <span class="logo-loop-item">Keychron</span>
+            <span class="logo-loop-item">Lamzu</span>
+            <span class="logo-loop-item">Pulsar</span>
+            <span class="logo-loop-item">WLMouse</span>
+            <span class="logo-loop-item">8BitDo</span>
+            <span class="logo-loop-item">GameSir</span>
+            <span class="logo-loop-item">Audeze</span>
+          </div>
+          <div class="logo-loop-track" aria-hidden="true">
+            <span class="logo-loop-item">Razer</span>
+            <span class="logo-loop-item">Logitech HID++</span>
+            <span class="logo-loop-item">ASUS ROG</span>
+            <span class="logo-loop-item">SteelSeries</span>
+            <span class="logo-loop-item">Corsair</span>
+            <span class="logo-loop-item">HyperX</span>
+            <span class="logo-loop-item">Sony DualSense</span>
+            <span class="logo-loop-item">Xbox</span>
+            <span class="logo-loop-item">AirPods BLE</span>
+            <span class="logo-loop-item">Keychron</span>
+            <span class="logo-loop-item">Lamzu</span>
+            <span class="logo-loop-item">Pulsar</span>
+            <span class="logo-loop-item">WLMouse</span>
+            <span class="logo-loop-item">8BitDo</span>
+            <span class="logo-loop-item">GameSir</span>
+            <span class="logo-loop-item">Audeze</span>
           </div>
         </div>
       </div>
@@ -1372,7 +1608,12 @@
         </div>
 
         <div class="workbench ticks reveal-row">
-          <div class="wb-canvas">
+          <div class="wb-canvas" data-crosshair>
+            <div class="crosshair-layer" aria-hidden="true">
+              <span class="crosshair-x"></span>
+              <span class="crosshair-y"></span>
+              <span class="crosshair-reticle"></span>
+            </div>
             <div class="wb-dock" id="demo-dock" data-edge="bottom" data-style="full">
               <div class="wb-device" id="demo-mouse" data-state="normal">
                 <div class="wb-top">
@@ -1581,8 +1822,8 @@ battray.exe --dump-hid</pre>
             <p>Open Settings and select Report Device inside BatTray to prepare sanitized HID telemetry.</p>
           </div>
           <div class="closing-actions">
-            <a class="btn btn-line" href="https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md">Supported Devices</a>
-            <a class="btn" href="https://github.com/MertBak/battray/issues/new?template=device_request.yml">Report Device</a>
+            <a class="btn btn-line" data-magnet href="https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md">Supported Devices</a>
+            <a class="btn" data-magnet href="https://github.com/MertBak/battray/issues/new?template=device_request.yml">Report Device</a>
           </div>
         </div>
       </div>
@@ -1605,11 +1846,14 @@ battray.exe --dump-hid</pre>
     </div>
   </footer>
 
+  <canvas class="click-spark-canvas" id="click-spark" aria-hidden="true"></canvas>
   <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/gsap.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.7/dist/ScrollTrigger.min.js" defer></script>
   <script>
     (function () {
       var reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var finePointer = window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+      var rootStyles = getComputedStyle(document.documentElement);
 
       // 1. Mobile navigation
       var burger = document.getElementById("burger");
@@ -1677,9 +1921,35 @@ battray.exe --dump-hid</pre>
 
         var angle = 0.45;
         var tilt = 0.44;
+        var yawOffset = 0;
+        var tiltOffset = 0;
+        var targetYawOffset = 0;
+        var targetTiltOffset = 0;
         var sweep = -1.8;
+        var pulseRadius = -1;
         var visible = true;
         var w = 1, h = 1, dpr = 1;
+        var cloudHost = canvas.closest(".hero-visual") || canvas;
+
+        if (finePointer && !reducedMotion) {
+          cloudHost.addEventListener("pointermove", function (e) {
+            var rect = cloudHost.getBoundingClientRect();
+            var nx = (e.clientX - rect.left) / Math.max(1, rect.width) - 0.5;
+            var ny = (e.clientY - rect.top) / Math.max(1, rect.height) - 0.5;
+            targetYawOffset = nx * 0.45;
+            targetTiltOffset = ny * 0.24;
+          });
+          cloudHost.addEventListener("pointerleave", function () {
+            targetYawOffset = 0;
+            targetTiltOffset = 0;
+          });
+        }
+
+        if (!reducedMotion) {
+          cloudHost.addEventListener("pointerdown", function () {
+            pulseRadius = 0;
+          });
+        }
 
         function resize() {
           var rect = canvas.getBoundingClientRect();
@@ -1691,7 +1961,6 @@ battray.exe --dump-hid</pre>
           draw(false);
         }
 
-        var rootStyles = getComputedStyle(document.documentElement);
         var colSignalHi = rootStyles.getPropertyValue("--point-signal-hi").trim();
         var colSignalDim = rootStyles.getPropertyValue("--point-signal-dim").trim();
         var colPtHi = rootStyles.getPropertyValue("--point-hi").trim();
@@ -1700,9 +1969,15 @@ battray.exe --dump-hid</pre>
 
         function draw(advance) {
           if (advance) {
-            angle += 0.0022;
-            sweep += 0.022;
+            angle += 0.0042;
+            sweep += 0.032;
             if (sweep > 3.2) sweep = -3.2;
+            yawOffset += (targetYawOffset - yawOffset) * 0.08;
+            tiltOffset += (targetTiltOffset - tiltOffset) * 0.08;
+            if (pulseRadius >= 0) {
+              pulseRadius += 0.095;
+              if (pulseRadius > 3.4) pulseRadius = -1;
+            }
           }
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           ctx.clearRect(0, 0, w, h);
@@ -1710,8 +1985,8 @@ battray.exe --dump-hid</pre>
           var cx = w * 0.48;
           var cy = h * 0.56;
           var scale = Math.min(w, h) * 0.25;
-          var ca = Math.cos(angle), sa = Math.sin(angle);
-          var ct = Math.cos(tilt), st = Math.sin(tilt);
+          var ca = Math.cos(angle + yawOffset), sa = Math.sin(angle + yawOffset);
+          var ct = Math.cos(tilt + tiltOffset), st = Math.sin(tilt + tiltOffset);
 
           for (var i = 0; i < pts.length; i++) {
             var p = pts[i];
@@ -1726,8 +2001,18 @@ battray.exe --dump-hid</pre>
 
             var sweepDist = Math.abs(rz - sweep);
             var hit = sweepDist < 0.28 ? (1 - sweepDist / 0.28) : 0;
+            var pulseHit = 0;
+            if (pulseRadius >= 0) {
+              var pr = Math.hypot(p.x, p.z);
+              var pd = Math.abs(pr - pulseRadius);
+              if (pd < 0.34) pulseHit = 1 - pd / 0.34;
+            }
 
-            if (p.kind === "signal" && hit > 0.1) {
+            if (pulseHit > 0.15) {
+              ctx.globalAlpha = 0.55 + pulseHit * 0.45;
+              ctx.fillStyle = colSignalHi;
+              size = Math.max(size, persp * 2.5);
+            } else if (p.kind === "signal" && hit > 0.1) {
               ctx.globalAlpha = 0.94;
               ctx.fillStyle = colSignalHi;
             } else if (p.kind === "signal") {
@@ -1953,6 +2238,17 @@ battray.exe --dump-hid</pre>
           row.appendChild(info);
           compatBody.appendChild(row);
         });
+        if (window.gsap && !reducedMotion) {
+          var rows = compatBody.querySelectorAll(".compat-row");
+          var subset = Array.prototype.slice.call(rows, 0, 10);
+          if (subset.length) {
+            window.gsap.fromTo(
+              subset,
+              { y: 8, opacity: 0 },
+              { y: 0, opacity: 1, duration: 0.25, stagger: 0.02, ease: "power2.out", clearProps: "transform,opacity" }
+            );
+          }
+        }
       }
       compatSearch.addEventListener("input", renderCompat);
       compatFilters.addEventListener("click", function (e) {
@@ -2039,25 +2335,231 @@ battray.exe --dump-hid</pre>
         })
         .catch(function () {});
 
-      // 9. GSAP 3 + ScrollTrigger calm row reveals
+      // 9. Crosshair pointer reticle (desktop fine pointer only)
+      (function initCrosshairs() {
+        if (!finePointer || reducedMotion) return;
+        document.querySelectorAll("[data-crosshair]").forEach(function (host) {
+          var layer = host.querySelector(".crosshair-layer");
+          if (!layer) return;
+          var lineX = layer.querySelector(".crosshair-x");
+          var lineY = layer.querySelector(".crosshair-y");
+          var reticle = layer.querySelector(".crosshair-reticle");
+          var tx = 0, ty = 0, cx = 0, cy = 0;
+          var active = false, raf = 0;
+
+          function tick() {
+            cx += (tx - cx) * 0.22;
+            cy += (ty - cy) * 0.22;
+            lineX.style.transform = "translate3d(0, " + cy.toFixed(1) + "px, 0)";
+            lineY.style.transform = "translate3d(" + cx.toFixed(1) + "px, 0, 0)";
+            reticle.style.transform = "translate3d(" + cx.toFixed(1) + "px, " + cy.toFixed(1) + "px, 0)";
+            if (active || Math.abs(tx - cx) > 0.2 || Math.abs(ty - cy) > 0.2) {
+              raf = requestAnimationFrame(tick);
+            } else {
+              raf = 0;
+            }
+          }
+
+          host.addEventListener("pointerenter", function (e) {
+            var rect = host.getBoundingClientRect();
+            tx = cx = e.clientX - rect.left;
+            ty = cy = e.clientY - rect.top;
+            active = true;
+            layer.classList.add("is-active");
+            if (!raf) raf = requestAnimationFrame(tick);
+          });
+          host.addEventListener("pointermove", function (e) {
+            var rect = host.getBoundingClientRect();
+            tx = e.clientX - rect.left;
+            ty = e.clientY - rect.top;
+            if (!raf) raf = requestAnimationFrame(tick);
+          });
+          host.addEventListener("pointerleave", function () {
+            active = false;
+            layer.classList.remove("is-active");
+          });
+        });
+      })();
+
+      // 10. Magnet pull on primary CTAs (desktop fine pointer only)
+      (function initMagnets() {
+        if (!finePointer || reducedMotion) return;
+        document.querySelectorAll("[data-magnet]").forEach(function (el) {
+          el.addEventListener("pointermove", function (e) {
+            var rect = el.getBoundingClientRect();
+            var dx = (e.clientX - (rect.left + rect.width / 2)) / Math.max(1, rect.width / 2);
+            var dy = (e.clientY - (rect.top + rect.height / 2)) / Math.max(1, rect.height / 2);
+            var mx = Math.max(-7, Math.min(7, dx * 7));
+            var my = Math.max(-5, Math.min(5, dy * 5));
+            if (window.gsap) {
+              window.gsap.to(el, { x: mx, y: my, duration: 0.25, ease: "power2.out", overwrite: "auto" });
+            } else {
+              el.style.transform = "translate3d(" + mx.toFixed(1) + "px, " + my.toFixed(1) + "px, 0)";
+            }
+          });
+          el.addEventListener("pointerleave", function () {
+            if (window.gsap) {
+              window.gsap.to(el, { x: 0, y: 0, duration: 0.6, ease: "elastic.out(1, 0.45)", overwrite: "auto", clearProps: "transform" });
+            } else {
+              el.style.transform = "";
+            }
+          });
+        });
+      })();
+
+      // 11. ClickSpark micro-sparks (reading colors from :root tokens, 0% idle CPU)
+      (function initClickSpark() {
+        if (reducedMotion) return;
+        var canvas = document.getElementById("click-spark");
+        if (!canvas || !canvas.getContext) return;
+        var ctx = canvas.getContext("2d");
+        var accentCol = rootStyles.getPropertyValue("--color-accent").trim();
+        var inkCol = rootStyles.getPropertyValue("--color-ink").trim();
+        var sparks = [];
+        var raf = 0;
+        var dpr = 1;
+
+        function resize() {
+          dpr = Math.min(window.devicePixelRatio || 1, 2);
+          canvas.width = Math.round(window.innerWidth * dpr);
+          canvas.height = Math.round(window.innerHeight * dpr);
+        }
+        window.addEventListener("resize", resize);
+        resize();
+
+        function draw(now) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+          var alive = [];
+          for (var i = 0; i < sparks.length; i++) {
+            var sp = sparks[i];
+            var t = (now - sp.t0) / sp.dur;
+            if (t >= 1) continue;
+            var ease = 1 - Math.pow(1 - t, 3);
+            var dist = ease * sp.rad;
+            var len = sp.len * (1 - ease);
+            var x1 = sp.x + Math.cos(sp.ang) * dist;
+            var y1 = sp.y + Math.sin(sp.ang) * dist;
+            var x2 = sp.x + Math.cos(sp.ang) * (dist + len);
+            var y2 = sp.y + Math.sin(sp.ang) * (dist + len);
+            ctx.globalAlpha = 1 - t;
+            ctx.strokeStyle = sp.col;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            alive.push(sp);
+          }
+          ctx.globalAlpha = 1;
+          sparks = alive;
+          if (sparks.length) raf = requestAnimationFrame(draw);
+          else raf = 0;
+        }
+
+        document.addEventListener("pointerdown", function (e) {
+          if (!e.target.closest("a, button, .toggle, .pill, #vantage-cloud, .wb-canvas")) return;
+          var now = performance.now();
+          for (var i = 0; i < 8; i++) {
+            sparks.push({
+              x: e.clientX,
+              y: e.clientY,
+              ang: (Math.PI * 2 * i) / 8 + 0.2,
+              t0: now,
+              dur: 380,
+              rad: 26,
+              len: 10,
+              col: i % 2 === 0 ? accentCol : inkCol
+            });
+          }
+          if (!raf) raf = requestAnimationFrame(draw);
+        });
+      })();
+
+      // 12. GSAP 3 + ScrollTrigger AnimatedContent, ScrollExpand, and Metric Count-Up
       window.addEventListener("load", function () {
         if (!window.gsap || !window.ScrollTrigger || reducedMotion) return;
         var gsap = window.gsap;
         var ScrollTrigger = window.ScrollTrigger;
         gsap.registerPlugin(ScrollTrigger);
-        ScrollTrigger.batch(".reveal-row", {
-          start: "top 88%",
-          once: true,
-          onEnter: function (batch) {
-            gsap.from(batch, {
-              y: 14,
-              opacity: 0,
-              duration: 0.5,
-              stagger: 0.06,
+
+        var mm = gsap.matchMedia();
+        mm.add("(prefers-reduced-motion: no-preference)", function () {
+          var heroTl = gsap.timeline({ defaults: { ease: "power3.out" } });
+          heroTl
+            .from(
+              ".hero-copy h1, .hero-lead, .hero-actions, .hero-links, .metrics",
+              { y: 26, opacity: 0, duration: 0.7, stagger: 0.08, clearProps: "transform,opacity" }
+            )
+            .from(
+              ".hero-visual",
+              { scale: 0.96, opacity: 0, duration: 0.85, clearProps: "transform,opacity" },
+              0.12
+            )
+            .from(
+              ".callout",
+              { x: 16, opacity: 0, duration: 0.5, stagger: 0.12, clearProps: "transform,opacity" },
+              0.42
+            );
+
+          // Metric count-up preserving unit spans and any live GitHub API value
+          document.querySelectorAll(".metrics .metric-val").forEach(function (el) {
+            var unitEl = el.querySelector(".u");
+            var unitHtml = unitEl ? unitEl.outerHTML : "";
+            var rawText = (el.childNodes[0] && el.childNodes[0].textContent ? el.childNodes[0].textContent : "").trim();
+            var target = parseFloat(rawText.replace(/,/g, ""));
+            if (!isFinite(target) || target === 0) return;
+            var hasDecimal = rawText.indexOf(".") >= 0;
+            var hasComma = rawText.indexOf(",") >= 0;
+            var counter = { val: 0 };
+            gsap.to(counter, {
+              val: target,
+              duration: 1.0,
+              delay: 0.35,
               ease: "power2.out",
-              clearProps: "transform,opacity"
+              onUpdate: function () {
+                var formatted = hasDecimal
+                  ? counter.val.toFixed(1)
+                  : hasComma
+                    ? Math.round(counter.val).toLocaleString("en-US")
+                    : String(Math.round(counter.val));
+                el.innerHTML = formatted + unitHtml;
+              }
             });
-          }
+          });
+
+          // ScrollExpand on real product preview frame
+          gsap.fromTo(
+            ".preview-frame",
+            { scale: 0.93, y: 28 },
+            {
+              scale: 1,
+              y: 0,
+              ease: "none",
+              scrollTrigger: {
+                trigger: "#overview",
+                start: "top 90%",
+                end: "top 35%",
+                scrub: 0.6
+              }
+            }
+          );
+
+          // Section and row AnimatedContent reveals
+          ScrollTrigger.batch(".section-head, .switch-row, .reveal-row", {
+            start: "top 88%",
+            once: true,
+            onEnter: function (batch) {
+              gsap.from(batch, {
+                y: 24,
+                opacity: 0,
+                duration: 0.65,
+                stagger: 0.07,
+                ease: "power3.out",
+                clearProps: "transform,opacity"
+              });
+            }
+          });
         });
       });
     })();
