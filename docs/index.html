@@ -4,30 +4,23 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BatTray — Windows Taskbar Battery Widget</title>
-  <meta name="description" content="Pure Rust + Win32 Windows taskbar battery widget for wireless mice, headsets, keyboards, controllers, and Bluetooth devices. Standalone native executable, zero Electron, zero WebView2." />
+  <meta name="description" content="Pure Rust + Win32 Windows taskbar battery widget for wireless mice, headsets, keyboards, controllers, and Bluetooth devices. Standalone ~1 MB native executable, zero Electron, zero WebView2." />
   <link rel="canonical" href="https://mertbak.github.io/battray/" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="BatTray" />
   <meta property="og:url" content="https://mertbak.github.io/battray/" />
   <meta property="og:title" content="BatTray — Native Rust + Win32 Windows Taskbar Battery Widget" />
-  <meta property="og:description" content="Monitor wireless mice, headsets, keyboards, controllers, and Bluetooth battery directly on the Windows taskbar. Standalone native executable with zero extra crates." />
+  <meta property="og:description" content="Monitor wireless mice, headsets, keyboards, controllers, AirPods, and Bluetooth battery directly on the Windows taskbar. Standalone ~1 MB native executable." />
   <meta property="og:image" content="https://mertbak.github.io/battray/preview.png" />
   <meta property="og:image:alt" content="BatTray Windows taskbar battery widget and flyout preview" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="BatTray — Native Rust + Win32 Windows Taskbar Battery Widget" />
-  <meta name="twitter:description" content="Native Rust + Win32 taskbar battery widget for Razer, Logitech, ASUS, SteelSeries, Corsair, HyperX, CompX, controllers, and Bluetooth." />
+  <meta name="twitter:description" content="Native Rust + Win32 taskbar battery widget for Razer, Logitech, ASUS, SteelSeries, Corsair, HyperX, CompX, AirPods, controllers, and Bluetooth." />
   <meta name="twitter:image" content="https://mertbak.github.io/battray/preview.png" />
   <link rel="icon" type="image/png" href="./icon.png" />
-  <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem("battray-theme");
-        if (saved === "light" || saved === "dark") {
-          document.documentElement.dataset.theme = saved;
-        }
-      } catch (e) {}
-    })();
-  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Instrument+Serif:ital@1&display=swap" rel="stylesheet" />
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -49,877 +42,1592 @@
   }
   </script>
   <style>
+    /* First rule prevents any white flash on dark canvas */
+    html, body { background: #000000 !important; color: #ffffff; }
+
     :root {
-      color-scheme: dark light;
-      --bg: #0f0f11;
-      --surface: #151518;
-      --elevated: #1d1d21;
-      --code-bg: #0a0a0c;
-      --border: #26262b;
-      --border-strong: #323238;
-      --text: #f3f2ee;
-      --secondary: #9a9891;
-      --muted: #63625d;
+      color-scheme: dark;
+      --bg: #000000;
+      --surface: #0a0a0d;
+      --surface-2: #121216;
+      --text: #ffffff;
+      --muted: #9a9a9a;
+      --dim: #66666d;
       --accent: #e8501a;
-      --accent-ink: #f3f2ee;
-      --accent-soft: rgba(232, 80, 26, 0.14);
+      --accent-soft: rgba(232, 80, 26, 0.16);
       --green: #22c55e;
       --amber: #eab308;
       --red: #ef4444;
-      --shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
-      --desk-bg: #141416;
-      --desk-grid: rgba(255, 255, 255, 0.035);
-      --dock-bg: rgba(18, 18, 20, 0.96);
+      --border: rgba(255, 255, 255, 0.12);
+      --border-strong: rgba(255, 255, 255, 0.22);
+      --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-serif: "Instrument Serif", Georgia, "Times New Roman", serif;
+      --font-mono: "Cascadia Code", "Consolas", ui-monospace, monospace;
+      --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
     }
 
-    @media (prefers-color-scheme: light) {
-      :root:not([data-theme="dark"]) {
-        --bg: #f4f3ef;
-        --surface: #eceae3;
-        --elevated: #e5e3db;
-        --code-bg: #e8e5dc;
-        --border: #d6d3c9;
-        --border-strong: #c7c3b7;
-        --text: #141413;
-        --secondary: #595750;
-        --muted: #858278;
-        --accent: #d4400e;
-        --accent-ink: #f4f3ef;
-        --accent-soft: rgba(212, 64, 14, 0.12);
-        --green: #16a34a;
-        --amber: #ca8a04;
-        --red: #dc2626;
-        --shadow: 0 14px 30px rgba(20, 20, 19, 0.1);
-        --desk-bg: #e8e5dc;
-        --desk-grid: rgba(20, 20, 19, 0.05);
-        --dock-bg: rgba(244, 243, 239, 0.96);
-      }
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
     }
 
-    :root[data-theme="light"] {
-      color-scheme: light;
-      --bg: #f4f3ef;
-      --surface: #eceae3;
-      --elevated: #e5e3db;
-      --code-bg: #e8e5dc;
-      --border: #d6d3c9;
-      --border-strong: #c7c3b7;
-      --text: #141413;
-      --secondary: #595750;
-      --muted: #858278;
-      --accent: #d4400e;
-      --accent-ink: #f4f3ef;
-      --accent-soft: rgba(212, 64, 14, 0.12);
-      --green: #16a34a;
-      --amber: #ca8a04;
-      --red: #dc2626;
-      --shadow: 0 14px 30px rgba(20, 20, 19, 0.1);
-      --desk-bg: #e8e5dc;
-      --desk-grid: rgba(20, 20, 19, 0.05);
-      --dock-bg: rgba(244, 243, 239, 0.96);
+    html {
+      scroll-behavior: smooth;
+      overflow-x: clip;
     }
-
-    :root[data-theme="dark"] {
-      color-scheme: dark;
-    }
-
-    * { box-sizing: border-box; margin: 0; padding: 0; }
 
     body {
-      font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+      font-family: var(--font-sans);
       background: var(--bg);
       color: var(--text);
       line-height: 1.55;
       min-height: 100vh;
+      overflow-x: clip;
+      position: relative;
       -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
     }
 
-    code, pre, .mono {
-      font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
+    ::selection {
+      background: rgba(232, 80, 26, 0.38);
+      color: #ffffff;
     }
 
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; }
+    code, pre, .mono { font-family: var(--font-mono); }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Subtle film grain unifying video & UI */
+    .grain {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      pointer-events: none;
+      opacity: 0.04;
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+      background-repeat: repeat;
+      background-size: 180px 180px;
+    }
 
     .container {
-      max-width: 1140px;
+      width: 100%;
+      max-width: 1180px;
       margin: 0 auto;
       padding: 0 24px;
     }
 
-    /* Header */
-    header {
+    /* =====================================================================
+       Shared Liquid-Metal & Glass Action Language
+       ===================================================================== */
+    .btn {
+      position: relative;
+      isolation: isolate;
+      overflow: hidden;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      height: 44px;
+      padding: 0 18px;
+      border-radius: 7px;
+      font-size: 14px;
+      font-weight: 500;
+      letter-spacing: -0.015em;
+      line-height: 1;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease, transform 0.2s ease, color 0.3s ease;
+    }
+
+    .btn::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+      pointer-events: none;
+      background: linear-gradient(115deg, transparent 22%, rgba(255, 255, 255, 0.42) 50%, transparent 78%);
+      transform: translateX(-130%);
+      transition: transform 0.65s ease;
+    }
+
+    .btn:hover::after { transform: translateX(130%); }
+    .btn:active { transform: scale(0.98); }
+    .btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+
+    .btn-solid {
+      background: linear-gradient(180deg, #ffffff 0%, #ebebeb 52%, #d4d4d8 100%);
+      color: #09090b;
+      border: 1px solid #ffffff;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    }
+
+    .btn-solid:hover {
+      background: linear-gradient(180deg, #ffffff 0%, #fff4ee 48%, #f8dfd2 100%);
+      border-color: #ffe4d6;
+      box-shadow: inset 0 1px 0 #ffffff, 0 0 26px rgba(232, 80, 26, 0.32), 0 8px 20px rgba(0, 0, 0, 0.45);
+    }
+
+    .btn-ghost {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.11), rgba(0, 0, 0, 0.5) 48%, rgba(255, 255, 255, 0.06));
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.32);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    }
+
+    .btn-ghost:hover {
+      border-color: rgba(255, 255, 255, 0.65);
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.18), rgba(16, 16, 20, 0.52) 50%, rgba(255, 255, 255, 0.12));
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 0 22px rgba(255, 255, 255, 0.12);
+    }
+
+    .btn-hero {
+      height: 48px;
+      padding: 0 22px;
+      font-size: 14.5px;
+    }
+
+    /* =====================================================================
+       Header (3-column, liquid-metal pills)
+       ===================================================================== */
+    .header {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 60;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      padding: 18px 36px;
+      transition: background 0.3s ease, border-color 0.3s ease, backdrop-filter 0.3s ease;
+      border-bottom: 1px solid transparent;
+    }
+
+    .header.is-scrolled {
+      background: rgba(5, 5, 7, 0.78);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom-color: rgba(255, 255, 255, 0.08);
+    }
+
+    .logo {
+      justify-self: start;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 15.5px;
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      color: #ffffff;
+      position: relative;
+      z-index: 80;
+    }
+
+    .logo img {
+      width: 26px;
+      height: 26px;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      display: block;
+    }
+
+    .logo-suffix {
+      font-weight: 400;
+      color: #9a9a9a;
+    }
+
+    .nav {
+      justify-self: center;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .nav a {
+      position: relative;
+      overflow: hidden;
+      display: inline-flex;
+      align-items: center;
+      height: 38px;
+      padding: 0 16px;
+      border-radius: 7px;
+      font-size: 13.5px;
+      font-weight: 400;
+      letter-spacing: -0.01em;
+      color: #f4f4f5;
+      white-space: nowrap;
+      border: 1px solid rgba(198, 198, 198, 0.24);
+      background: linear-gradient(108deg, #070709 0%, #1c1c20 52%, #2c2c32 100%);
+      transition: background 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
+    }
+
+    .nav a::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, 0.16) 50%, transparent 70%);
+      transform: translateX(-120%);
+      transition: transform 0.6s ease;
+    }
+
+    .nav a:hover::before { transform: translateX(120%); }
+
+    .nav a:hover {
+      border-color: rgba(235, 235, 235, 0.72);
+      background: linear-gradient(108deg, #111115 0%, #2c2c34 48%, #474752 100%);
+      box-shadow: 0 0 18px rgba(255, 255, 255, 0.08);
+    }
+
+    .header-actions {
+      justify-self: end;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      position: relative;
+      z-index: 80;
+    }
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 38px;
+      height: 38px;
+      border-radius: 7px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(12, 12, 15, 0.65);
+      color: #f4f4f5;
+      transition: border-color 0.25s ease, background 0.25s ease;
+    }
+
+    .icon-btn:hover {
+      border-color: rgba(255, 255, 255, 0.52);
+      background: rgba(255, 255, 255, 0.1);
+    }
+
+    .icon-btn svg { width: 17px; height: 17px; }
+
+    .header-cta {
+      height: 38px;
+      padding: 0 15px;
+      font-size: 13.5px;
+    }
+
+    .burger {
+      display: none;
+      place-items: center;
+      width: 44px;
+      height: 44px;
+      border-radius: 7px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(10, 10, 12, 0.72);
+      cursor: pointer;
+      position: relative;
+      z-index: 80;
+    }
+
+    .burger-lines {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      width: 18px;
+    }
+
+    .burger-lines span {
+      display: block;
+      height: 1.5px;
+      width: 100%;
+      background: #ffffff;
+      border-radius: 1px;
+      transition: transform 0.25s ease, opacity 0.2s ease;
+    }
+
+    body.menu-open { overflow: hidden; }
+    body.menu-open .burger-lines span:nth-child(1) { transform: translateY(6.5px) rotate(45deg); }
+    body.menu-open .burger-lines span:nth-child(2) { opacity: 0; }
+    body.menu-open .burger-lines span:nth-child(3) { transform: translateY(-6.5px) rotate(-45deg); }
+
+    .menu-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 55;
+      background: rgba(5, 5, 7, 0.62);
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 0.28s ease, visibility 0.28s ease;
+    }
+
+    body.menu-open .menu-backdrop {
+      opacity: 1;
+      visibility: visible;
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+    }
+
+    /* =====================================================================
+       Hero (Full-viewport dark stage with Eclipse Ring video)
+       ===================================================================== */
+    .hero {
+      position: relative;
+      min-height: 100vh;
+      min-height: 100svh;
+      min-height: 100dvh;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: 1fr auto;
+      overflow: hidden;
+      background: #000000;
+    }
+
+    /* Subtle orange eclipse fallback so hero looks cinematic before video buffers */
+    .hero-fallback {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(62% 38% at 50% 88%, rgba(232, 80, 26, 0.34) 0%, rgba(168, 52, 14, 0.16) 36%, rgba(0, 0, 0, 0) 72%),
+        radial-gradient(45% 22% at 50% 94%, rgba(255, 166, 84, 0.22) 0%, rgba(0, 0, 0, 0) 68%),
+        #000000;
+    }
+
+    .hero-video {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 76%;
+      z-index: 1;
+      opacity: 0;
+      transition: opacity 0.8s ease;
+      pointer-events: none;
+    }
+
+    .hero-video.is-ready { opacity: 0.92; }
+
+    .hero-scrim {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      pointer-events: none;
+      background:
+        radial-gradient(ellipse 68% 46% at 50% 44%, rgba(0, 0, 0, 0.52) 0%, rgba(0, 0, 0, 0) 72%),
+        linear-gradient(180deg, rgba(0, 0, 0, 0.62) 0%, rgba(0, 0, 0, 0.28) 38%, rgba(0, 0, 0, 0.62) 78%, #000000 100%);
+    }
+
+    .hero-inner {
+      position: relative;
+      z-index: 3;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 104px 24px 36px;
+      max-width: 1020px;
+      width: 100%;
+      min-width: 0;
+      margin: 0 auto;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      padding: 8px 15px;
+      margin-bottom: 24px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: linear-gradient(90deg, rgba(46, 46, 52, 0.72) 0%, rgba(16, 16, 19, 0.82) 100%);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: #f4f4f5;
+      font-size: 12.5px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+      transition: border-color 0.25s ease, background 0.25s ease;
+    }
+
+    .badge:hover {
+      border-color: rgba(232, 80, 26, 0.65);
+      background: linear-gradient(90deg, rgba(58, 42, 36, 0.78) 0%, rgba(18, 16, 17, 0.88) 100%);
+    }
+
+    .badge-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 8px rgba(34, 197, 94, 0.75);
+      flex-shrink: 0;
+    }
+
+    .badge-sep {
+      width: 1px;
+      height: 11px;
+      background: rgba(255, 255, 255, 0.22);
+    }
+
+    .badge-sub {
+      color: #b4b4bc;
+    }
+
+    .hero h1 {
+      font-size: clamp(34px, 5vw, 68px);
+      font-weight: 500;
+      line-height: 1.05;
+      letter-spacing: -0.045em;
+      color: #ffffff;
+      text-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+      max-width: 100%;
+    }
+
+    .headline-line {
+      display: block;
+      overflow: hidden;
+      padding: 0.04em 0.06em 0.1em;
+    }
+
+    .hero h1 em {
+      font-family: var(--font-serif);
+      font-style: italic;
+      font-weight: 400;
+      font-size: 1.1em;
+      letter-spacing: -0.025em;
+      color: #c2c2ca;
+      padding-right: 0.05em;
+    }
+
+    .lede {
+      margin-top: 18px;
+      max-width: 560px;
+      font-size: clamp(14.5px, 1.25vw, 16.5px);
+      line-height: 1.58;
+      letter-spacing: -0.01em;
+      color: #c8c8d2;
+      text-shadow: 0 2px 20px rgba(0, 0, 0, 0.8);
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 28px;
+    }
+
+    .hero-channels {
+      margin-top: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px 16px;
+      font-size: 12.5px;
+      color: #8c8c96;
+    }
+
+    .hero-channels a {
+      color: #b4b4bc;
+      transition: color 0.2s ease;
+    }
+
+    .hero-channels a:hover { color: #ffffff; }
+
+    .hero-channels .dot-sep {
+      width: 3px;
+      height: 3px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.24);
+    }
+
+    /* Bottom 3-stat strip */
+    .hero-stats {
+      position: relative;
+      z-index: 3;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 20px;
-      padding: 18px 0;
-      border-bottom: 1px solid var(--border);
+      max-width: 1180px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 18px 24px max(28px, env(safe-area-inset-bottom));
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
     }
 
-    .brand {
+    .stat {
       display: inline-flex;
       align-items: center;
-      gap: 10px;
-      font-weight: 700;
-      font-size: 1.05rem;
+      gap: 12px;
+      font-size: 13.5px;
       letter-spacing: -0.01em;
-      color: var(--text);
-    }
-    .brand:hover { text-decoration: none; }
-    .brand img { width: 28px; height: 28px; border-radius: 3px; border: 1px solid var(--border); }
-
-    .header-right {
-      display: flex;
-      align-items: center;
-      gap: 18px;
-      flex-wrap: wrap;
+      color: #c8c8d0;
+      font-variant-numeric: tabular-nums;
     }
 
-    nav {
-      display: flex;
-      align-items: center;
-      gap: 18px;
-      font-size: 0.9rem;
-    }
-    nav a { color: var(--secondary); font-weight: 500; }
-    nav a:hover { color: var(--text); text-decoration: none; }
-
-    .theme-toggle {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      padding: 6px 10px;
-      border-radius: 3px;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--secondary);
-      font: inherit;
-      font-size: 0.82rem;
+    .stat strong {
+      color: #ffffff;
       font-weight: 600;
-      cursor: pointer;
-      transition: border-color 0.15s, color 0.15s, background-color 0.15s;
-    }
-    .theme-toggle:hover {
-      border-color: var(--border-strong);
-      color: var(--text);
-      background: var(--elevated);
     }
 
-    /* Asymmetric Split Hero */
-    .hero {
+    .stat-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 7px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.05);
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-      gap: 40px;
-      align-items: center;
-      padding: 52px 0 40px;
+      place-items: center;
+      flex-shrink: 0;
+      color: #f4f4f5;
     }
 
-    .hero-copy h1 {
-      font-size: clamp(2rem, 3.8vw, 2.95rem);
-      line-height: 1.12;
-      letter-spacing: -0.025em;
-      font-weight: 700;
-      margin-bottom: 16px;
+    .stat-icon svg { width: 16px; height: 16px; }
+
+    /* =====================================================================
+       Entrance Motion (resting opacity = 1 so JS failures never hide UI)
+       ===================================================================== */
+    .appear {
+      opacity: 1;
+      animation-duration: 0.9s;
+      animation-fill-mode: both;
+      animation-timing-function: var(--ease-out);
+      animation-delay: var(--d, 0.06s);
     }
 
-    .lead {
-      color: var(--secondary);
-      font-size: 1.02rem;
-      line-height: 1.6;
-      max-width: 52ch;
-      margin-bottom: 24px;
+    .appear--scale { animation-name: in-scale; }
+    .appear--soft { animation-name: in-soft; }
+    .appear--mask { animation-name: in-mask; }
+
+    .appear.is-in {
+      animation: none;
+      opacity: 1;
+      transform: none;
     }
 
-    .cta-row {
+    @keyframes in-scale {
+      from { opacity: 0; transform: scale(0.92); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    @keyframes in-soft {
+      from { opacity: 0; transform: translateY(16px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes in-mask {
+      from { opacity: 0; transform: translateY(42%); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* =====================================================================
+       Sections
+       ===================================================================== */
+    .section {
+      padding: 96px 0;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .eyebrow {
+      display: inline-block;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.16em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 14px;
+    }
+
+    .section-head {
       display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
       flex-wrap: wrap;
-      gap: 10px;
-      margin-bottom: 18px;
+      margin-bottom: 40px;
     }
 
-    .btn {
+    .section-head h2 {
+      font-size: clamp(28px, 3.8vw, 44px);
+      font-weight: 500;
+      line-height: 1.08;
+      letter-spacing: -0.035em;
+    }
+
+    .section-note {
+      max-width: 440px;
+      color: var(--muted);
+      font-size: 15px;
+      line-height: 1.6;
+    }
+
+    /* =====================================================================
+       Manifesto + Showcase
+       ===================================================================== */
+    .manifesto {
+      max-width: 880px;
+      margin: 0 auto 64px;
+      text-align: center;
+      font-size: clamp(26px, 3.6vw, 48px);
+      font-weight: 500;
+      line-height: 1.24;
+      letter-spacing: -0.035em;
+    }
+
+    .manifesto .w {
+      color: #4f4f58;
+      transition: color 0.35s ease;
+    }
+
+    .manifesto .w.is-lit {
+      color: #ffffff;
+    }
+
+    .stage-frame {
+      border-radius: 16px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(10, 10, 13, 0.96) 100%);
+      overflow: hidden;
+      box-shadow: 0 32px 80px rgba(0, 0, 0, 0.72);
+    }
+
+    .stage-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.06em;
+      color: #9a9a9a;
+    }
+
+    .stage-bar-left {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 10px 16px;
-      border-radius: 3px;
-      font-weight: 600;
-      font-size: 0.9rem;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      transition: border-color 0.15s, background-color 0.15s;
-    }
-    .btn:hover {
-      border-color: var(--border-strong);
-      background: var(--elevated);
-      text-decoration: none;
-    }
-    .btn-primary {
-      background: var(--text);
-      color: var(--bg);
-      border-color: var(--text);
-    }
-    .btn-primary:hover {
-      opacity: 0.9;
-      background: var(--text);
-      border-color: var(--text);
     }
 
-    .release-meta {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px 14px;
-      font-size: 0.84rem;
-      color: var(--muted);
-      padding-top: 14px;
-      border-top: 1px solid var(--border);
-    }
-    .release-led {
-      display: inline-block;
-      width: 6px;
-      height: 6px;
+    .stage-dot {
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
       background: var(--accent);
-      flex-shrink: 0;
     }
-    #version-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      color: var(--text);
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-    }
-    .release-meta a { color: var(--secondary); }
-    .release-meta a:hover { color: var(--text); }
 
-    .preview-frame {
-      border-radius: 4px;
-      overflow: hidden;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      box-shadow: var(--shadow);
-    }
-    .preview-frame img {
+    .stage-frame img {
       display: block;
       width: 100%;
       height: auto;
     }
 
-    /* Telemetry Spec Strip */
-    .spec-strip {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      border-top: 1px solid var(--border);
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 12px;
-    }
-    .spec-cell {
-      padding: 18px 20px;
-      border-right: 1px solid var(--border);
-    }
-    .spec-cell:first-child { padding-left: 0; }
-    .spec-cell:last-child { border-right: none; padding-right: 0; }
-    .spec-label {
-      display: block;
-      font-size: 0.74rem;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--muted);
-      margin-bottom: 4px;
-    }
-    .spec-value {
-      display: block;
-      font-size: 1.05rem;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      color: var(--text);
-    }
-
-    /* Sections */
-    section.block {
-      padding: 44px 0;
-      border-bottom: 1px solid var(--border);
-    }
-    section.block:last-of-type { border-bottom: none; }
-
-    .section-head {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 12px;
-      margin-bottom: 24px;
-    }
-    .section-eyebrow {
-      display: block;
-      font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
-      font-size: 0.72rem;
-      font-weight: 600;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--muted);
-      margin-bottom: 6px;
-    }
-    h2 {
-      font-size: 1.45rem;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      line-height: 1.25;
-    }
-    .section-note {
-      font-size: 0.9rem;
-      color: var(--secondary);
-      max-width: 60ch;
-    }
-
-    /* Asymmetric Capabilities */
-    .caps-layout {
-      display: grid;
-      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-      gap: 40px;
-      align-items: start;
-    }
-    .caps-primary {
-      display: grid;
-      gap: 16px;
-    }
-    .cap-feature {
-      background: var(--surface);
+    /* Comparison table */
+    .compare-grid {
+      margin-top: 28px;
       border: 1px solid var(--border);
-      border-left: 3px solid var(--accent);
-      border-radius: 3px;
-      padding: 20px 22px;
-    }
-    .cap-feature h3 {
-      font-size: 1.04rem;
-      font-weight: 600;
-      margin-bottom: 6px;
-    }
-    .cap-feature p {
-      font-size: 0.9rem;
-      color: var(--secondary);
-    }
-    .caps-list {
-      border-top: 1px solid var(--border);
-    }
-    .cap-row {
-      display: grid;
-      grid-template-columns: 36px minmax(0, 1fr);
-      gap: 12px;
-      padding: 16px 0;
-      border-bottom: 1px solid var(--border);
-    }
-    .cap-index {
-      font-size: 0.8rem;
-      font-weight: 600;
-      color: var(--muted);
-      font-variant-numeric: tabular-nums;
-      padding-top: 2px;
-    }
-    .cap-row h3 {
-      font-size: 0.96rem;
-      font-weight: 600;
-      margin-bottom: 4px;
-    }
-    .cap-row p {
-      font-size: 0.88rem;
-      color: var(--secondary);
-    }
-
-    /* Interactive Widget Workbench */
-    .demo {
-      display: grid;
-      grid-template-columns: minmax(0, 1.5fr) minmax(240px, 0.75fr);
-      gap: 18px;
-    }
-    .demo-screen {
-      position: relative;
-      min-height: 290px;
+      border-radius: 12px;
       overflow: hidden;
-      border-radius: 4px;
+      background: var(--surface);
+    }
+
+    .compare-row {
+      display: grid;
+      grid-template-columns: 1.1fr 1.2fr 1.1fr;
+      gap: 16px;
+      padding: 16px 22px;
+      align-items: center;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      font-size: 14px;
+    }
+
+    .compare-row:last-child { border-bottom: none; }
+
+    .compare-head {
+      background: rgba(255, 255, 255, 0.03);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .compare-metric { font-weight: 500; color: #e4e4e7; }
+    .compare-bloat { color: #7e7e88; }
+    .compare-battray { color: #ffffff; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; }
+    .compare-battray .ok-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
+
+    /* =====================================================================
+       Interactive Live Taskbar Workbench
+       ===================================================================== */
+    .workbench {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
       border: 1px solid var(--border);
-      background-color: var(--desk-bg);
+      border-radius: 16px;
+      overflow: hidden;
+      background: var(--surface);
+    }
+
+    .wb-canvas {
+      position: relative;
+      min-height: 360px;
+      padding: 28px;
+      display: grid;
+      background-color: #08080b;
       background-image:
-        linear-gradient(to right, var(--desk-grid) 1px, transparent 1px),
-        linear-gradient(to bottom, var(--desk-grid) 1px, transparent 1px);
-      background-size: 28px 28px;
-    }
-    .demo-dock {
-      position: absolute;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 7px;
-      border: 1px solid var(--border-strong);
-      border-radius: 4px;
-      background: var(--dock-bg);
-      box-shadow: var(--shadow);
-      max-width: calc(100% - 20px);
-    }
-    .demo-dock[data-edge="bottom"] { bottom: 12px; left: 50%; transform: translateX(-50%); }
-    .demo-dock[data-edge="top"] { top: 12px; left: 50%; transform: translateX(-50%); }
-    .demo-dock[data-edge="left"] { left: 12px; top: 50%; transform: translateY(-50%); flex-direction: column; }
-    .demo-dock[data-edge="right"] { right: 12px; top: 50%; transform: translateY(-50%); flex-direction: column; }
-
-    .demo-chip {
-      width: 126px;
-      padding: 7px 9px;
-      border: 1px solid var(--border);
-      border-left: 2px solid var(--accent);
-      background: var(--surface);
-      border-radius: 3px;
-      font-size: 0.76rem;
-      color: var(--secondary);
-    }
-    .demo-chip-row {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 6px;
-    }
-    .demo-chip strong {
-      font-size: 0.88rem;
-      font-variant-numeric: tabular-nums;
-      color: var(--text);
-    }
-    .demo-meter {
-      display: grid;
-      grid-template-columns: repeat(12, 1fr);
-      gap: 2px;
-      margin-top: 7px;
-      height: 5px;
-    }
-    .demo-seg {
-      display: block;
-      background: var(--elevated);
-      border-radius: 1px;
-      transition: background-color 150ms;
-    }
-    .demo-seg.is-lit { background: var(--green); }
-    .demo-chip[data-state="low"] { border-left-color: var(--red); }
-    .demo-chip[data-state="low"] .demo-seg.is-lit { background: var(--red); }
-    .demo-chip[data-state="low"] strong { color: var(--red); }
-    .demo-chip[data-state="charging"] { border-left-color: var(--accent); }
-    .demo-chip[data-state="charging"] .demo-seg.is-lit { background: var(--accent); }
-    .demo-chip[data-state="charging"] strong { color: var(--accent); }
-    .demo-chip[data-state="sleeping"] { opacity: 0.52; border-left-color: var(--border-strong); }
-
-    .demo-controls {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 3px;
-      padding: 18px;
-      display: grid;
-      gap: 14px;
-      align-content: start;
-    }
-    .demo-controls label {
-      display: grid;
-      gap: 5px;
-      font-size: 0.84rem;
-      font-weight: 600;
-      color: var(--secondary);
-    }
-    .demo-controls select {
-      width: 100%;
-      font: inherit;
-      font-size: 0.88rem;
-      padding: 7px 9px;
-      border: 1px solid var(--border);
-      color: var(--text);
-      background: var(--bg);
-      border-radius: 3px;
-    }
-    .demo-controls input[type="range"] {
-      width: 100%;
-      accent-color: var(--accent);
-    }
-    .demo-status {
-      font-size: 0.82rem;
-      color: var(--muted);
-      font-variant-numeric: tabular-nums;
-      padding-top: 10px;
-      border-top: 1px solid var(--border);
+        radial-gradient(circle at 50% 45%, rgba(232, 80, 26, 0.1) 0%, rgba(0, 0, 0, 0) 62%),
+        linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+      background-size: 100% 100%, 32px 32px, 32px 32px;
     }
 
-    /* Compatibility Directory */
-    .compat-bar {
+    .wb-dock {
       display: flex;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(14, 14, 18, 0.94);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+      place-self: end center;
       flex-wrap: wrap;
-      align-items: center;
-      gap: 10px;
-      margin-bottom: 12px;
+      justify-content: center;
     }
-    .compat-search {
-      flex: 1 1 280px;
-      padding: 9px 12px;
-      border-radius: 3px;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      font: inherit;
-      font-size: 0.9rem;
-      outline: none;
-      transition: border-color 0.15s;
-    }
-    .compat-search:focus { border-color: var(--accent); }
-    .compat-filters { display: flex; flex-wrap: wrap; gap: 6px; }
-    .compat-pill {
-      padding: 6px 10px;
-      border-radius: 3px;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--secondary);
-      font: inherit;
-      font-size: 0.82rem;
-      font-weight: 600;
-      cursor: pointer;
-      transition: border-color 0.15s, color 0.15s, background-color 0.15s;
-    }
-    .compat-pill:hover { border-color: var(--border-strong); color: var(--text); }
-    .compat-pill[aria-pressed="true"] {
-      background: var(--text);
-      border-color: var(--text);
-      color: var(--bg);
-    }
-    .compat-meta {
-      font-size: 0.82rem;
-      color: var(--muted);
-      margin-bottom: 14px;
-      font-variant-numeric: tabular-nums;
-    }
-    .compat-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-      gap: 10px;
-    }
-    .compat-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 3px;
-      padding: 13px 15px;
-      display: grid;
-      gap: 6px;
-    }
-    .compat-card h3 { font-size: 0.94rem; font-weight: 600; margin: 0; }
-    .compat-card p { font-size: 0.83rem; color: var(--secondary); margin: 0; line-height: 1.45; }
-    .compat-badges { display: flex; flex-wrap: wrap; gap: 4px; }
-    .compat-badge {
-      font-size: 0.72rem;
-      font-weight: 600;
-      padding: 2px 6px;
-      border-radius: 2px;
-      border: 1px solid var(--border);
-      background: var(--elevated);
-      color: var(--secondary);
-    }
-    .compat-badge.cat {
-      color: var(--text);
-      border-color: var(--border-strong);
-      background: transparent;
-    }
-    .compat-empty {
-      grid-column: 1 / -1;
-      background: var(--surface);
-      border: 1px dashed var(--border-strong);
-      border-radius: 3px;
-      padding: 20px;
-      display: grid;
-      gap: 10px;
-      justify-items: start;
-    }
-    .compat-empty p { color: var(--secondary); font-size: 0.88rem; margin: 0; }
 
-    /* Live refresh button & AirPods readout */
-    .demo-toolbar {
+    .wb-dock[data-edge="top"] { place-self: start center; }
+    .wb-dock[data-edge="left"] { place-self: center start; flex-direction: column; }
+    .wb-dock[data-edge="right"] { place-self: center end; flex-direction: column; }
+
+    .wb-chip {
+      min-width: 178px;
+      padding: 10px 13px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.035);
+      transition: opacity 0.2s ease, border-color 0.2s ease;
+    }
+
+    .wb-chip-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 10px;
-      font-size: 0.78rem;
-      color: var(--muted);
+      gap: 14px;
+      font-size: 13px;
+      margin-bottom: 8px;
     }
-    .demo-refresh {
+
+    .wb-chip-name {
+      font-weight: 500;
+      color: #f4f4f5;
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
-      border: 1px solid var(--border-strong);
-      border-radius: 3px;
-      background: var(--elevated);
-      color: var(--text);
-      font: inherit;
-      font-size: 0.78rem;
-      font-weight: 600;
-      cursor: pointer;
     }
-    .demo-refresh:hover { border-color: var(--accent); }
-    .demo-refresh svg { width: 14px; height: 14px; display: block; }
-    .demo-refresh.is-busy svg { animation: demo-spin 0.9s linear infinite; color: var(--accent); }
-    @keyframes demo-spin { to { transform: rotate(360deg); } }
-    .demo-parts {
-      display: flex;
-      gap: 8px;
-      font-size: 0.72rem;
-      color: var(--secondary);
+
+    .wb-chip-val {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      color: #ffffff;
       font-variant-numeric: tabular-nums;
     }
 
-    /* Recipe gallery */
-    .recipe-tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      margin-bottom: 12px;
+    .wb-meter {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 3px;
     }
-    .recipe-head {
+
+    .wb-seg {
+      height: 8px;
+      border-radius: 1.5px;
+      background: rgba(255, 255, 255, 0.1);
+      transition: background 0.18s ease;
+    }
+
+    .wb-seg.is-lit { background: var(--green); }
+    .wb-chip[data-state="mid"] .wb-seg.is-lit { background: var(--amber); }
+    .wb-chip[data-state="low"] .wb-seg.is-lit { background: var(--red); }
+    .wb-chip[data-state="charging"] .wb-seg.is-lit { background: var(--accent); }
+    .wb-chip[data-state="sleeping"] { opacity: 0.55; }
+    .wb-chip[data-state="sleeping"] .wb-seg.is-lit { background: #71717a; }
+
+    .wb-ring-wrap {
+      display: none;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .wb-dock[data-style="ring"] .wb-meter { display: none; }
+    .wb-dock[data-style="ring"] .wb-chip-top { margin-bottom: 6px; }
+    .wb-dock[data-style="ring"] .wb-ring-wrap { display: flex; }
+
+    .wb-ring-svg { width: 38px; height: 38px; transform: rotate(-90deg); flex-shrink: 0; }
+    .wb-ring-track { stroke: rgba(255, 255, 255, 0.14); fill: none; stroke-width: 3.5; }
+    .wb-ring-fill {
+      stroke: var(--green);
+      fill: none;
+      stroke-width: 3.5;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 0.25s ease, stroke 0.25s ease;
+    }
+
+    .wb-chip[data-state="mid"] .wb-ring-fill { stroke: var(--amber); }
+    .wb-chip[data-state="low"] .wb-ring-fill { stroke: var(--red); }
+    .wb-chip[data-state="charging"] .wb-ring-fill { stroke: var(--accent); }
+    .wb-chip[data-state="sleeping"] .wb-ring-fill { stroke: #71717a; }
+
+    .wb-ring-meta {
+      font-size: 12px;
+      color: #a1a1aa;
+      line-height: 1.35;
+    }
+
+    .wb-parts {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: #a1a1aa;
+    }
+
+    .wb-controls {
+      padding: 26px;
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      background: #0c0c10;
+    }
+
+    .wb-toolbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      margin-bottom: 10px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
     }
-    .recipe-head h3 { margin: 0; }
-    .copy-btn {
-      padding: 4px 10px;
-      border: 1px solid var(--border-strong);
-      border-radius: 3px;
-      background: var(--elevated);
-      color: var(--text);
-      font: inherit;
-      font-size: 0.78rem;
-      font-weight: 600;
+
+    .wb-toolbar span {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+
+    .wb-refresh {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.05);
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 0.2s ease, background 0.2s ease;
+    }
+
+    .wb-refresh:hover { border-color: rgba(255, 255, 255, 0.36); background: rgba(255, 255, 255, 0.1); }
+    .wb-refresh svg { width: 14px; height: 14px; }
+    .wb-refresh.is-busy svg { animation: spin 0.75s linear infinite; }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .wb-field {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 13px;
+      color: #d4d4d8;
+    }
+
+    .wb-field-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .wb-field input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
       cursor: pointer;
     }
-    .copy-btn:hover { border-color: var(--accent); }
 
-    /* Install & Diagnostics */
+    .wb-field select {
+      height: 38px;
+      padding: 0 12px;
+      border-radius: 7px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: #141419;
+      color: #ffffff;
+      font: inherit;
+      font-size: 13.5px;
+      cursor: pointer;
+    }
+
+    .wb-seg-group {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+
+    .wb-seg-btn {
+      height: 36px;
+      border-radius: 7px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.03);
+      color: #a1a1aa;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .wb-seg-btn[aria-pressed="true"] {
+      background: #ffffff;
+      color: #09090b;
+      border-color: #ffffff;
+    }
+
+    .wb-status {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #9a9a9a;
+    }
+
+    /* =====================================================================
+       Capabilities Grid (2x2 clean glass cards)
+       ===================================================================== */
+    .caps-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .cap-card {
+      padding: 28px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.035) 0%, rgba(10, 10, 13, 0.96) 100%);
+      transition: border-color 0.25s ease, transform 0.25s ease;
+    }
+
+    .cap-card:hover {
+      border-color: rgba(255, 255, 255, 0.24);
+      transform: translateY(-2px);
+    }
+
+    .cap-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(232, 80, 26, 0.1);
+      color: #ff7a4a;
+      display: grid;
+      place-items: center;
+      margin-bottom: 18px;
+    }
+
+    .cap-icon svg { width: 18px; height: 18px; }
+
+    .cap-card h3 {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+    }
+
+    .cap-card p {
+      color: var(--muted);
+      font-size: 14.5px;
+      line-height: 1.6;
+    }
+
+    /* =====================================================================
+       Compatibility Finder
+       ===================================================================== */
+    .compat-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+
+    .compat-search {
+      flex: 1 1 260px;
+      height: 42px;
+      padding: 0 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: #ffffff;
+      font: inherit;
+      font-size: 14px;
+      transition: border-color 0.2s ease;
+    }
+
+    .compat-search::placeholder { color: #6e6e78; }
+    .compat-search:focus { border-color: var(--accent); outline: none; }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .pill {
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.03);
+      color: #b4b4bc;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
+    }
+
+    .pill:hover { border-color: rgba(255, 255, 255, 0.3); color: #ffffff; }
+    .pill[aria-pressed="true"] {
+      background: #ffffff;
+      color: #09090b;
+      border-color: #ffffff;
+    }
+
+    .compat-meta {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #8c8c96;
+      margin-bottom: 18px;
+    }
+
+    .compat-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .compat-card {
+      padding: 18px;
+      border-radius: 11px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .compat-card h3 {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+
+    .compat-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .compat-badge {
+      padding: 2px 7px;
+      border-radius: 4px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.04);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: #a1a1aa;
+    }
+
+    .compat-badge.cat {
+      border-color: rgba(232, 80, 26, 0.35);
+      background: rgba(232, 80, 26, 0.12);
+      color: #ff8c61;
+    }
+
+    .compat-card p {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    .compat-empty {
+      grid-column: 1 / -1;
+      padding: 28px;
+      border-radius: 12px;
+      border: 1px dashed rgba(255, 255, 255, 0.2);
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+      color: var(--muted);
+    }
+
+    /* =====================================================================
+       Custom Device Recipes
+       ===================================================================== */
+    .recipe-panel {
+      margin-top: 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      overflow: hidden;
+    }
+
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    .code-head h3 {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: #e4e4e7;
+    }
+
+    .copy-btn {
+      padding: 5px 11px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.05);
+      color: #e4e4e7;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.2s ease;
+    }
+
+    .copy-btn:hover { border-color: rgba(255, 255, 255, 0.4); background: rgba(255, 255, 255, 0.1); }
+
+    pre {
+      padding: 18px;
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: #d4d4d8;
+      overflow-x: auto;
+      background: #060608;
+    }
+
+    /* =====================================================================
+       Closing CTA & Install
+       ===================================================================== */
+    .cta-card {
+      position: relative;
+      overflow: hidden;
+      padding: 64px 32px;
+      border-radius: 20px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background:
+        radial-gradient(640px circle at 50% 0%, rgba(232, 80, 26, 0.22), transparent 68%),
+        #09090c;
+      text-align: center;
+      margin-bottom: 24px;
+    }
+
+    .cta-card h2 {
+      font-size: clamp(32px, 4.8vw, 56px);
+      font-weight: 500;
+      line-height: 1.06;
+      letter-spacing: -0.04em;
+      margin-bottom: 14px;
+    }
+
+    .cta-card h2 em {
+      font-family: var(--font-serif);
+      font-style: italic;
+      font-weight: 400;
+      color: #b4b4bc;
+    }
+
+    .cta-card p {
+      max-width: 500px;
+      margin: 0 auto 28px;
+      color: #a1a1aa;
+      font-size: 15.5px;
+    }
+
     .install-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 16px;
-      margin-bottom: 18px;
     }
-    .panel {
+
+    .request-strip {
+      margin-top: 16px;
+      padding: 22px 24px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 3px;
-      padding: 18px 20px;
-    }
-    .panel h3 {
-      font-size: 0.96rem;
-      font-weight: 600;
-      margin-bottom: 10px;
-    }
-    pre {
-      background: var(--code-bg);
-      border: 1px solid var(--border);
-      border-radius: 3px;
-      padding: 12px 14px;
-      overflow-x: auto;
-      font-size: 0.84rem;
-      line-height: 1.5;
-      color: var(--text);
-    }
-    .request-band {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-left: 3px solid var(--accent);
-      border-radius: 3px;
-      padding: 20px 22px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
     }
-    .request-band h3 { font-size: 1rem; font-weight: 600; margin-bottom: 4px; }
-    .request-band p { font-size: 0.88rem; color: var(--secondary); max-width: 60ch; }
-    .request-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    .request-strip h3 { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
+    .request-strip p { font-size: 13.5px; color: var(--muted); max-width: 560px; }
 
     /* Footer */
     footer {
-      border-top: 1px solid var(--border);
-      padding: 24px 0 36px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 28px 0 40px;
       display: flex;
       flex-wrap: wrap;
+      align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      color: var(--muted);
-      font-size: 0.84rem;
+      gap: 14px;
+      font-size: 13px;
+      color: #7e7e88;
     }
-    footer a { color: var(--secondary); }
-    footer a:hover { color: var(--text); }
+
+    footer a { color: #b4b4bc; transition: color 0.2s ease; }
+    footer a:hover { color: #ffffff; }
+
+    /* =====================================================================
+       Responsive
+       ===================================================================== */
+    @media (max-width: 1024px) {
+      .compat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
 
     @media (max-width: 900px) {
-      .hero { grid-template-columns: 1fr; padding: 36px 0 28px; gap: 28px; }
-      .caps-layout { grid-template-columns: 1fr; gap: 28px; }
-      .spec-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .spec-cell { border-bottom: 1px solid var(--border); padding: 14px 12px; }
-      .spec-cell:first-child { padding-left: 12px; }
-      .spec-cell:nth-child(2n) { border-right: none; }
-      .spec-cell:nth-last-child(-n+2) { border-bottom: none; }
-    }
-    @media (max-width: 650px) {
-      .demo { grid-template-columns: 1fr; }
-      .demo-screen { min-height: 240px; }
+      .header {
+        grid-template-columns: 1fr auto auto;
+        padding: 14px 18px;
+        gap: 10px;
+      }
+
+      .nav {
+        position: fixed;
+        inset: 0;
+        z-index: 70;
+        flex-direction: column;
+        justify-content: center;
+        gap: 12px;
+        padding: 96px 24px 36px;
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transition: opacity 0.28s ease, visibility 0.28s ease;
+      }
+
+      body.menu-open .nav {
+        opacity: 1;
+        visibility: visible;
+        pointer-events: auto;
+      }
+
+      .nav a {
+        width: 100%;
+        max-width: 340px;
+        height: 54px;
+        justify-content: center;
+        font-size: 18px;
+        border-radius: 10px;
+      }
+
+      .menu-backdrop { display: block; }
+      .burger { display: grid; }
+      .header-actions .icon-btn { display: none; }
+      .header-cta { height: 40px; padding: 0 13px; font-size: 13px; }
+
+      .hero-inner { padding: 108px 20px 28px; }
+
+      .hero-stats {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 12px;
+        padding: 18px 20px 26px;
+      }
+
+      .workbench { grid-template-columns: 1fr; }
+      .wb-controls { border-left: none; border-top: 1px solid var(--border); }
+      .caps-grid { grid-template-columns: 1fr; }
       .install-grid { grid-template-columns: 1fr; }
-      header { flex-wrap: wrap; gap: 12px; }
-      nav { flex-wrap: wrap; gap: 12px; }
+      .compare-row { grid-template-columns: 1fr; gap: 4px; padding: 14px 16px; }
+      .compare-head { display: none; }
+      .compare-bloat::before { content: "Vendor suites: "; color: #5c5c66; font-size: 12px; }
+      .section { padding: 68px 0; }
     }
+
+    @media (max-width: 600px) {
+      .header { padding: 12px 14px; gap: 8px; }
+      .logo { font-size: 14.5px; gap: 8px; min-width: 0; }
+      .logo-suffix { display: none; }
+      .header-cta { height: 38px; padding: 0 11px; font-size: 12.5px; }
+      .burger { width: 40px; height: 40px; }
+      .hero-inner { padding: 92px 16px 24px; }
+      .hero h1 { font-size: clamp(29px, 8.6vw, 36px); line-height: 1.08; letter-spacing: -0.035em; }
+      .headline-line { padding: 0.03em 0 0.08em; }
+      .headline-line > span { display: inline !important; }
+      .hero-actions { width: 100%; flex-direction: column; }
+      .hero-actions .btn { width: 100%; }
+      .hero-channels { gap: 6px 10px; font-size: 12px; }
+      .stat { font-size: 12.5px; gap: 10px; }
+      .compat-grid { grid-template-columns: 1fr; }
+      .cta-card { padding: 48px 20px; }
+      .badge { padding: 6px 11px; font-size: 11px; gap: 7px; max-width: 100%; flex-wrap: wrap; justify-content: center; }
+      .wb-canvas { min-height: 290px; padding: 18px; }
+    }
+
     @media (prefers-reduced-motion: reduce) {
-      .demo-seg, .btn, .compat-pill, .compat-search, .theme-toggle { transition: none; }
+      *, *::before, *::after {
+        transition: none !important;
+        animation: none !important;
+      }
+      .appear, .hero-video { opacity: 1 !important; transform: none !important; }
+      .manifesto .w { color: #ffffff !important; }
     }
   </style>
 </head>
-<body>
-  <div class="container">
-    <header>
-      <a class="brand" href="./">
-        <img src="./icon.png" alt="BatTray icon" />
-        <span>BatTray</span>
+<body style="background:#000;color:#fff">
+  <div class="grain" aria-hidden="true"></div>
+  <div class="menu-backdrop" id="menu-backdrop" aria-hidden="true"></div>
+
+  <header class="header" id="site-header">
+    <a class="logo appear appear--scale" style="--d:0.06s" href="#top" aria-label="BatTray home">
+      <img src="./icon.png" alt="BatTray logo" />
+      <span>BatTray<span class="logo-suffix">.exe</span></span>
+    </a>
+
+    <nav class="nav" id="site-nav" aria-label="Primary">
+      <a class="appear appear--scale" style="--d:0.12s" href="#showcase">Showcase</a>
+      <a class="appear appear--soft" style="--d:0.18s" href="#demo">Live Demo</a>
+      <a class="appear appear--scale" style="--d:0.24s" href="#devices">Devices</a>
+      <a class="appear appear--soft" style="--d:0.30s" href="#install">Install</a>
+    </nav>
+
+    <div class="header-actions">
+      <a class="icon-btn appear appear--scale" style="--d:0.22s" href="https://github.com/MertBak/battray" aria-label="GitHub repository">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2.1c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+        </svg>
       </a>
-      <div class="header-right">
-        <nav aria-label="Primary">
-          <a href="#features">Capabilities</a>
-          <a href="#demo">Demo</a>
-          <a href="#devices">Devices</a>
-          <a href="#install">Install</a>
-          <a href="https://github.com/MertBak/battray">GitHub</a>
-        </nav>
-        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Toggle color theme">Theme</button>
+      <a class="btn btn-solid header-cta appear appear--scale" style="--d:0.28s" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download Free</a>
+    </div>
+
+    <button class="burger" id="burger" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Open menu">
+      <span class="burger-lines" aria-hidden="true"><span></span><span></span><span></span></span>
+    </button>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero" aria-label="BatTray overview">
+      <div class="hero-fallback" aria-hidden="true"></div>
+      <video
+        class="hero-video"
+        id="hero-video"
+        autoplay
+        muted
+        loop
+        playsinline
+        preload="auto"
+        aria-hidden="true"
+        src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20261021_005636_b3cfb8b5-d8a7-4627-b543-4194e24ab5b7.mp4"
+      ></video>
+      <div class="hero-scrim" aria-hidden="true"></div>
+
+      <div class="hero-inner">
+        <a id="dl-release" class="badge appear appear--scale" style="--d:0.14s" href="https://github.com/MertBak/battray/releases/latest">
+          <span class="badge-dot" aria-hidden="true"></span>
+          <span id="version-badge">Latest Release: v2.30.0</span>
+          <span class="badge-sep" aria-hidden="true"></span>
+          <span class="badge-sub">32.8k+ Downloads ↗</span>
+        </a>
+
+        <h1>
+          <span class="headline-line"><span class="appear appear--mask" style="--d:0.26s;display:inline-block">Every wireless battery,</span></span>
+          <span class="headline-line"><span class="appear appear--mask" style="--d:0.38s;display:inline-block"><em>effortlessly</em> on your taskbar.</span></span>
+        </h1>
+
+        <p class="lede appear appear--soft" style="--d:0.52s">
+          Replace 800 MB of vendor bloat with a ~1 MB pure Rust + Win32 widget. 11+ brands, AirPods, and controllers — 0% idle CPU.
+        </p>
+
+        <div class="hero-actions appear appear--soft" style="--d:0.64s">
+          <a id="dl-setup" class="btn btn-solid btn-hero" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M2 4.5 10.5 3.3v8.2H2V4.5Zm9.5-1.3L22 1.7v9.8H11.5V3.2ZM2 12.5h8.5v8.2L2 19.5v-7Zm9.5 0H22v9.8l-10.5-1.5v-8.3Z" />
+            </svg>
+            Download for Windows
+          </a>
+          <a class="btn btn-ghost btn-hero" href="#demo">
+            Try live widget
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12h14M13 6l6 6-6 6" />
+            </svg>
+          </a>
+        </div>
+
+        <div class="hero-channels appear appear--soft" style="--d:0.74s">
+          <a id="dl-portable" href="https://github.com/MertBak/battray/releases/latest/download/battray.exe">Portable .exe</a>
+          <span class="dot-sep" aria-hidden="true"></span>
+          <a id="dl-zip" href="https://github.com/MertBak/battray/releases/download/v2.30.0/battray-2.30.0-x64.zip">rustyfiles .zip</a>
+          <span class="dot-sep" aria-hidden="true"></span>
+          <a href="https://github.com/MertBak/battray">Source on GitHub</a>
+          <span class="dot-sep" aria-hidden="true"></span>
+          <span>MIT · Zero Telemetry</span>
+        </div>
       </div>
-    </header>
 
-    <main>
-      <section class="hero">
-        <div class="hero-copy">
-          <h1>Battery levels on your Windows taskbar.</h1>
-          <p class="lead">
-            A standalone Rust + Win32 taskbar widget and flyout for wireless mice, headsets, keyboards, controllers, and Bluetooth devices. No Electron, no WebView2, no vendor suites running in the background.
-          </p>
-          <div class="cta-row">
-            <a id="dl-setup" class="btn btn-primary" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download Installer (.exe)</a>
-            <a id="dl-portable" class="btn" href="https://github.com/MertBak/battray/releases/latest/download/battray.exe">Portable .exe</a>
-            <a id="dl-zip" class="btn" href="https://github.com/MertBak/battray/releases/download/v2.30.0/battray-2.30.0-x64.zip">rustyfiles .zip</a>
-          </div>
-          <div class="release-meta">
-            <span id="version-badge"><span class="release-led" aria-hidden="true"></span>Latest Release: v2.30.0</span>
-            <a id="dl-release" href="https://github.com/MertBak/battray/releases/latest">Release notes &amp; SHA-256</a>
-            <a href="https://github.com/MertBak/battray/blob/main/CHANGELOG.md">Changelog</a>
-            <a href="https://github.com/MertBak/battray/issues/new?template=device_request.yml">Request device</a>
-          </div>
+      <div class="hero-stats">
+        <div class="stat appear appear--soft" style="--d:0.78s">
+          <span class="stat-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+              <path d="M3.27 6.96 12 12.01l8.73-5.05M12 22.08V12" />
+            </svg>
+          </span>
+          <span><strong id="binary-size">~1.16 MiB</strong> standalone exe · zero Electron</span>
         </div>
-        <div class="preview-frame">
-          <img src="./preview.png" alt="BatTray Windows taskbar battery widget and flyout preview" />
+        <div class="stat appear appear--soft" style="--d:0.86s">
+          <span class="stat-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z" />
+            </svg>
+          </span>
+          <span><strong>0% idle CPU</strong> · ~2 MB private RAM</span>
         </div>
-      </section>
-
-      <div class="spec-strip" aria-label="Build specifications">
-        <div class="spec-cell">
-          <span class="spec-label">Binary</span>
-          <span class="spec-value" id="binary-size">~1.16 MiB</span>
-        </div>
-        <div class="spec-cell">
-          <span class="spec-label">Runtime</span>
-          <span class="spec-value">Rust + windows-sys</span>
-        </div>
-        <div class="spec-cell">
-          <span class="spec-label">Languages</span>
-          <span class="spec-value">11 built-in</span>
-        </div>
-        <div class="spec-cell">
-          <span class="spec-label">Updates</span>
-          <span class="spec-value">SHA-256 + RSA signed</span>
+        <div class="stat appear appear--soft" style="--d:0.94s">
+          <span class="stat-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+              <path d="m9 12 2 2 4-4" />
+            </svg>
+          </span>
+          <span><strong>32.8k+ downloads</strong> · SHA-256 + RSA signed</span>
         </div>
       </div>
+    </section>
 
-      <section id="features" class="block">
+    <!-- Section 2: Anti-Bloat Manifesto & Product Showcase -->
+    <section id="showcase" class="section">
+      <div class="container">
+        <p class="manifesto" id="manifesto">
+          Your wireless gear shouldn't need 800 MB of background bloat just to show a percentage. Pure Rust. Direct Win32 HID. Nothing else.
+        </p>
+
+        <div class="stage-frame">
+          <div class="stage-bar">
+            <span class="stage-bar-left"><span class="stage-dot" aria-hidden="true"></span>BatTray · Swiss Hardware Instrument UI</span>
+            <span>Windows 10 / 11 · 8×/4× Supersampled</span>
+          </div>
+          <img src="./preview.png" alt="BatTray dark flyout, settings panel, light context menu, and Windows taskbar battery widget" />
+        </div>
+
+        <div class="compare-grid" aria-label="Comparison with vendor suites">
+          <div class="compare-row compare-head">
+            <span>Metric</span>
+            <span>Vendor Suites (G HUB / Synapse / iCUE)</span>
+            <span>BatTray</span>
+          </div>
+          <div class="compare-row">
+            <span class="compare-metric">Install Size</span>
+            <span class="compare-bloat">500 MB – 2 GB+ per vendor</span>
+            <span class="compare-battray"><span class="ok-dot" aria-hidden="true"></span>~1.16 MiB single .exe</span>
+          </div>
+          <div class="compare-row">
+            <span class="compare-metric">Background RAM</span>
+            <span class="compare-bloat">250 – 800+ MB combined</span>
+            <span class="compare-battray"><span class="ok-dot" aria-hidden="true"></span>~2 MB private RAM</span>
+          </div>
+          <div class="compare-row">
+            <span class="compare-metric">Idle CPU / GPU</span>
+            <span class="compare-bloat">Electron / WebView2 background updaters</span>
+            <span class="compare-battray"><span class="ok-dot" aria-hidden="true"></span>0% idle CPU · 0% GPU</span>
+          </div>
+          <div class="compare-row">
+            <span class="compare-metric">Hardware Coverage</span>
+            <span class="compare-bloat">One vendor app per brand</span>
+            <span class="compare-battray"><span class="ok-dot" aria-hidden="true"></span>11+ brands, AirPods &amp; BLE GATT</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Interactive Live Taskbar Workbench -->
+    <section id="demo" class="section" aria-labelledby="demo-title">
+      <div class="container">
         <div class="section-head">
           <div>
-            <span class="section-eyebrow">01 // Capabilities</span>
-            <h2>Built as a native Windows tool</h2>
+            <span class="eyebrow">01 // Live Workbench</span>
+            <h2 id="demo-title">Test the taskbar widget.</h2>
           </div>
-          <p class="section-note">Direct Win32, GDI, DWM, HID, and Bluetooth APIs keep memory footprint small and idle wakeups minimal.</p>
+          <p class="section-note">Switch between the 12-segment meter and crisp circular ring, drag the level, or move the dock edge.</p>
         </div>
-        <div class="caps-layout">
-          <div class="caps-primary">
-            <div class="cap-feature">
-              <h3>Taskbar, All Monitors &amp; Ring styles</h3>
-              <p>Embeds directly inside the Windows 10/11 taskbar with <strong>8×/4× supersampled</strong> crisp icons and text, <strong>Match primary size</strong> for mixed-DPI monitors, Full / Compact / Percent / Ring styles, and 4-edge <strong>rustyfiles</strong> dock following.</p>
-            </div>
-            <div class="cap-feature">
-              <h3>24h / 7d history charts &amp; wear trend</h3>
-              <p>Expand any device card for interactive 24-hour and 7-day charts, daily drain rate, average days between charges, long-term wear trend vs. your initial baseline, and one-click CSV export.</p>
-            </div>
-          </div>
-          <div class="caps-list">
-            <div class="cap-row">
-              <span class="cap-index">01</span>
-              <div>
-                <h3>Portable mode &amp; provider toggles</h3>
-                <p>Place an empty <code>portable.txt</code> beside <code>battray.exe</code> for portable config and history. Turn off unused brand groups to avoid polling hardware you do not own.</p>
-              </div>
-            </div>
-            <div class="cap-row">
-              <span class="cap-index">02</span>
-              <div>
-                <h3>RSA-signed update checks</h3>
-                <p>Verifies GitHub Release downloads against SHA-256 checksums and RSA manifest signatures, with optional silent auto-install outside fullscreen games.</p>
-              </div>
-            </div>
-            <div class="cap-row">
-              <span class="cap-index">03</span>
-              <div>
-                <h3>Quiet cards &amp; quick actions</h3>
-                <p>Inactive receivers stay compact so active devices stay in view. Hover or expand a card to reorder, rename, set per-device thresholds, hide, or disconnect Bluetooth devices.</p>
-              </div>
-            </div>
-            <div class="cap-row">
-              <span class="cap-index">04</span>
-              <div>
-                <h3>Direct HID &amp; BLE GATT telemetry</h3>
-                <p>Reads battery state directly from Razer, Logitech HID++, ASUS ROG, SteelSeries, Corsair, HyperX, Sony, Xbox, <strong>AirPods / Beats BLE (L/R/Case)</strong>, CompX OEM mice, UPS units, and standard BLE GATT services.</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
 
-      <section id="demo" class="block" aria-labelledby="demo-title">
-        <div class="section-head">
-          <div>
-            <span class="section-eyebrow">02 // Live Workbench</span>
-            <h2 id="demo-title">Widget behavior preview</h2>
-            <p class="section-note">Simulated battery readings illustrating the 12-segment hardware meter, charging/low states, and dock edges.</p>
-          </div>
-        </div>
-        <div class="demo">
-          <div class="demo-screen">
-            <div class="demo-dock" id="demo-dock" data-edge="bottom">
-              <div class="demo-chip" id="demo-mouse" data-state="normal">
-                <div class="demo-chip-row"><span>Mouse</span><strong id="demo-value">76%</strong></div>
-                <div class="demo-meter" id="demo-meter-mouse" aria-hidden="true">
-                  <span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg"></span><span class="demo-seg"></span><span class="demo-seg"></span>
+        <div class="workbench">
+          <div class="wb-canvas">
+            <div class="wb-dock" id="demo-dock" data-edge="bottom" data-style="full">
+              <div class="wb-chip" id="demo-mouse" data-state="normal">
+                <div class="wb-chip-top">
+                  <span class="wb-chip-name">PRO X 2</span>
+                  <span class="wb-chip-val" id="demo-value">76%</span>
+                </div>
+                <div class="wb-meter" id="demo-meter-mouse" aria-hidden="true">
+                  <span class="wb-seg is-lit"></span><span class="wb-seg is-lit"></span><span class="wb-seg is-lit"></span><span class="wb-seg is-lit"></span><span class="wb-seg is-lit"></span><span class="wb-seg is-lit"></span><span class="wb-seg is-lit"></span><span class="wb-seg is-lit"></span><span class="wb-seg is-lit"></span><span class="wb-seg"></span><span class="wb-seg"></span><span class="wb-seg"></span>
+                </div>
+                <div class="wb-ring-wrap" aria-hidden="true">
+                  <svg class="wb-ring-svg" viewBox="0 0 40 40">
+                    <circle class="wb-ring-track" cx="20" cy="20" r="16" />
+                    <circle class="wb-ring-fill" id="demo-ring-fill" cx="20" cy="20" r="16" stroke-dasharray="100.53" stroke-dashoffset="24.13" />
+                  </svg>
+                  <div class="wb-ring-meta">2.4 GHz · Mouse<br />~150h est.</div>
                 </div>
               </div>
-              <div class="demo-chip">
-                <div class="demo-chip-row"><span>AirPods Pro</span><strong>80%</strong></div>
-                <div class="demo-parts"><span>L 80%</span><span>R 90%</span><span>C 60%</span></div>
+
+              <div class="wb-chip">
+                <div class="wb-chip-top">
+                  <span class="wb-chip-name">AirPods Pro</span>
+                  <span class="wb-chip-val">80%</span>
+                </div>
+                <div class="wb-parts">
+                  <span>L 80%</span><span>R 90%</span><span>C 60%</span>
+                </div>
               </div>
             </div>
           </div>
-          <div class="demo-controls">
-            <div class="demo-toolbar">
-              <span>Live poll preview</span>
-              <button type="button" class="demo-refresh" id="demo-refresh" aria-label="Simulate manual refresh">
+
+          <div class="wb-controls">
+            <div class="wb-toolbar">
+              <span>Live Poll Preview</span>
+              <button type="button" class="wb-refresh" id="demo-refresh" aria-label="Simulate manual refresh">
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M13 8a5 5 0 1 1-1.46-3.54L13 6" />
                   <path d="M13 2.5V6H9.5" />
@@ -927,472 +1635,551 @@
                 <span id="demo-refresh-label">Refresh</span>
               </button>
             </div>
-            <label for="demo-level">Mouse battery
+
+            <div class="wb-field">
+              <div class="wb-field-row">
+                <label for="demo-level">Mouse battery</label>
+                <span class="mono" id="demo-level-label">76%</span>
+              </div>
               <input id="demo-level" type="range" min="0" max="100" value="76" />
-            </label>
-            <label for="demo-state">Device state
+            </div>
+
+            <div class="wb-field">
+              <span>Widget style</span>
+              <div class="wb-seg-group" id="demo-style-group">
+                <button type="button" class="wb-seg-btn" data-style="full" aria-pressed="true">Full (12-seg)</button>
+                <button type="button" class="wb-seg-btn" data-style="ring" aria-pressed="false">Ring</button>
+              </div>
+            </div>
+
+            <div class="wb-field">
+              <label for="demo-state">Device state</label>
               <select id="demo-state">
                 <option value="normal">Discharging</option>
                 <option value="charging">Charging</option>
                 <option value="sleeping">Sleeping</option>
               </select>
-            </label>
-            <label for="demo-edge">Dock edge
+            </div>
+
+            <div class="wb-field">
+              <label for="demo-edge">Dock edge</label>
               <select id="demo-edge">
                 <option value="bottom">Bottom</option>
                 <option value="top">Top</option>
                 <option value="left">Left</option>
                 <option value="right">Right</option>
               </select>
-            </label>
-            <p id="demo-status" aria-live="polite" class="demo-status">Discharging · 76%</p>
+            </div>
+
+            <p id="demo-status" class="wb-status" aria-live="polite">DISCHARGING · 76% · FULL</p>
           </div>
         </div>
-      </section>
+      </div>
+    </section>
 
-      <section id="devices" class="block" aria-labelledby="devices-title">
+    <!-- Section 4: Capabilities -->
+    <section id="features" class="section">
+      <div class="container">
         <div class="section-head">
           <div>
-            <span class="section-eyebrow">03 // Compatibility</span>
-            <h2 id="devices-title">Device compatibility</h2>
-            <p class="section-note">Search by brand, model, connection, or USB VID:PID (e.g. <code>G915</code>, <code>Viper</code>, <code>03F0</code>, <code>DualSense</code>, <code>AirPods</code>).</p>
+            <span class="eyebrow">02 // Engineering</span>
+            <h2>Built like a native tool.</h2>
+          </div>
+          <p class="section-note">No frameworks, no background web views — direct Win32, GDI, DWM, HID, and WinRT BLE.</p>
+        </div>
+
+        <div class="caps-grid">
+          <div class="cap-card">
+            <div class="cap-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2" />
+                <path d="M8 21h8M12 17v4" />
+              </svg>
+            </div>
+            <h3>8×/4× Supersampled &amp; Mixed-DPI</h3>
+            <p>Embeds directly inside the Windows 10/11 taskbar with ultra-crisp icons, optional <strong>Match primary size</strong> across mixed-DPI displays, and 4-edge <strong>rustyfiles</strong> dock following.</p>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 3v18h18" />
+                <path d="m7 14 4-4 4 3 5-6" />
+              </svg>
+            </div>
+            <h3>24h / 7d History &amp; Wear Trend</h3>
+            <p>Expand any card for interactive discharge charts, charging ETA, days since last charge, weekly charge cycles, long-term wear trend, and one-click CSV export.</p>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m6.5 6.5 11 11L12 23V1l5.5 5.5-11 11" />
+              </svg>
+            </div>
+            <h3>Direct HID, AirPods BLE &amp; Smart Wake</h3>
+            <p>Speaks native HID protocols for 11+ vendors, reads passive AirPods/Beats L/R/Case telemetry, and runs dual-stage wake-from-sleep refreshes for slow 2.4 GHz dongles.</p>
+          </div>
+
+          <div class="cap-card">
+            <div class="cap-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+            </div>
+            <h3>Zero Telemetry &amp; RSA-Signed Updates</h3>
+            <p>Every update verifies SHA-256 and RSA signatures automatically. Includes portable mode (<code>portable.txt</code>), 11 UI languages, and Quiet Mode for fullscreen games.</p>
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- Section 5: Device Compatibility + Custom Recipes -->
+    <section id="devices" class="section" aria-labelledby="devices-title">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">03 // Compatibility</span>
+            <h2 id="devices-title">Find your device.</h2>
+          </div>
+          <p class="section-note">Search by brand, model, or USB VID:PID (e.g. <code>G915</code>, <code>Viper</code>, <code>03F0</code>, <code>DualSense</code>, <code>AirPods</code>).</p>
+        </div>
+
         <div class="compat-bar">
           <input id="compat-search" class="compat-search" type="search" placeholder="Search brand, model, or VID:PID..." aria-label="Search supported devices" />
-          <div class="compat-filters" id="compat-filters" role="group" aria-label="Filter by device category">
-            <button type="button" class="compat-pill" data-cat="All" aria-pressed="true">All</button>
-            <button type="button" class="compat-pill" data-cat="Mice" aria-pressed="false">Mice</button>
-            <button type="button" class="compat-pill" data-cat="Keyboards" aria-pressed="false">Keyboards</button>
-            <button type="button" class="compat-pill" data-cat="Headsets" aria-pressed="false">Headsets</button>
-            <button type="button" class="compat-pill" data-cat="Earbuds" aria-pressed="false">Earbuds</button>
-            <button type="button" class="compat-pill" data-cat="Controllers" aria-pressed="false">Controllers</button>
-            <button type="button" class="compat-pill" data-cat="System" aria-pressed="false">System</button>
+          <div class="pill-row" id="compat-filters" role="group" aria-label="Filter by device category">
+            <button type="button" class="pill" data-cat="All" aria-pressed="true">All</button>
+            <button type="button" class="pill" data-cat="Mice" aria-pressed="false">Mice</button>
+            <button type="button" class="pill" data-cat="Keyboards" aria-pressed="false">Keyboards</button>
+            <button type="button" class="pill" data-cat="Headsets" aria-pressed="false">Headsets</button>
+            <button type="button" class="pill" data-cat="Earbuds" aria-pressed="false">Earbuds</button>
+            <button type="button" class="pill" data-cat="Controllers" aria-pressed="false">Controllers</button>
+            <button type="button" class="pill" data-cat="System" aria-pressed="false">System</button>
           </div>
         </div>
+
         <p id="compat-meta" class="compat-meta" aria-live="polite"></p>
         <div id="compat-grid" class="compat-grid"></div>
-      </section>
+      </div>
+    </section>
 
-      <section id="recipes" class="block" aria-labelledby="recipes-title">
+    <!-- Custom Recipes -->
+    <section id="recipes" class="section" aria-labelledby="recipes-title">
+      <div class="container">
         <div class="section-head">
           <div>
-            <span class="section-eyebrow">04 // Custom Profiles</span>
-            <h2 id="recipes-title">custom-devices.ini recipes</h2>
-            <p class="section-note">Drop a snippet into <code>%APPDATA%\BatTray\custom-devices.ini</code> to add a 2.4 GHz device without recompiling.</p>
+            <span class="eyebrow">04 // Custom Profiles</span>
+            <h2 id="recipes-title">Add any 2.4 GHz dongle.</h2>
           </div>
-          <a class="btn" href="https://github.com/MertBak/battray/blob/main/CUSTOM_DEVICES.md">Full Recipe Guide</a>
+          <a class="btn btn-ghost" href="https://github.com/MertBak/battray/blob/main/CUSTOM_DEVICES.md">Full Recipe Guide ↗</a>
         </div>
-        <div class="recipe-tabs" id="recipe-tabs" role="group" aria-label="Choose custom device recipe">
-          <button type="button" class="compat-pill" data-recipe="headset" aria-pressed="true">Multi-Frame Headset (ACK skip)</button>
-          <button type="button" class="compat-pill" data-recipe="mouse" aria-pressed="false">Feature-Report Mouse</button>
-          <button type="button" class="compat-pill" data-recipe="keyboard" aria-pressed="false">0–10 Step Keyboard</button>
+
+        <div class="pill-row" id="recipe-tabs" role="group" aria-label="Choose custom device recipe">
+          <button type="button" class="pill" data-recipe="headset" aria-pressed="true">Multi-Frame Headset (ACK skip)</button>
+          <button type="button" class="pill" data-recipe="mouse" aria-pressed="false">Feature-Report Mouse</button>
+          <button type="button" class="pill" data-recipe="keyboard" aria-pressed="false">0–10 Step Keyboard</button>
         </div>
-        <div class="panel">
-          <div class="recipe-head">
+
+        <div class="recipe-panel">
+          <div class="code-head">
             <h3 id="recipe-title">Multi-Frame Headset (match_offset / match_mask / match_value)</h3>
-            <button type="button" class="copy-btn" id="recipe-copy">Copy snippet</button>
+            <button type="button" class="copy-btn" data-copy-target="recipe-code">Copy snippet</button>
           </div>
           <pre id="recipe-code"></pre>
         </div>
-      </section>
+      </div>
+    </section>
 
-      <section id="install" class="block">
-        <div class="section-head">
-          <div>
-            <span class="section-eyebrow">05 // Install</span>
-            <h2>Install &amp; diagnostics</h2>
+    <!-- Section 6: Closing Conversion CTA & Install -->
+    <section id="install" class="section">
+      <div class="container">
+        <div class="cta-card">
+          <h2>Take back your <em>taskbar.</em></h2>
+          <p>Free, open-source, MIT-licensed. Download the ~1 MB binary and see every wireless battery in seconds.</p>
+          <div class="hero-actions" style="margin-top:0">
+            <a class="btn btn-solid btn-hero" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download BatTray-Setup.exe</a>
+            <a class="btn btn-ghost btn-hero" href="https://github.com/MertBak/battray/releases/latest/download/battray.exe">Portable .exe</a>
           </div>
         </div>
+
         <div class="install-grid">
-          <div class="panel">
-            <h3>Scoop</h3>
-            <pre>scoop bucket add battray https://github.com/MertBak/battray
+          <div class="recipe-panel" style="margin-top:0">
+            <div class="code-head">
+              <h3>Scoop</h3>
+              <button type="button" class="copy-btn" data-copy-target="cmd-scoop">Copy</button>
+            </div>
+            <pre id="cmd-scoop">scoop bucket add battray https://github.com/MertBak/battray
 scoop install battray</pre>
           </div>
-          <div class="panel">
-            <h3>CLI diagnostics</h3>
-            <pre>battray.exe --probe --json
+
+          <div class="recipe-panel" style="margin-top:0">
+            <div class="code-head">
+              <h3>CLI Diagnostics</h3>
+              <button type="button" class="copy-btn" data-copy-target="cmd-cli">Copy</button>
+            </div>
+            <pre id="cmd-cli">battray.exe --probe --json
 battray.exe --dump-hid</pre>
           </div>
         </div>
-        <div class="request-band">
+
+        <div class="request-strip">
           <div>
             <h3>Missing a wireless mouse, headset, or keyboard?</h3>
-            <p>Open <strong>Settings → Report Device</strong> in BatTray to prepare a GitHub issue draft with sanitized hardware info. Review the clipboard output before posting.</p>
+            <p>Open <strong>Settings → Report Device</strong> in BatTray to generate sanitized HID diagnostics for a GitHub issue.</p>
           </div>
-          <div class="request-actions">
-            <a class="btn" href="https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md">Supported Devices</a>
-            <a class="btn btn-primary" href="https://github.com/MertBak/battray/issues/new?template=device_request.yml">Report Device</a>
+          <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <a class="btn btn-ghost" href="https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md">Supported Devices</a>
+            <a class="btn btn-solid" href="https://github.com/MertBak/battray/issues/new?template=device_request.yml">Report Device</a>
           </div>
         </div>
-      </section>
-    </main>
+      </div>
+    </section>
+  </main>
 
+  <div class="container">
     <footer>
       <span>BatTray · MIT License · Built by <a href="https://github.com/MertBak">MertBak</a></span>
-      <span><a href="https://github.com/MertBak/battray/releases">Releases</a> · <a href="https://github.com/MertBak/battray/blob/main/CODE_SIGNING_POLICY.md">Code Signing Policy</a> · <a href="https://github.com/MertBak/battray/blob/main/SECURITY.md">Security</a> · <a href="https://github.com/MertBak/battray/issues">Issues</a></span>
+      <span>
+        <a href="https://github.com/MertBak/battray/releases">Releases</a> ·
+        <a href="https://github.com/MertBak/battray/blob/main/CODE_SIGNING_POLICY.md">Code Signing</a> ·
+        <a href="https://github.com/MertBak/battray/blob/main/SECURITY.md">Security</a> ·
+        <a href="https://github.com/MertBak/battray/issues">Issues</a>
+      </span>
     </footer>
   </div>
 
   <script>
-    const themeToggle = document.getElementById("theme-toggle");
-    const mediaLight = window.matchMedia("(prefers-color-scheme: light)");
-    function currentEffectiveTheme() {
-      const forced = document.documentElement.dataset.theme;
-      if (forced === "light" || forced === "dark") return forced;
-      return mediaLight.matches ? "light" : "dark";
-    }
-    function syncThemeLabel() {
-      const active = currentEffectiveTheme();
-      themeToggle.textContent = active === "dark" ? "Light mode" : "Dark mode";
-      themeToggle.setAttribute("aria-pressed", active === "light" ? "true" : "false");
-    }
-    themeToggle.addEventListener("click", () => {
-      const next = currentEffectiveTheme() === "dark" ? "light" : "dark";
-      document.documentElement.dataset.theme = next;
-      try { localStorage.setItem("battray-theme", next); } catch (e) {}
-      syncThemeLabel();
-    });
-    if (mediaLight.addEventListener) mediaLight.addEventListener("change", syncThemeLabel);
-    syncThemeLabel();
-
-    const demoLevel = document.getElementById("demo-level");
-    const demoState = document.getElementById("demo-state");
-    const demoEdge = document.getElementById("demo-edge");
-    const demoMouseSegs = document.querySelectorAll("#demo-meter-mouse .demo-seg");
-    function updateDemo() {
-      const level = Number(demoLevel.value);
-      const state = demoState.value;
-      const filled = level === 0 ? 0 : Math.max(1, Math.min(12, Math.round((level / 100) * 12)));
-      document.getElementById("demo-value").textContent = level + "%";
-      demoMouseSegs.forEach((seg, i) => seg.classList.toggle("is-lit", i < filled));
-      document.getElementById("demo-mouse").dataset.state = state === "normal" && level <= 20 ? "low" : state;
-      document.getElementById("demo-dock").dataset.edge = demoEdge.value;
-      const stateText = state === "charging" ? "CHARGING" : demoState.selectedOptions[0].textContent;
-      document.getElementById("demo-status").textContent = stateText + " · " + level + "%";
-    }
-    demoLevel.addEventListener("input", updateDemo);
-    demoState.addEventListener("change", updateDemo);
-    demoEdge.addEventListener("change", updateDemo);
-    updateDemo();
-
-    const COMPAT_DEVICES = [
-      { brand: "Razer", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Viper V2/V3 Pro, DeathAdder V2 X / V3 / V4 Pro, Basilisk V3 Pro / X HyperSpeed, Naga, Cobra Pro (1532)." },
-      { brand: "Razer", cat: "Keyboards", modes: ["2.4 GHz", "USB"], info: "BlackWidow V3 Pro / Mini, DeathStalker V2 Pro / TKL (1532)." },
-      { brand: "Razer", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "BlackShark (incl. V3 X), Barracuda X (2022, 0550/0552) (1532)." },
-      { brand: "Logitech HID++", cat: "Mice", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "G Pro X Superlight / 2, G305, G502 X, MX Master (Bolt / Unifying / Lightspeed, 046D)." },
-      { brand: "Logitech HID++", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "G915 / G915 X (sleep/wake & 0xB5 paired-slot check), MX Keys (046D)." },
-      { brand: "Logitech / ASTRO", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "G733, G735, G Pro X 2, ASTRO A50 X / Gen 5 (046D:0AD8/0B0B/0B1C)." },
-      { brand: "ASUS ROG", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Harpe Ace, Keris II Ace, Gladius III Wireless, Chakram, Omni Receiver (0B05:1ACE)." },
-      { brand: "ASUS ROG", cat: "Keyboards", modes: ["2.4 GHz", "USB"], info: "Azoth & Omni Receiver wireless keyboards (0B05)." },
-      { brand: "ASUS ROG", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "ROG Delta, Cetra (0B05)." },
-      { brand: "SteelSeries", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Arctis Nova Pro Wireless / X (1038:12E0/12E5/225D), Nova 3X (1038:226D), Nova 4 / 4P / 4X (12F2/12F4/12F6), Nova 5 / 5X (2232/2253), Nova 7 / Gen 2." },
-      { brand: "SteelSeries", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Aerox 3/5/9 Wireless, Rival Wireless (1038)." },
-      { brand: "Corsair", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Void Pro / Elite, HS70 / HS80, Virtuoso (1B1C Bragi & Void HID)." },
-      { brand: "Corsair", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Dark Core, Sabre, Katar, M75 Wireless (1B1C)." },
-      { brand: "HyperX", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Cloud II Wireless, Cloud III / III S (03F0:06BE/02CC/05B7), Cloud Alpha 2, Flight, Stinger 2 (03F0:0D93)." },
-      { brand: "HyperX", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Pulsefire Haste / Haste 2 / Core (03F0), Pulsefire Dart (0951:16E1)." },
-      { brand: "JBL Quantum", cat: "Headsets", modes: ["2.4 GHz"], info: "Quantum 350 / 360 / 610 / 800 / 810 / 910 (0ECB:206B/2115/205C/203E/2069/2088)." },
-      { brand: "Audeze / AKG", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Audeze Maxwell / Maxwell 2 (3329:4B18-4B29/4B1A/4B1E), AKG N9 Hybrid (0ECB:20D9)." },
-      { brand: "Jabra / Alienware", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Jabra Link 380 / 390, Evolve3 75 (0B0E), Alienware AW920H (413C:A515)." },
-      { brand: "Sony PlayStation", cat: "Controllers", modes: ["USB", "Bluetooth"], info: "DualSense (054C:0CE6), DualSense Edge, DualShock 4." },
-      { brand: "Sony PULSE / Audio", cat: "Earbuds", modes: ["2.4 GHz", "Bluetooth"], info: "PULSE Explore (054C:0ECC), WH / WF / LinkBuds / MDR (RFCOMM MDR v1/v2)." },
-      { brand: "Xbox", cat: "Controllers", modes: ["2.4 GHz", "Bluetooth"], info: "Xbox Series & Xbox One Wireless Controllers (XInput)." },
-      { brand: "Nintendo Switch", cat: "Controllers", modes: ["USB", "Bluetooth"], info: "Switch Pro Controller (057E:2009)." },
-      { brand: "8BitDo", cat: "Controllers", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Ultimate / Ultimate 2 (2DC8:310B), Pro, SN30 / SF30 (D-input & Bluetooth)." },
-      { brand: "GameSir / Flydigi", cat: "Controllers", modes: ["2.4 GHz", "USB"], info: "G7 Pro (3537:100A), G7 Pro 8K, Cyclone 2 (3537:100B), Super Nova / Tarantula Pro (SAPJoy), Flydigi (37D7)." },
-      { brand: "CompX / Aurora OEM", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Lamzu, Pulsar (X2/X3/Xlite/Feinmann), WLMouse (36A7), MCHOSE (352D/5253), ATK / VXE / VGN, Ninjutso, Scyrox, Zaopin, Darmoshark, Incott, Hitscan, Glorious." },
-      { brand: "AULA / Attack Shark", cat: "Mice", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "AULA SC900 Pro (093A:522C/622C), Attack Shark X11 / X6 (1D57:FA60/FA55), Inphic IN10 (FA65), DARKRIM, Machenike L7 Mix." },
-      { brand: "VAXEE / EWEADN / RK", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "VAXEE / ZYGEN (3057), EWEADN S7/S9 & Royal Kludge M3 (372E), NZXT Lift Elite (1E71), ROCCAT Kone / Syn (1E7D)." },
-      { brand: "Finalmouse / Waizowl", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Finalmouse ULX (361D), Waizowl OGM Pro V2 (1915:0728/07A0), Endgame Gear (3367), Rapoo VT (24AE), Redragon M915 (25A7)." },
-      { brand: "MCHOSE / XIBERIA / Dark Project", cat: "Headsets", modes: ["2.4 GHz"], info: "MCHOSE V9 / V9 Turbo / S9 / G9 / X9 (3837), XIBERIA K03S / K05S (36F9:C001), AULA A7Pro, Dark Project HS5 V2 (10D6:B011), Fractal Scape (36BC), ZhuAudio ZG4 (3654:5055)." },
-      { brand: "Keychron / NuPhy / Wobkey", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Keychron Q/K Max, HE, M1-M7, G6 HE / TurboLink 8K (3434:D05A/D09D), NuPhy (19F5), Wobkey Rainy75 (320F:5088), 8BitDo Retro 87 (2DC8:2028/202E)." },
-      { brand: "Akko / MonsGeek / SONiX", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Akko, MonsGeek, EPOMAKER (3151), AULA F75/F87, AJAZZ, CHERRY MX 3.0S/LP (046A), Lofree Flow2 (388D:0002), SONiX FF60." },
-      { brand: "Apple / Beats / Galaxy Buds / Nothing", cat: "Earbuds", modes: ["BLE Continuity", "Bluetooth"], info: "AirPods 1–4 / Pro / Max & Beats (passive BLE L/R/Case + charging), Samsung Galaxy Buds (RFCOMM), Nothing Ear / CMF Buds (NT Link), Apple Magic Mouse / Keyboard / Trackpad." },
-      { brand: "Generic BLE GATT & HID", cat: "System", modes: ["BLE GATT", "Bluetooth", "USB"], info: "Any Bluetooth LE device exposing Battery Service 0x180F / 0x2A19, Windows PnP battery property, or standard HID Battery Strength (06:20 / 85:64)." },
-      { brand: "Laptop / UPS / Phone Link", cat: "System", modes: ["Internal", "USB", "Phone Link"], info: "Internal laptop batteries, USB HID UPS units (0x84/0x85), and Android via Windows Phone Link (optional in Settings)." }
-    ];
-
-    let activeCat = "All";
-    const compatSearch = document.getElementById("compat-search");
-    const compatGrid = document.getElementById("compat-grid");
-    const compatMeta = document.getElementById("compat-meta");
-    const compatFilters = document.getElementById("compat-filters");
-
-    function renderCompat() {
-      const q = (compatSearch.value || "").trim().toLowerCase();
-      const tokens = q ? q.split(/\s+/) : [];
-      const matches = COMPAT_DEVICES.filter(d => {
-        if (activeCat !== "All" && d.cat !== activeCat) return false;
-        if (!tokens.length) return true;
-        const hay = (d.brand + " " + d.cat + " " + d.modes.join(" ") + " " + d.info).toLowerCase();
-        return tokens.every(tok => hay.includes(tok));
+    (function () {
+      // 1. Entrance animation fallback (never leave elements stuck at opacity 0)
+      var appears = Array.prototype.slice.call(document.querySelectorAll(".appear"));
+      appears.forEach(function (el) {
+        el.addEventListener("animationend", function () {
+          el.classList.add("is-in");
+        }, { once: true });
       });
-      compatMeta.textContent = `Showing ${matches.length} of ${COMPAT_DEVICES.length} device families` + (q ? ` matching "${q}"` : "") + ".";
-      compatGrid.textContent = "";
-      if (!matches.length) {
-        const empty = document.createElement("div");
-        empty.className = "compat-empty";
-        const p = document.createElement("p");
-        p.textContent = "No direct match in the list above. Standard Bluetooth LE devices (GATT Battery Service) and custom HID profiles (custom-devices.ini) may still work out of the box.";
-        const link = document.createElement("a");
-        link.className = "btn btn-primary";
-        const raw = (compatSearch.value || "").trim();
-        link.href = "https://github.com/MertBak/battray/issues/new?template=device_request.yml&title=" + encodeURIComponent("[Device]: " + raw);
-        link.textContent = raw ? `Request support for "${raw}"` : "Request Device Support";
-        empty.appendChild(p);
-        empty.appendChild(link);
-        compatGrid.appendChild(empty);
-        return;
-      }
-      for (const d of matches) {
-        const card = document.createElement("div");
-        card.className = "compat-card";
-        const h3 = document.createElement("h3");
-        h3.textContent = d.brand;
-        const badges = document.createElement("div");
-        badges.className = "compat-badges";
-        const cat = document.createElement("span");
-        cat.className = "compat-badge cat";
-        cat.textContent = d.cat;
-        badges.appendChild(cat);
-        for (const m of d.modes) {
-          const b = document.createElement("span");
-          b.className = "compat-badge";
-          b.textContent = m;
-          badges.appendChild(b);
-        }
-        const p = document.createElement("p");
-        p.textContent = d.info;
-        card.appendChild(h3);
-        card.appendChild(badges);
-        card.appendChild(p);
-        compatGrid.appendChild(card);
-      }
-    }
+      requestAnimationFrame(function () {
+        requestAnimationFrame(function () {
+          appears.forEach(function (el) {
+            var anims = el.getAnimations ? el.getAnimations() : [];
+            var active = anims.some(function (a) {
+              return a.playState === "running" || a.playState === "finished";
+            });
+            if (!active) el.classList.add("is-in");
+          });
+        });
+      });
 
-    compatSearch.addEventListener("input", renderCompat);
-    compatFilters.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-cat]");
-      if (!btn) return;
-      activeCat = btn.dataset.cat;
-      for (const el of compatFilters.querySelectorAll("button[data-cat]")) {
-        el.setAttribute("aria-pressed", el === btn ? "true" : "false");
+      // 2. Hero background video fade-in
+      var heroVideo = document.getElementById("hero-video");
+      if (heroVideo) {
+        if (heroVideo.readyState >= 2) heroVideo.classList.add("is-ready");
+        else heroVideo.addEventListener("loadeddata", function () { heroVideo.classList.add("is-ready"); }, { once: true });
       }
+
+      // 3. Sticky header blur on scroll
+      var header = document.getElementById("site-header");
+      function syncHeader() {
+        header.classList.toggle("is-scrolled", window.scrollY > 24);
+      }
+      window.addEventListener("scroll", syncHeader, { passive: true });
+      syncHeader();
+
+      // 4. Mobile menu toggle
+      var burger = document.getElementById("burger");
+      var siteNav = document.getElementById("site-nav");
+      var backdrop = document.getElementById("menu-backdrop");
+      function setMenu(open) {
+        document.body.classList.toggle("menu-open", open);
+        burger.setAttribute("aria-expanded", open ? "true" : "false");
+        burger.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+      }
+      burger.addEventListener("click", function () {
+        setMenu(!document.body.classList.contains("menu-open"));
+      });
+      backdrop.addEventListener("click", function () { setMenu(false); });
+      siteNav.addEventListener("click", function (e) {
+        if (e.target.closest("a")) setMenu(false);
+      });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") setMenu(false);
+      });
+      window.addEventListener("resize", function () {
+        if (window.innerWidth >= 901) setMenu(false);
+      });
+
+      // 5. Scroll-fill manifesto words
+      var manifesto = document.getElementById("manifesto");
+      if (manifesto) {
+        var words = manifesto.textContent.trim().split(/\s+/);
+        manifesto.textContent = "";
+        var spans = words.map(function (w, i) {
+          var s = document.createElement("span");
+          s.className = "w";
+          s.textContent = w + (i < words.length - 1 ? " " : "");
+          manifesto.appendChild(s);
+          return s;
+        });
+        function updateManifesto() {
+          var r = manifesto.getBoundingClientRect();
+          var vh = window.innerHeight || 800;
+          var start = vh * 0.9;
+          var end = vh * 0.3;
+          var progress = (start - r.top) / (start - end);
+          progress = Math.max(0.28, Math.min(1, progress));
+          var lit = Math.round(progress * spans.length);
+          for (var i = 0; i < spans.length; i++) {
+            spans[i].classList.toggle("is-lit", i < lit);
+          }
+        }
+        window.addEventListener("scroll", updateManifesto, { passive: true });
+        updateManifesto();
+      }
+
+      // 6. Live Workbench interactivity
+      var demoDock = document.getElementById("demo-dock");
+      var demoMouse = document.getElementById("demo-mouse");
+      var demoLevel = document.getElementById("demo-level");
+      var demoLevelLabel = document.getElementById("demo-level-label");
+      var demoValue = document.getElementById("demo-value");
+      var demoState = document.getElementById("demo-state");
+      var demoEdge = document.getElementById("demo-edge");
+      var demoStatus = document.getElementById("demo-status");
+      var demoRingFill = document.getElementById("demo-ring-fill");
+      var demoStyleGroup = document.getElementById("demo-style-group");
+      var demoSegs = document.querySelectorAll("#demo-meter-mouse .wb-seg");
+      var demoStyle = "full";
+      var RING_CIRC = 100.53;
+
+      function updateDemo() {
+        var level = Number(demoLevel.value);
+        var state = demoState.value;
+        var filled = level === 0 ? 0 : Math.max(1, Math.min(12, Math.round((level / 100) * 12)));
+        demoLevelLabel.textContent = level + "%";
+        demoValue.textContent = level + "%";
+        demoSegs.forEach(function (seg, i) { seg.classList.toggle("is-lit", i < filled); });
+        demoRingFill.setAttribute("stroke-dashoffset", String((RING_CIRC * (1 - level / 100)).toFixed(2)));
+        var visualState = state;
+        if (state === "normal") {
+          if (level <= 20) visualState = "low";
+          else if (level <= 40) visualState = "mid";
+        }
+        demoMouse.dataset.state = visualState;
+        demoDock.dataset.edge = demoEdge.value;
+        demoDock.dataset.style = demoStyle;
+        demoStatus.textContent = state.toUpperCase() + " · " + level + "% · " + demoStyle.toUpperCase();
+      }
+
+      demoLevel.addEventListener("input", updateDemo);
+      demoState.addEventListener("change", updateDemo);
+      demoEdge.addEventListener("change", updateDemo);
+      demoStyleGroup.addEventListener("click", function (e) {
+        var btn = e.target.closest("button[data-style]");
+        if (!btn) return;
+        demoStyle = btn.dataset.style;
+        demoStyleGroup.querySelectorAll("button[data-style]").forEach(function (b) {
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+        });
+        updateDemo();
+      });
+      updateDemo();
+
+      var demoRefresh = document.getElementById("demo-refresh");
+      var demoRefreshLabel = document.getElementById("demo-refresh-label");
+      var refreshTimer = null;
+      demoRefresh.addEventListener("click", function () {
+        if (refreshTimer) return;
+        demoRefresh.classList.add("is-busy");
+        demoRefreshLabel.textContent = "Polling...";
+        refreshTimer = setTimeout(function () {
+          demoRefresh.classList.remove("is-busy");
+          demoRefreshLabel.textContent = "Refresh";
+          refreshTimer = null;
+        }, 1100);
+      });
+
+      // 7. Complete Compatibility Finder (34 families)
+      var COMPAT_DEVICES = [
+        { brand: "Razer", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Viper V2/V3 Pro, DeathAdder V2 X / V3 / V4 Pro, Basilisk V3 Pro / X HyperSpeed, Naga, Cobra Pro (1532)." },
+        { brand: "Razer", cat: "Keyboards", modes: ["2.4 GHz", "USB"], info: "BlackWidow V3 Pro / Mini, DeathStalker V2 Pro / TKL (1532)." },
+        { brand: "Razer", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "BlackShark (incl. V3 X), Barracuda X (2022, 0550/0552) (1532)." },
+        { brand: "Logitech HID++", cat: "Mice", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "G Pro X Superlight / 2, G305, G502 X, MX Master (Bolt / Unifying / Lightspeed, 046D)." },
+        { brand: "Logitech HID++", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "G915 / G915 X (sleep/wake & 0xB5 paired-slot check), MX Keys (046D)." },
+        { brand: "Logitech / ASTRO", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "G733, G735, G Pro X 2, ASTRO A50 X / Gen 5 (046D:0AD8/0B0B/0B1C)." },
+        { brand: "ASUS ROG", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Harpe Ace, Keris II Ace, Gladius III Wireless, Chakram, Omni Receiver (0B05:1ACE)." },
+        { brand: "ASUS ROG", cat: "Keyboards", modes: ["2.4 GHz", "USB"], info: "Azoth & Omni Receiver wireless keyboards (0B05)." },
+        { brand: "ASUS ROG", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "ROG Delta, Cetra (0B05)." },
+        { brand: "SteelSeries", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Arctis Nova Pro Wireless / X (1038:12E0/12E5/225D), Nova 3X (1038:226D), Nova 4 / 4P / 4X (12F2/12F4/12F6), Nova 5 / 5X (2232/2253), Nova 7 / Gen 2." },
+        { brand: "SteelSeries", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Aerox 3/5/9 Wireless, Rival Wireless (1038)." },
+        { brand: "Corsair", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Void Pro / Elite, HS70 / HS80, Virtuoso (1B1C Bragi & Void HID)." },
+        { brand: "Corsair", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Dark Core, Sabre, Katar, M75 Wireless (1B1C)." },
+        { brand: "HyperX", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Cloud II Wireless, Cloud III / III S (03F0:06BE/02CC/05B7), Cloud Alpha 2, Flight, Stinger 2 (03F0:0D93)." },
+        { brand: "HyperX", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Pulsefire Haste / Haste 2 / Core (03F0), Pulsefire Dart (0951:16E1)." },
+        { brand: "JBL Quantum", cat: "Headsets", modes: ["2.4 GHz"], info: "Quantum 350 / 360 / 610 / 800 / 810 / 910 (0ECB:206B/2115/205C/203E/2069/2088)." },
+        { brand: "Audeze / AKG", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Audeze Maxwell / Maxwell 2 (3329:4B18-4B29/4B1A/4B1E), AKG N9 Hybrid (0ECB:20D9)." },
+        { brand: "Jabra / Alienware", cat: "Headsets", modes: ["2.4 GHz", "USB"], info: "Jabra Link 380 / 390, Evolve3 75 (0B0E), Alienware AW920H (413C:A515)." },
+        { brand: "Sony PlayStation", cat: "Controllers", modes: ["USB", "Bluetooth"], info: "DualSense (054C:0CE6), DualSense Edge, DualShock 4." },
+        { brand: "Sony PULSE / Audio", cat: "Earbuds", modes: ["2.4 GHz", "Bluetooth"], info: "PULSE Explore (054C:0ECC), WH / WF / LinkBuds / MDR (RFCOMM MDR v1/v2)." },
+        { brand: "Xbox", cat: "Controllers", modes: ["2.4 GHz", "Bluetooth"], info: "Xbox Series & Xbox One Wireless Controllers (XInput)." },
+        { brand: "Nintendo Switch", cat: "Controllers", modes: ["USB", "Bluetooth"], info: "Switch Pro Controller (057E:2009)." },
+        { brand: "8BitDo", cat: "Controllers", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Ultimate / Ultimate 2 (2DC8:310B), Pro, SN30 / SF30 (D-input & Bluetooth)." },
+        { brand: "GameSir / Flydigi", cat: "Controllers", modes: ["2.4 GHz", "USB"], info: "G7 Pro (3537:100A), G7 Pro 8K, Cyclone 2 (3537:100B), Super Nova / Tarantula Pro (SAPJoy), Flydigi (37D7)." },
+        { brand: "CompX / Aurora OEM", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Lamzu, Pulsar (X2/X3/Xlite/Feinmann), WLMouse (36A7), MCHOSE (352D/5253), ATK / VXE / VGN, Ninjutso, Scyrox, Zaopin, Darmoshark, Incott, Hitscan, Glorious." },
+        { brand: "AULA / Attack Shark", cat: "Mice", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "AULA SC900 Pro (093A:522C/622C), Attack Shark X11 / X6 (1D57:FA60/FA55), Inphic IN10 (FA65), DARKRIM, Machenike L7 Mix." },
+        { brand: "VAXEE / EWEADN / RK", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "VAXEE / ZYGEN (3057), EWEADN S7/S9 & Royal Kludge M3 (372E), NZXT Lift Elite (1E71), ROCCAT Kone / Syn (1E7D)." },
+        { brand: "Finalmouse / Waizowl", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Finalmouse ULX (361D), Waizowl OGM Pro V2 (1915:0728/07A0), Endgame Gear (3367), Rapoo VT (24AE), Redragon M915 (25A7)." },
+        { brand: "MCHOSE / XIBERIA / Dark Project", cat: "Headsets", modes: ["2.4 GHz"], info: "MCHOSE V9 / V9 Turbo / S9 / G9 / X9 (3837), XIBERIA K03S / K05S (36F9:C001), AULA A7Pro, Dark Project HS5 V2 (10D6:B011), Fractal Scape (36BC), ZhuAudio ZG4 (3654:5055)." },
+        { brand: "Keychron / NuPhy / Wobkey", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Keychron Q/K Max, HE, M1-M7, G6 HE / TurboLink 8K (3434:D05A/D09D), NuPhy (19F5), Wobkey Rainy75 (320F:5088), 8BitDo Retro 87 (2DC8:2028/202E)." },
+        { brand: "Akko / MonsGeek / SONiX", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Akko, MonsGeek, EPOMAKER (3151), AULA F75/F87, AJAZZ, CHERRY MX 3.0S/LP (046A), Lofree Flow2 (388D:0002), SONiX FF60." },
+        { brand: "Apple / Beats / Galaxy Buds / Nothing", cat: "Earbuds", modes: ["BLE Continuity", "Bluetooth"], info: "AirPods 1–4 / Pro / Max & Beats (passive BLE L/R/Case + charging), Samsung Galaxy Buds (RFCOMM), Nothing Ear / CMF Buds (NT Link), Apple Magic Mouse / Keyboard / Trackpad." },
+        { brand: "Generic BLE GATT & HID", cat: "System", modes: ["BLE GATT", "Bluetooth", "USB"], info: "Any Bluetooth LE device exposing Battery Service 0x180F / 0x2A19, Windows PnP battery property, or standard HID Battery Strength (06:20 / 85:64)." },
+        { brand: "Laptop / UPS / Phone Link", cat: "System", modes: ["Internal", "USB", "Phone Link"], info: "Internal laptop batteries, USB HID UPS units (0x84/0x85), and Android via Windows Phone Link (optional in Settings)." }
+      ];
+
+      var activeCat = "All";
+      var compatSearch = document.getElementById("compat-search");
+      var compatGrid = document.getElementById("compat-grid");
+      var compatMeta = document.getElementById("compat-meta");
+      var compatFilters = document.getElementById("compat-filters");
+
+      function renderCompat() {
+        var q = (compatSearch.value || "").trim().toLowerCase();
+        var tokens = q ? q.split(/\s+/) : [];
+        var matches = COMPAT_DEVICES.filter(function (d) {
+          if (activeCat !== "All" && d.cat !== activeCat) return false;
+          if (!tokens.length) return true;
+          var hay = (d.brand + " " + d.cat + " " + d.modes.join(" ") + " " + d.info).toLowerCase();
+          return tokens.every(function (tok) { return hay.indexOf(tok) >= 0; });
+        });
+        compatMeta.textContent = "Showing " + matches.length + " of " + COMPAT_DEVICES.length + " device families" + (q ? ' matching "' + q + '"' : "") + ".";
+        compatGrid.textContent = "";
+        if (!matches.length) {
+          var empty = document.createElement("div");
+          empty.className = "compat-empty";
+          var p = document.createElement("p");
+          p.textContent = "No direct match in the list above. Standard BLE GATT devices and custom-devices.ini profiles may still work.";
+          var link = document.createElement("a");
+          link.className = "btn btn-solid";
+          var raw = (compatSearch.value || "").trim();
+          link.href = "https://github.com/MertBak/battray/issues/new?template=device_request.yml&title=" + encodeURIComponent("[Device]: " + raw);
+          link.textContent = raw ? 'Request support for "' + raw + '"' : "Request Device Support";
+          empty.appendChild(p);
+          empty.appendChild(link);
+          compatGrid.appendChild(empty);
+          return;
+        }
+        matches.forEach(function (d) {
+          var card = document.createElement("div");
+          card.className = "compat-card";
+          var h3 = document.createElement("h3");
+          h3.textContent = d.brand;
+          var badges = document.createElement("div");
+          badges.className = "compat-badges";
+          var cat = document.createElement("span");
+          cat.className = "compat-badge cat";
+          cat.textContent = d.cat;
+          badges.appendChild(cat);
+          d.modes.forEach(function (m) {
+            var b = document.createElement("span");
+            b.className = "compat-badge";
+            b.textContent = m;
+            badges.appendChild(b);
+          });
+          var info = document.createElement("p");
+          info.textContent = d.info;
+          card.appendChild(h3);
+          card.appendChild(badges);
+          card.appendChild(info);
+          compatGrid.appendChild(card);
+        });
+      }
+
+      compatSearch.addEventListener("input", renderCompat);
+      compatFilters.addEventListener("click", function (e) {
+        var btn = e.target.closest("button[data-cat]");
+        if (!btn) return;
+        activeCat = btn.dataset.cat;
+        compatFilters.querySelectorAll("button[data-cat]").forEach(function (b) {
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+        });
+        renderCompat();
+      });
       renderCompat();
 
-    const demoRefresh = document.getElementById("demo-refresh");
-    const demoRefreshLabel = document.getElementById("demo-refresh-label");
-    let refreshTimer = null;
-    demoRefresh.addEventListener("click", () => {
-      if (refreshTimer) return;
-      demoRefresh.classList.add("is-busy");
-      demoRefreshLabel.textContent = "Polling...";
-      refreshTimer = setTimeout(() => {
-        demoRefresh.classList.remove("is-busy");
-        demoRefreshLabel.textContent = "Refresh";
-        refreshTimer = null;
-      }, 1200);
-    });
-
-    const RECIPES = {
-      headset: {
-        title: "Multi-Frame Headset (match_offset / match_mask / match_value)",
-        code: `[ZhuAudio ZG4 Example]
-vid=0x3654
-pid=0x5055
-usage_page=0xFF05
-usage=0x0001
-kind=headset
-connection=2.4g
-mode=output_input
-report_len=64
-request=cd ee 80 00 06 00 ff 08 02 fe 07 aa
-match_offset=9
-match_mask=0xFF
-match_value=0x07
-battery_offset=10
-battery_mask=0x7F
-battery_max=100
-charging_offset=10
-charging_mask=0x80`
-      },
-      mouse: {
-        title: "Feature-Report 2.4 GHz Mouse",
-        code: `[My Wireless Mouse]
-vid=0x1234
-pid=0x5678
-usage_page=0xFF02
-usage=0x0002
-kind=mouse
-connection=2.4g
-mode=feature
-report_len=64
-request=00 07 00 00
-reply_report_id=0x00
-battery_offset=5
-battery_mask=0x7F
-battery_max=100
-charging_offset=5
-charging_mask=0x80`
-      },
-      keyboard: {
-        title: "0–10 Step Wireless Keyboard",
-        code: `[My Wireless Keyboard]
-vid=0x1234
-pid=0xABCD
-usage_page=0xFF00
-kind=keyboard
-connection=2.4g
-mode=output_input
-request=06 04
-battery_offset=3
-battery_max=10`
-      }
-    };
-    const recipeTabs = document.getElementById("recipe-tabs");
-    const recipeTitle = document.getElementById("recipe-title");
-    const recipeCode = document.getElementById("recipe-code");
-    const recipeCopy = document.getElementById("recipe-copy");
-    let activeRecipe = "headset";
-    function renderRecipe() {
-      const r = RECIPES[activeRecipe];
-      recipeTitle.textContent = r.title;
-      recipeCode.textContent = r.code;
-    }
-    recipeTabs.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-recipe]");
-      if (!btn) return;
-      activeRecipe = btn.dataset.recipe;
-      for (const el of recipeTabs.querySelectorAll("button[data-recipe]")) {
-        el.setAttribute("aria-pressed", el === btn ? "true" : "false");
-      }
-      renderRecipe();
-    });
-    recipeCopy.addEventListener("click", () => {
-      navigator.clipboard?.writeText(RECIPES[activeRecipe].code).then(() => {
-        recipeCopy.textContent = "Copied";
-        setTimeout(() => { recipeCopy.textContent = "Copy snippet"; }, 1400);
-      }).catch(() => {});
-    });
-    renderRecipe();
-    });
-    renderCompat();
-
-    const demoRefresh = document.getElementById("demo-refresh");
-    const demoRefreshLabel = document.getElementById("demo-refresh-label");
-    let refreshTimer = null;
-    demoRefresh.addEventListener("click", () => {
-      if (refreshTimer) return;
-      demoRefresh.classList.add("is-busy");
-      demoRefreshLabel.textContent = "Polling...";
-      refreshTimer = setTimeout(() => {
-        demoRefresh.classList.remove("is-busy");
-        demoRefreshLabel.textContent = "Refresh";
-        refreshTimer = null;
-      }, 1200);
-    });
-
-    const RECIPES = {
-      headset: {
-        title: "Multi-Frame Headset (match_offset / match_mask / match_value)",
-        code: `[ZhuAudio ZG4 Example]
-vid=0x3654
-pid=0x5055
-usage_page=0xFF05
-usage=0x0001
-kind=headset
-connection=2.4g
-mode=output_input
-report_len=64
-request=cd ee 80 00 06 00 ff 08 02 fe 07 aa
-match_offset=9
-match_mask=0xFF
-match_value=0x07
-battery_offset=10
-battery_mask=0x7F
-battery_max=100
-charging_offset=10
-charging_mask=0x80`
-      },
-      mouse: {
-        title: "Feature-Report 2.4 GHz Mouse",
-        code: `[My Wireless Mouse]
-vid=0x1234
-pid=0x5678
-usage_page=0xFF02
-usage=0x0002
-kind=mouse
-connection=2.4g
-mode=feature
-report_len=64
-request=00 07 00 00
-reply_report_id=0x00
-battery_offset=5
-battery_mask=0x7F
-battery_max=100
-charging_offset=5
-charging_mask=0x80`
-      },
-      keyboard: {
-        title: "0–10 Step Wireless Keyboard",
-        code: `[My Wireless Keyboard]
-vid=0x1234
-pid=0xABCD
-usage_page=0xFF00
-kind=keyboard
-connection=2.4g
-mode=output_input
-request=06 04
-battery_offset=3
-battery_max=10`
-      }
-    };
-    const recipeTabs = document.getElementById("recipe-tabs");
-    const recipeTitle = document.getElementById("recipe-title");
-    const recipeCode = document.getElementById("recipe-code");
-    const recipeCopy = document.getElementById("recipe-copy");
-    let activeRecipe = "headset";
-    function renderRecipe() {
-      const r = RECIPES[activeRecipe];
-      recipeTitle.textContent = r.title;
-      recipeCode.textContent = r.code;
-    }
-    recipeTabs.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-recipe]");
-      if (!btn) return;
-      activeRecipe = btn.dataset.recipe;
-      for (const el of recipeTabs.querySelectorAll("button[data-recipe]")) {
-        el.setAttribute("aria-pressed", el === btn ? "true" : "false");
-      }
-      renderRecipe();
-    });
-    recipeCopy.addEventListener("click", () => {
-      navigator.clipboard?.writeText(RECIPES[activeRecipe].code).then(() => {
-        recipeCopy.textContent = "Copied";
-        setTimeout(() => { recipeCopy.textContent = "Copy snippet"; }, 1400);
-      }).catch(() => {});
-    });
-    renderRecipe();
-
-    fetch("https://api.github.com/repos/MertBak/battray/releases/latest")
-      .then(r => r.ok ? r.json() : null)
-      .then(rel => {
-        if (!rel || !rel.tag_name) return;
-        const tag = rel.tag_name;
-        const ver = tag.replace(/^v/, "");
-        document.getElementById("version-badge").innerHTML = '<span class="release-led" aria-hidden="true"></span>Latest Release: ' + tag;
-        document.getElementById("dl-release").href = rel.html_url;
-        const binary = (rel.assets || []).find(a => a.name === "battray.exe");
-        if (Number.isFinite(binary?.size) && binary.size > 0) {
-          document.getElementById("binary-size").textContent = Math.round(binary.size / 1024).toLocaleString("en-US") + " KiB";
+      // 8. Custom Device Recipes
+      var RECIPES = {
+        headset: {
+          title: "Multi-Frame Headset (match_offset / match_mask / match_value)",
+          code: "[ZhuAudio ZG4 Example]\nvid=0x3654\npid=0x5055\nusage_page=0xFF05\nusage=0x0001\nkind=headset\nconnection=2.4g\nmode=output_input\nreport_len=64\nrequest=cd ee 80 00 06 00 ff 08 02 fe 07 aa\nmatch_offset=9\nmatch_mask=0xFF\nmatch_value=0x07\nbattery_offset=10\nbattery_mask=0x7F\nbattery_max=100\ncharging_offset=10\ncharging_mask=0x80"
+        },
+        mouse: {
+          title: "Feature-Report 2.4 GHz Mouse",
+          code: "[My Wireless Mouse]\nvid=0x1234\npid=0x5678\nusage_page=0xFF02\nusage=0x0002\nkind=mouse\nconnection=2.4g\nmode=feature\nreport_len=64\nrequest=00 07 00 00\nreply_report_id=0x00\nbattery_offset=5\nbattery_mask=0x7F\nbattery_max=100\ncharging_offset=5\ncharging_mask=0x80"
+        },
+        keyboard: {
+          title: "0–10 Step Wireless Keyboard",
+          code: "[My Wireless Keyboard]\nvid=0x1234\npid=0xABCD\nusage_page=0xFF00\nkind=keyboard\nconnection=2.4g\nmode=output_input\nrequest=06 04\nbattery_offset=3\nbattery_max=10"
         }
-        const zipAsset = (rel.assets || []).find(a => a.name.endsWith(".zip"));
-        if (zipAsset) document.getElementById("dl-zip").href = zipAsset.browser_download_url;
-        else document.getElementById("dl-zip").href = `https://github.com/MertBak/battray/releases/download/${tag}/battray-${ver}-x64.zip`;
-      })
-      .catch(() => {});
+      };
+
+      var recipeTabs = document.getElementById("recipe-tabs");
+      var recipeTitle = document.getElementById("recipe-title");
+      var recipeCode = document.getElementById("recipe-code");
+      var activeRecipe = "headset";
+      function renderRecipe() {
+        var r = RECIPES[activeRecipe];
+        recipeTitle.textContent = r.title;
+        recipeCode.textContent = r.code;
+      }
+      recipeTabs.addEventListener("click", function (e) {
+        var btn = e.target.closest("button[data-recipe]");
+        if (!btn) return;
+        activeRecipe = btn.dataset.recipe;
+        recipeTabs.querySelectorAll("button[data-recipe]").forEach(function (b) {
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+        });
+        renderRecipe();
+      });
+      renderRecipe();
+
+      // 9. Universal Copy Buttons
+      document.querySelectorAll("button[data-copy-target]").forEach(function (btn) {
+        var defaultLabel = btn.textContent;
+        btn.addEventListener("click", function () {
+          var target = document.getElementById(btn.dataset.copyTarget);
+          if (!target || !navigator.clipboard) return;
+          navigator.clipboard.writeText(target.textContent).then(function () {
+            btn.textContent = "Copied";
+            setTimeout(function () { btn.textContent = defaultLabel; }, 1400);
+          }).catch(function () {});
+        });
+      });
+
+      // 10. Live GitHub Releases hydration
+      fetch("https://api.github.com/repos/MertBak/battray/releases/latest")
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (rel) {
+          if (!rel || !rel.tag_name) return;
+          var tag = rel.tag_name;
+          var ver = tag.replace(/^v/, "");
+          var badge = document.getElementById("version-badge");
+          if (badge) badge.textContent = "Latest Release: " + tag;
+          var releaseLink = document.getElementById("dl-release");
+          if (releaseLink && rel.html_url) releaseLink.href = rel.html_url;
+          var binary = (rel.assets || []).find(function (a) { return a.name === "battray.exe"; });
+          if (binary && isFinite(binary.size) && binary.size > 0) {
+            document.getElementById("binary-size").textContent = Math.round(binary.size / 1024).toLocaleString("en-US") + " KiB";
+          }
+          var zipAsset = (rel.assets || []).find(function (a) { return a.name && a.name.endsWith(".zip"); });
+          var zipLink = document.getElementById("dl-zip");
+          if (zipLink) {
+            zipLink.href = zipAsset
+              ? zipAsset.browser_download_url
+              : "https://github.com/MertBak/battray/releases/download/" + tag + "/battray-" + ver + "-x64.zip";
+          }
+        })
+        .catch(function () {});
+    })();
   </script>
 </body>
 </html>
