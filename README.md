@@ -47,6 +47,8 @@ BatTray ships as a standalone native executable (~1 MB) with one dependency, `wi
 - **Laptop / UPS, OBS / Stream Deck JSON & Backup:** Optional built-in laptop battery (`GetSystemPowerStatus`) and USB HID Power (`0x84`) UPS support, `--probe --json` and live `status.json` export for overlays/automation, `config.ini` export/import, and safe recovery if `config.ini` cannot be read.
 - **Verified Updates & Zero Telemetry:** Optional background update checks verify `SHA256SUMS.txt` and maintainer RSA signatures (`SHA256SUMS.txt.sig`). Opt-in **Auto-Install Updates** (off by default) installs verified updates only when the popup is closed and no fullscreen game is active.
 
+With **Settings → Appearance → Monitor → All**, turn on **Match primary size** to keep the widget close to the same physical size on each display. BatTray uses the pixel density reported by each monitor and keeps the adjustment within the Small to Large range. The option is off by default. If density information is unavailable, the widget follows Windows scaling.
+
 When several visible devices share an icon type, the taskbar adds short labels based on their display names or a number for matching names. Supported Bluetooth earbuds show separate left, right, and case readings when available, explicit receiver link loss shows as disconnected, and sleeping devices retain their last known reading. Supported Fantech and Rapoo receivers can also trigger refreshes from their own HID status events.
 
 ---

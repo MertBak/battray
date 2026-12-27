@@ -139,6 +139,7 @@ struct BarState {
     offset_px: i32,
     monitor_idx: u8,
     bar_scale: TaskbarScale,
+    match_primary_size: bool,
     taskbar_tone: TaskbarTone,
     ui_font: String,
     effective_scale: f32,
@@ -279,6 +280,7 @@ impl TaskbarWidget {
                 offset_px: 0,
                 monitor_idx,
                 bar_scale: TaskbarScale::Normal,
+                match_primary_size: false,
                 taskbar_tone: TaskbarTone::Auto,
                 thin_ring: false,
                 bar_opacity_pct: 100,
@@ -402,6 +404,9 @@ impl TaskbarWidget {
             st.enabled = config.show_taskbar_bar;
             st.style = config.taskbar_style;
             st.bar_scale = config.taskbar_scale;
+            st.match_primary_size = config.match_primary_size
+                && config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL
+                && monitor_idx != 0;
             st.taskbar_tone = config.taskbar_tone;
             st.thin_ring = config.thin_ring_bar;
             st.bar_opacity_pct =
@@ -816,7 +821,11 @@ impl TaskbarWidget {
         let scale = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
         let layout = {
             let mut st = unsafe { (*self.state).borrow_mut() };
-            let sf = st.bar_scale.factor();
+            let sf = if st.match_primary_size {
+                snapshot.match_primary_size(anchor, st.bar_scale.factor())
+            } else {
+                st.bar_scale.factor()
+            };
             let metrics = BarMetrics::compute(
                 is_docked,
                 anchor.has_backdrop,

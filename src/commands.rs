@@ -154,6 +154,9 @@ impl AppState {
                 );
             }
             CMD_MONITOR_ALL => self.config.taskbar_monitor = crate::config::TASKBAR_MONITOR_ALL,
+            tray::CMD_TOGGLE_MATCH_PRIMARY_SIZE => {
+                self.config.match_primary_size = !self.config.match_primary_size;
+            }
             CMD_MONITOR_BASE..=CMD_MONITOR_MAX => {
                 self.config.taskbar_monitor = (cmd - CMD_MONITOR_BASE) as u8;
             }

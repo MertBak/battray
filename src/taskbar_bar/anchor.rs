@@ -1,4 +1,43 @@
 use super::*;
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForMonitor, MDT_EFFECTIVE_DPI, MDT_RAW_DPI, MONITOR_DPI_TYPE,
+};
+
+fn monitor_dpi(monitor: HMONITOR, kind: MONITOR_DPI_TYPE) -> Option<(u32, u32)> {
+    let (mut x, mut y) = (0, 0);
+    if monitor.is_null()
+        || unsafe { GetDpiForMonitor(monitor, kind, &mut x, &mut y) } != 0
+        || x == 0
+        || y == 0
+    {
+        return None;
+    }
+    Some((x, y))
+}
+
+// Windows DPI controls layout pixels. Raw DPI converts those pixels to a
+// physical length. Only adjust the widget scale, leaving shell coordinates,
+// taskbar offsets and the shared widget protocol in the monitor's own DPI.
+fn physical_scale(scale: f32, primary_dpi: u32, primary_ppi: f32, dpi: u32, ppi: f32) -> f32 {
+    let factor = (primary_dpi as f32 * ppi) / (dpi as f32 * primary_ppi);
+    (scale * factor).clamp(TaskbarScale::Small.factor(), TaskbarScale::Large.factor())
+}
+
+#[test]
+fn physical_scale_matches_display_density_within_the_widget_size_limits() {
+    let matched = physical_scale(1.0, 120, 109.5, 96, 81.0);
+    assert!((matched - 0.925).abs() < 0.001);
+    assert_eq!((70.0 * matched).round(), 65.0);
+    assert_eq!(physical_scale(1.0, 120, 125.0, 96, 100.0), 1.0);
+    assert_eq!(
+        physical_scale(1.0, 96, 100.0, 96, 50.0),
+        TaskbarScale::Small.factor()
+    );
+    assert_eq!(
+        physical_scale(1.0, 96, 100.0, 96, 200.0),
+        TaskbarScale::Large.factor()
+    );
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum DockEdge {
@@ -89,6 +128,24 @@ impl AnchorSnapshot {
 
     pub(super) fn monitor_count(&self) -> usize {
         self.monitors.len().max(1)
+    }
+
+    pub(super) fn match_primary_size(&self, target: TaskbarAnchor, scale: f32) -> f32 {
+        let Some(primary) = self.for_monitor(0, true) else {
+            return scale;
+        };
+        if primary.monitor == target.monitor {
+            return scale;
+        }
+        // Average the two axes to reduce rounding error in the reported density.
+        let density =
+            |monitor| monitor_dpi(monitor, MDT_RAW_DPI).map(|(x, y)| (x as f32 + y as f32) / 2.0);
+        match (density(primary.monitor), density(target.monitor)) {
+            (Some(reference), Some(current)) => {
+                physical_scale(scale, primary.dpi, reference, target.dpi, current)
+            }
+            _ => scale,
+        }
     }
 }
 
@@ -826,17 +883,17 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
         _rc: *mut RECT,
         lparam: LPARAM,
     ) -> i32 {
-        let out = unsafe { &mut *(lparam as *mut Vec<(bool, RECT, RECT)>) };
+        let out = unsafe { &mut *(lparam as *mut Vec<(bool, HMONITOR, RECT, RECT)>) };
         let mut mi: MONITORINFO = unsafe { zeroed() };
         mi.cbSize = size_of::<MONITORINFO>() as u32;
         if unsafe { GetMonitorInfoW(hmon, &mut mi) } != 0 {
             let is_primary = (mi.dwFlags & 1) != 0;
-            out.push((is_primary, mi.rcMonitor, mi.rcWork));
+            out.push((is_primary, hmon, mi.rcMonitor, mi.rcWork));
         }
         1
     }
 
-    let mut raw: Vec<(bool, RECT, RECT)> = Vec::new();
+    let mut raw: Vec<(bool, HMONITOR, RECT, RECT)> = Vec::new();
     unsafe {
         EnumDisplayMonitors(
             null_mut(),
@@ -845,12 +902,15 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
             &mut raw as *mut _ as LPARAM,
         );
     }
-    raw.sort_by_key(|(is_primary, mon, _)| (!*is_primary, mon.left, mon.top));
+    raw.sort_by_key(|(is_primary, _, mon, _)| (!*is_primary, mon.left, mon.top));
 
-    let dpi = unsafe { GetDpiForSystem().max(96) };
-    let band_h = ((48.0 * dpi as f32) / 96.0).round() as i32;
     raw.into_iter()
-        .map(|(_, mon, wa)| {
+        .map(|(_, monitor, mon, wa)| {
+            let dpi = monitor_dpi(monitor, MDT_EFFECTIVE_DPI)
+                .map(|(x, _)| x)
+                .unwrap_or_else(|| unsafe { GetDpiForSystem() })
+                .max(96);
+            let band_h = ((48.0 * dpi as f32) / 96.0).round() as i32;
             let tb_rc = if wa.bottom < mon.bottom && wa.bottom > mon.top {
                 RECT {
                     left: mon.left,
@@ -866,7 +926,6 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
                     bottom: wa.bottom,
                 }
             };
-            let monitor = unsafe { MonitorFromRect(&tb_rc, MONITOR_DEFAULTTONEAREST) };
             TaskbarAnchor {
                 hwnd: null_mut(),
                 monitor,
