@@ -87,7 +87,7 @@ When several visible devices share an icon type, the taskbar adds short labels b
 > Check **[SUPPORTED_DEVICES.md](SUPPORTED_DEVICES.md)** for the full brand & protocol matrix or open **Settings → Report Device** in BatTray to prepare a support request.
 
 ### Download & Run
-1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.29.0-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
+1. Download **`BatTray-Setup.exe`** (Windows Installer), portable **`battray.exe`**, or the **`battray-2.30.0-x64.zip`** rustyfiles add-on package from the [GitHub Releases](https://github.com/MertBak/battray/releases) page (or install via Scoop / Winget below):
    - **Scoop:** `scoop bucket add battray https://github.com/MertBak/battray` then `scoop install battray`
    - **Winget** (submitted in [microsoft/winget-pkgs#498176](https://github.com/microsoft/winget-pkgs/pull/498176)): `winget install MertBak.BatTray`
 2. Double-click `battray.exe` — connected wireless devices appear directly on your taskbar and **Start with Windows** is enabled automatically on first launch.
@@ -124,7 +124,7 @@ Xbox readings from XInput are tied to a temporary controller slot. They display 
 ```
 
 ### Custom Device Profiles (`custom-devices.ini`)
-Have a 2.4 GHz mouse, keyboard, or headset that isn't built in yet? Run `.\battray.exe --dump-hid` and add a profile in `%APPDATA%\BatTray\custom-devices.ini` without waiting for a new release:
+Have a 2.4 GHz mouse, keyboard, or headset that isn't built in yet? Run `.\battray.exe --dump-hid` and add a profile in `%APPDATA%\BatTray\custom-devices.ini` without waiting for a new release. See **[CUSTOM_DEVICES.md](CUSTOM_DEVICES.md)** for the full key reference and ready-to-paste recipes.
 
 ```ini
 [My Wireless Mouse]

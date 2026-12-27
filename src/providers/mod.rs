@@ -1,3 +1,4 @@
+pub mod airpods;
 pub mod asus;
 pub mod bluetooth;
 pub mod community;

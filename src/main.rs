@@ -54,8 +54,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, GetMessageW,
     GetWindowLongPtrW, IDOK, IsWindow, KillTimer, LoadIconW, MB_ICONERROR, MB_ICONINFORMATION,
     MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MSG, MessageBoxW, PBT_APMRESUMEAUTOMATIC,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer,
-    SetWindowLongPtrW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    PBT_APMRESUMESUSPEND, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
+    SetTimer, SetWindowLongPtrW, TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
     WM_COMMAND, WM_DESTROY, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
     WM_LBUTTONUP, WM_MBUTTONUP, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP,
     WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
@@ -128,6 +128,7 @@ const UPDATE_CHECK_INTERVAL_SECS: u64 = 21_600;
 const TIMER_DEVCHANGE_DEBOUNCE: usize = 1;
 const TIMER_BAR_ANCHOR: usize = 2;
 const TIMER_BAR_SETTLE: usize = 3;
+const TIMER_WAKE_FOLLOWUP: usize = 4;
 const HOTKEY_ID_TOGGLE_POPUP: i32 = 1;
 const VK_B: u32 = 0x42;
 const MAIN_CLASS_NAME: &str = "BatTrayHiddenHostClass";
@@ -1034,6 +1035,7 @@ fn main() {
         sync_global_hotkey(hwnd, false);
         KillTimer(hwnd, TIMER_BAR_ANCHOR);
         KillTimer(hwnd, TIMER_BAR_SETTLE);
+        KillTimer(hwnd, TIMER_WAKE_FOLLOWUP);
         HOST_HWND_GLOBAL.store(0, Ordering::Relaxed);
         if !win_hook.is_null() {
             UnhookWinEvent(win_hook);
@@ -1327,9 +1329,12 @@ fn dispatch_host_message(
             0
         }
         WM_POWERBROADCAST => {
-            if wparam == PBT_APMRESUMEAUTOMATIC as usize {
+            if wparam == PBT_APMRESUMEAUTOMATIC as usize || wparam == PBT_APMRESUMESUSPEND as usize
+            {
                 unsafe {
-                    SetTimer(hwnd, TIMER_DEVCHANGE_DEBOUNCE, 2000, None);
+                    SetTimer(hwnd, TIMER_BAR_SETTLE, 1500, None);
+                    SetTimer(hwnd, TIMER_DEVCHANGE_DEBOUNCE, 2500, None);
+                    SetTimer(hwnd, TIMER_WAKE_FOLLOWUP, 7000, None);
                 }
             }
             0
@@ -1338,6 +1343,11 @@ fn dispatch_host_message(
             if wparam == TIMER_DEVCHANGE_DEBOUNCE {
                 unsafe {
                     KillTimer(hwnd, TIMER_DEVCHANGE_DEBOUNCE);
+                }
+                app.trigger_refresh();
+            } else if wparam == TIMER_WAKE_FOLLOWUP {
+                unsafe {
+                    KillTimer(hwnd, TIMER_WAKE_FOLLOWUP);
                 }
                 app.trigger_refresh();
             } else if wparam == TIMER_BAR_SETTLE {

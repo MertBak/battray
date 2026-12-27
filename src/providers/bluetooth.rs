@@ -668,19 +668,23 @@ pub fn poll_bluetooth(
             continue;
         }
 
-        let vendor_reading = g.classic_addr.filter(|_| g.connected).and_then(|address| {
-            super::sony_headphones::read(address, &name)
-                .or_else(|| super::nothing_ear::read(address, &name))
-                .or_else(|| {
-                    super::galaxy_buds::read(address, &name).and_then(|parts| {
-                        Some((
-                            parts.lowest_earbud().or(parts.case)?.0,
-                            ChargeStatus::Unknown,
-                            Some(parts),
-                        ))
+        let vendor_reading = g
+            .classic_addr
+            .filter(|_| g.connected)
+            .and_then(|address| {
+                super::sony_headphones::read(address, &name)
+                    .or_else(|| super::nothing_ear::read(address, &name))
+                    .or_else(|| {
+                        super::galaxy_buds::read(address, &name).and_then(|parts| {
+                            Some((
+                                parts.lowest_earbud().or(parts.case)?.0,
+                                ChargeStatus::Unknown,
+                                Some(parts),
+                            ))
+                        })
                     })
-                })
-        });
+            })
+            .or_else(|| g.connected.then(|| super::airpods::read(&name)).flatten());
         let kind = classify_bt_device(&name, g.cod, g.has_audio_node);
 
         // Always include connected Bluetooth devices that report battery.

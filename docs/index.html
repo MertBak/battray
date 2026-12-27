@@ -636,6 +636,70 @@
     }
     .compat-empty p { color: var(--secondary); font-size: 0.88rem; margin: 0; }
 
+    /* Live refresh button & AirPods readout */
+    .demo-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .demo-refresh {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 3px;
+      background: var(--elevated);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .demo-refresh:hover { border-color: var(--accent); }
+    .demo-refresh svg { width: 14px; height: 14px; display: block; }
+    .demo-refresh.is-busy svg { animation: demo-spin 0.9s linear infinite; color: var(--accent); }
+    @keyframes demo-spin { to { transform: rotate(360deg); } }
+    .demo-parts {
+      display: flex;
+      gap: 8px;
+      font-size: 0.72rem;
+      color: var(--secondary);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Recipe gallery */
+    .recipe-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .recipe-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    .recipe-head h3 { margin: 0; }
+    .copy-btn {
+      padding: 4px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 3px;
+      background: var(--elevated);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); }
+
     /* Install & Diagnostics */
     .install-grid {
       display: grid;
@@ -744,10 +808,10 @@
           <div class="cta-row">
             <a id="dl-setup" class="btn btn-primary" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download Installer (.exe)</a>
             <a id="dl-portable" class="btn" href="https://github.com/MertBak/battray/releases/latest/download/battray.exe">Portable .exe</a>
-            <a id="dl-zip" class="btn" href="https://github.com/MertBak/battray/releases/download/v2.29.0/battray-2.29.0-x64.zip">rustyfiles .zip</a>
+            <a id="dl-zip" class="btn" href="https://github.com/MertBak/battray/releases/download/v2.30.0/battray-2.30.0-x64.zip">rustyfiles .zip</a>
           </div>
           <div class="release-meta">
-            <span id="version-badge"><span class="release-led" aria-hidden="true"></span>Latest Release: v2.29.0</span>
+            <span id="version-badge"><span class="release-led" aria-hidden="true"></span>Latest Release: v2.30.0</span>
             <a id="dl-release" href="https://github.com/MertBak/battray/releases/latest">Release notes &amp; SHA-256</a>
             <a href="https://github.com/MertBak/battray/blob/main/CHANGELOG.md">Changelog</a>
             <a href="https://github.com/MertBak/battray/issues/new?template=device_request.yml">Request device</a>
@@ -789,7 +853,7 @@
           <div class="caps-primary">
             <div class="cap-feature">
               <h3>Taskbar, All Monitors &amp; Ring styles</h3>
-              <p>Embeds directly inside the Windows 10/11 taskbar on one display or <strong>All Monitors</strong> with Full, Compact, Percent, and <strong>Ring / Thin Ring</strong> layouts, opacity levels, and 4-edge <strong>rustyfiles</strong> dock following.</p>
+              <p>Embeds directly inside the Windows 10/11 taskbar with <strong>8×/4× supersampled</strong> crisp icons and text, <strong>Match primary size</strong> for mixed-DPI monitors, Full / Compact / Percent / Ring styles, and 4-edge <strong>rustyfiles</strong> dock following.</p>
             </div>
             <div class="cap-feature">
               <h3>24h / 7d history charts &amp; wear trend</h3>
@@ -822,7 +886,7 @@
               <span class="cap-index">04</span>
               <div>
                 <h3>Direct HID &amp; BLE GATT telemetry</h3>
-                <p>Reads battery state directly from Razer, Logitech HID++, ASUS ROG, SteelSeries, Corsair, HyperX, Sony, Xbox, CompX OEM mice, earbuds, UPS units, and standard BLE GATT services.</p>
+                <p>Reads battery state directly from Razer, Logitech HID++, ASUS ROG, SteelSeries, Corsair, HyperX, Sony, Xbox, <strong>AirPods / Beats BLE (L/R/Case)</strong>, CompX OEM mice, UPS units, and standard BLE GATT services.</p>
               </div>
             </div>
           </div>
@@ -847,14 +911,22 @@
                 </div>
               </div>
               <div class="demo-chip">
-                <div class="demo-chip-row"><span>Headset</span><strong>91%</strong></div>
-                <div class="demo-meter" aria-hidden="true">
-                  <span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg is-lit"></span><span class="demo-seg"></span>
-                </div>
+                <div class="demo-chip-row"><span>AirPods Pro</span><strong>80%</strong></div>
+                <div class="demo-parts"><span>L 80%</span><span>R 90%</span><span>C 60%</span></div>
               </div>
             </div>
           </div>
           <div class="demo-controls">
+            <div class="demo-toolbar">
+              <span>Live poll preview</span>
+              <button type="button" class="demo-refresh" id="demo-refresh" aria-label="Simulate manual refresh">
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M13 8a5 5 0 1 1-1.46-3.54L13 6" />
+                  <path d="M13 2.5V6H9.5" />
+                </svg>
+                <span id="demo-refresh-label">Refresh</span>
+              </button>
+            </div>
             <label for="demo-level">Mouse battery
               <input id="demo-level" type="range" min="0" max="100" value="76" />
             </label>
@@ -902,10 +974,33 @@
         <div id="compat-grid" class="compat-grid"></div>
       </section>
 
+      <section id="recipes" class="block" aria-labelledby="recipes-title">
+        <div class="section-head">
+          <div>
+            <span class="section-eyebrow">04 // Custom Profiles</span>
+            <h2 id="recipes-title">custom-devices.ini recipes</h2>
+            <p class="section-note">Drop a snippet into <code>%APPDATA%\BatTray\custom-devices.ini</code> to add a 2.4 GHz device without recompiling.</p>
+          </div>
+          <a class="btn" href="https://github.com/MertBak/battray/blob/main/CUSTOM_DEVICES.md">Full Recipe Guide</a>
+        </div>
+        <div class="recipe-tabs" id="recipe-tabs" role="group" aria-label="Choose custom device recipe">
+          <button type="button" class="compat-pill" data-recipe="headset" aria-pressed="true">Multi-Frame Headset (ACK skip)</button>
+          <button type="button" class="compat-pill" data-recipe="mouse" aria-pressed="false">Feature-Report Mouse</button>
+          <button type="button" class="compat-pill" data-recipe="keyboard" aria-pressed="false">0–10 Step Keyboard</button>
+        </div>
+        <div class="panel">
+          <div class="recipe-head">
+            <h3 id="recipe-title">Multi-Frame Headset (match_offset / match_mask / match_value)</h3>
+            <button type="button" class="copy-btn" id="recipe-copy">Copy snippet</button>
+          </div>
+          <pre id="recipe-code"></pre>
+        </div>
+      </section>
+
       <section id="install" class="block">
         <div class="section-head">
           <div>
-            <span class="section-eyebrow">04 // Install</span>
+            <span class="section-eyebrow">05 // Install</span>
             <h2>Install &amp; diagnostics</h2>
           </div>
         </div>
@@ -1014,7 +1109,7 @@ battray.exe --dump-hid</pre>
       { brand: "MCHOSE / XIBERIA / Dark Project", cat: "Headsets", modes: ["2.4 GHz"], info: "MCHOSE V9 / V9 Turbo / S9 / G9 / X9 (3837), XIBERIA K03S / K05S (36F9:C001), AULA A7Pro, Dark Project HS5 V2 (10D6:B011), Fractal Scape (36BC), ZhuAudio ZG4 (3654:5055)." },
       { brand: "Keychron / NuPhy / Wobkey", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Keychron Q/K Max, HE, M1-M7, G6 HE / TurboLink 8K (3434:D05A/D09D), NuPhy (19F5), Wobkey Rainy75 (320F:5088), 8BitDo Retro 87 (2DC8:2028/202E)." },
       { brand: "Akko / MonsGeek / SONiX", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Akko, MonsGeek, EPOMAKER (3151), AULA F75/F87, AJAZZ, CHERRY MX 3.0S/LP (046A), Lofree Flow2 (388D:0002), SONiX FF60." },
-      { brand: "Apple / Galaxy Buds / Nothing", cat: "Earbuds", modes: ["Bluetooth"], info: "AirPods, Beats, Samsung Galaxy Buds (RFCOMM), Nothing Ear / CMF Buds (NT Link), Apple Magic Mouse / Keyboard / Trackpad." },
+      { brand: "Apple / Beats / Galaxy Buds / Nothing", cat: "Earbuds", modes: ["BLE Continuity", "Bluetooth"], info: "AirPods 1–4 / Pro / Max & Beats (passive BLE L/R/Case + charging), Samsung Galaxy Buds (RFCOMM), Nothing Ear / CMF Buds (NT Link), Apple Magic Mouse / Keyboard / Trackpad." },
       { brand: "Generic BLE GATT & HID", cat: "System", modes: ["BLE GATT", "Bluetooth", "USB"], info: "Any Bluetooth LE device exposing Battery Service 0x180F / 0x2A19, Windows PnP battery property, or standard HID Battery Strength (06:20 / 85:64)." },
       { brand: "Laptop / UPS / Phone Link", cat: "System", modes: ["Internal", "USB", "Phone Link"], info: "Internal laptop batteries, USB HID UPS units (0x84/0x85), and Android via Windows Phone Link (optional in Settings)." }
     ];
@@ -1086,8 +1181,200 @@ battray.exe --dump-hid</pre>
         el.setAttribute("aria-pressed", el === btn ? "true" : "false");
       }
       renderCompat();
+
+    const demoRefresh = document.getElementById("demo-refresh");
+    const demoRefreshLabel = document.getElementById("demo-refresh-label");
+    let refreshTimer = null;
+    demoRefresh.addEventListener("click", () => {
+      if (refreshTimer) return;
+      demoRefresh.classList.add("is-busy");
+      demoRefreshLabel.textContent = "Polling...";
+      refreshTimer = setTimeout(() => {
+        demoRefresh.classList.remove("is-busy");
+        demoRefreshLabel.textContent = "Refresh";
+        refreshTimer = null;
+      }, 1200);
+    });
+
+    const RECIPES = {
+      headset: {
+        title: "Multi-Frame Headset (match_offset / match_mask / match_value)",
+        code: `[ZhuAudio ZG4 Example]
+vid=0x3654
+pid=0x5055
+usage_page=0xFF05
+usage=0x0001
+kind=headset
+connection=2.4g
+mode=output_input
+report_len=64
+request=cd ee 80 00 06 00 ff 08 02 fe 07 aa
+match_offset=9
+match_mask=0xFF
+match_value=0x07
+battery_offset=10
+battery_mask=0x7F
+battery_max=100
+charging_offset=10
+charging_mask=0x80`
+      },
+      mouse: {
+        title: "Feature-Report 2.4 GHz Mouse",
+        code: `[My Wireless Mouse]
+vid=0x1234
+pid=0x5678
+usage_page=0xFF02
+usage=0x0002
+kind=mouse
+connection=2.4g
+mode=feature
+report_len=64
+request=00 07 00 00
+reply_report_id=0x00
+battery_offset=5
+battery_mask=0x7F
+battery_max=100
+charging_offset=5
+charging_mask=0x80`
+      },
+      keyboard: {
+        title: "0–10 Step Wireless Keyboard",
+        code: `[My Wireless Keyboard]
+vid=0x1234
+pid=0xABCD
+usage_page=0xFF00
+kind=keyboard
+connection=2.4g
+mode=output_input
+request=06 04
+battery_offset=3
+battery_max=10`
+      }
+    };
+    const recipeTabs = document.getElementById("recipe-tabs");
+    const recipeTitle = document.getElementById("recipe-title");
+    const recipeCode = document.getElementById("recipe-code");
+    const recipeCopy = document.getElementById("recipe-copy");
+    let activeRecipe = "headset";
+    function renderRecipe() {
+      const r = RECIPES[activeRecipe];
+      recipeTitle.textContent = r.title;
+      recipeCode.textContent = r.code;
+    }
+    recipeTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-recipe]");
+      if (!btn) return;
+      activeRecipe = btn.dataset.recipe;
+      for (const el of recipeTabs.querySelectorAll("button[data-recipe]")) {
+        el.setAttribute("aria-pressed", el === btn ? "true" : "false");
+      }
+      renderRecipe();
+    });
+    recipeCopy.addEventListener("click", () => {
+      navigator.clipboard?.writeText(RECIPES[activeRecipe].code).then(() => {
+        recipeCopy.textContent = "Copied";
+        setTimeout(() => { recipeCopy.textContent = "Copy snippet"; }, 1400);
+      }).catch(() => {});
+    });
+    renderRecipe();
     });
     renderCompat();
+
+    const demoRefresh = document.getElementById("demo-refresh");
+    const demoRefreshLabel = document.getElementById("demo-refresh-label");
+    let refreshTimer = null;
+    demoRefresh.addEventListener("click", () => {
+      if (refreshTimer) return;
+      demoRefresh.classList.add("is-busy");
+      demoRefreshLabel.textContent = "Polling...";
+      refreshTimer = setTimeout(() => {
+        demoRefresh.classList.remove("is-busy");
+        demoRefreshLabel.textContent = "Refresh";
+        refreshTimer = null;
+      }, 1200);
+    });
+
+    const RECIPES = {
+      headset: {
+        title: "Multi-Frame Headset (match_offset / match_mask / match_value)",
+        code: `[ZhuAudio ZG4 Example]
+vid=0x3654
+pid=0x5055
+usage_page=0xFF05
+usage=0x0001
+kind=headset
+connection=2.4g
+mode=output_input
+report_len=64
+request=cd ee 80 00 06 00 ff 08 02 fe 07 aa
+match_offset=9
+match_mask=0xFF
+match_value=0x07
+battery_offset=10
+battery_mask=0x7F
+battery_max=100
+charging_offset=10
+charging_mask=0x80`
+      },
+      mouse: {
+        title: "Feature-Report 2.4 GHz Mouse",
+        code: `[My Wireless Mouse]
+vid=0x1234
+pid=0x5678
+usage_page=0xFF02
+usage=0x0002
+kind=mouse
+connection=2.4g
+mode=feature
+report_len=64
+request=00 07 00 00
+reply_report_id=0x00
+battery_offset=5
+battery_mask=0x7F
+battery_max=100
+charging_offset=5
+charging_mask=0x80`
+      },
+      keyboard: {
+        title: "0–10 Step Wireless Keyboard",
+        code: `[My Wireless Keyboard]
+vid=0x1234
+pid=0xABCD
+usage_page=0xFF00
+kind=keyboard
+connection=2.4g
+mode=output_input
+request=06 04
+battery_offset=3
+battery_max=10`
+      }
+    };
+    const recipeTabs = document.getElementById("recipe-tabs");
+    const recipeTitle = document.getElementById("recipe-title");
+    const recipeCode = document.getElementById("recipe-code");
+    const recipeCopy = document.getElementById("recipe-copy");
+    let activeRecipe = "headset";
+    function renderRecipe() {
+      const r = RECIPES[activeRecipe];
+      recipeTitle.textContent = r.title;
+      recipeCode.textContent = r.code;
+    }
+    recipeTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-recipe]");
+      if (!btn) return;
+      activeRecipe = btn.dataset.recipe;
+      for (const el of recipeTabs.querySelectorAll("button[data-recipe]")) {
+        el.setAttribute("aria-pressed", el === btn ? "true" : "false");
+      }
+      renderRecipe();
+    });
+    recipeCopy.addEventListener("click", () => {
+      navigator.clipboard?.writeText(RECIPES[activeRecipe].code).then(() => {
+        recipeCopy.textContent = "Copied";
+        setTimeout(() => { recipeCopy.textContent = "Copy snippet"; }, 1400);
+      }).catch(() => {});
+    });
+    renderRecipe();
 
     fetch("https://api.github.com/repos/MertBak/battray/releases/latest")
       .then(r => r.ok ? r.json() : null)

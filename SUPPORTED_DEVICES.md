@@ -26,6 +26,7 @@ BatTray reads live battery percentage and charging status directly from Windows 
 | Sony DualSense | Bluetooth HID | `054C:0CE6` | **Protocol / fixture.** BatTray has a separate Bluetooth input report path and a shared battery state decoder. |
 | Xbox wireless controllers | Xbox Wireless / XInput | XInput battery levels | **Protocol / fixture.** BatTray exercises empty, low, medium, and full XInput level mapping. |
 | Devices with BLE Battery Service | Bluetooth LE | GATT `0x180F` / `0x2A19` | **Protocol.** Coverage depends on the device exposing battery data to Windows in this connection mode. |
+| Apple AirPods & Beats | Bluetooth / BLE Continuity | Apple `0x004C` type `0x07` | **Protocol / fixture.** Reads left, right, and case percentages (10% steps) plus charging flags via passive WinRT BLE advertisements when connected (no pairing changes, no extra crates). |
 
 For a confirmation, include the BatTray version, connection mode, VID:PID if applicable, and whether the battery percentage appeared and updated. Report Bluetooth and receiver results individually when the device supports both.
 
@@ -90,6 +91,7 @@ The BatTray test suite uses protocol examples to exercise report decoding and de
 | Standard HID battery fields | Generic Device Controls Battery Strength (`06:20`) and Battery System Relative State of Charge (`85:64`), only when declared in the HID report descriptor. [HID Usage Tables][hid-spec] |
 | Fantech Raigor | `1EA7:0064/0066` and matching `32C2:0064/0066` mouse receivers. A receiver can repeat its last known level. [Receiver protocol][raigor] |
 | Samsung Galaxy Buds | Passive status frames over the paired earbuds' RFCOMM service. BatTray shows the lower available earbud percentage. [Device support][batteryhub] |
+| Apple AirPods & Beats | Passive WinRT BLE Continuity Proximity Pairing (`0x004C` type `0x07`) advertisements showing left, right, and case percentages plus charging flags when connected. |
 | Sony Headphones Connect models | Connected WH, WF, WI, MDR and LinkBuds models exposing a compatible MDR v1/v2 RFCOMM service. BatteryHub documents the protocol for this family. [Device support][batteryhub] |
 | Nothing Ear / CMF Buds | NT Link RFCOMM battery command on connected earbuds. The lower available earbud is displayed. [Device support][batteryhub] |
 | Android via Phone Link | Reads a recent, connected Start menu card locally. English and Japanese card formats are recognized. [Phone Link coverage][batteryhub] |
@@ -98,7 +100,7 @@ For the Keychron M5/M6 8K wired interfaces (`3434:D048/D049`), the Ultra-Link 8K
 
 ### BatteryHub coverage still pending
 
-Dedicated Bluetooth protocols for AirPods/Beats and Soundcore remain separate from BatTray's standard Windows Bluetooth battery support. Other outstanding examples include Sony INZONE over USB serial, GameSir Cyclone Pro over its vendor BLE service, Turtle Beach Stealth 700 Gen 3, additional Logitech and SteelSeries receiver revisions, and other model-specific keyboard and mouse protocols in BatteryHub's table. [Reference device list][batteryhub]
+Dedicated Bluetooth protocols for Soundcore remain separate from BatTray's standard Windows Bluetooth battery support. Other outstanding examples include Sony INZONE over USB serial, GameSir Cyclone Pro over its vendor BLE service, Turtle Beach Stealth 700 Gen 3, additional Logitech and SteelSeries receiver revisions, and other model-specific keyboard and mouse protocols in BatteryHub's table. [Reference device list][batteryhub]
 
 [batteryhub]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/README.md#supported-devices
 [maxwell]: https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/blob/2c90c5c0b35dce82df7c3b0258453d1f63767e13/docs/audeze_maxwell.md

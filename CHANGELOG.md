@@ -3,6 +3,16 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.30.0] - 2026-12-27
+
+### Added
+- **AirPods & Beats BLE Battery Telemetry:** Added native passive WinRT BLE Continuity Proximity Pairing (`0x004C` type `0x07`) reader (`src/providers/airpods.rs`) loaded dynamically via `combase.dll` (zero extra crates). Reads Left, Right, and Case percentages (10% steps) plus charging flags when connected, handles flipped L/R nibbles, and supports AirPods 1–4 / Pro / Max, Powerbeats, and Beats headphones/earbuds.
+- **Smart Wake-from-Sleep Dual Refresh:** `WM_POWERBROADCAST` now handles both `PBT_APMRESUMEAUTOMATIC` and `PBT_APMRESUMESUSPEND`, re-asserts taskbar Z-order after 1.5 s, and runs two staggered refreshes (2.5 s + 7 s) so slow-reconnecting 2.4 GHz dongles and Bluetooth headsets recover cleanly.
+- **Custom Device Recipe Gallery:** Added [`CUSTOM_DEVICES.md`](CUSTOM_DEVICES.md) with the complete `custom-devices.ini` key reference and ready-to-paste recipes, linked from `README.md`, and added an interactive **Recipes** section with one-click Copy buttons to the website.
+
+### Changed
+- **Website Live Workbench:** Updated `docs/index.html` to showcase 8×/4× supersampled rendering, **Match primary size**, **AirPods Pro** L/R/Case readings, and an interactive **Refresh** button matching the new popup progress ring.
+
 ## [2.29.0] - 2026-12-27
 
 ### Added
