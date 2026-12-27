@@ -189,7 +189,14 @@ fn apply_sleep_cache(
     now_unix: u64,
 ) {
     let key = dev.id.clone();
-    if dev.percent.is_some() {
+    // An offline value is display-only: retain the last actual sample without
+    // recording a new measurement or refreshing the age of the memory cache.
+    if dev.status == ChargeStatus::Disconnected && dev.percent.is_none() {
+        dev.percent = last_known
+            .get(&key)
+            .and_then(|previous| previous.percent)
+            .or_else(|| history.last_known_percent(history_key, now_unix, u64::MAX));
+    } else if dev.percent.is_some() && dev.status != ChargeStatus::Disconnected {
         last_known.insert(key, dev.clone());
     } else if dev.status == ChargeStatus::Sleeping {
         if let Some(prev) = last_known.get(&key)
@@ -802,6 +809,53 @@ mod tests {
         };
         apply_sleep_cache(&mut sleeping2, &mut last_known, &hist, hkey, 11_200);
         assert_eq!(sleeping2.percent, Some(52));
+    }
+
+    #[test]
+    fn disconnected_cache_restores_last_sample_even_after_restart() {
+        let mut hist = BatteryHistory::ephemeral();
+        let mut cache = HashMap::new();
+        let key = "device:hid:headset";
+        let mut dev = test_device(
+            "hid:headset",
+            "headset",
+            ConnectionType::Wireless24G,
+            ChargeStatus::Discharging,
+        );
+        dev.percent = Some(61);
+        hist.record_and_compute(key, dev.kind, &dev.name, 10_000, dev.percent, dev.status);
+        dev.status = ChargeStatus::Disconnected;
+        dev.percent = None;
+        apply_sleep_cache(&mut dev, &mut cache, &hist, key, 200_000);
+        assert_eq!(dev.percent, Some(61));
+        assert_eq!(dev.status, ChargeStatus::Disconnected);
+        assert!(dev.is_inactive());
+        assert!(cache.is_empty());
+        dev.status = ChargeStatus::Discharging;
+        dev.percent = Some(42);
+        apply_sleep_cache(&mut dev, &mut cache, &hist, key, 200_001);
+        dev.status = ChargeStatus::Disconnected;
+        dev.percent = None;
+        apply_sleep_cache(&mut dev, &mut cache, &hist, key, 200_002);
+        assert_eq!(dev.percent, Some(42));
+        assert_eq!(dev.status, ChargeStatus::Disconnected);
+        assert_eq!(cache[&dev.id].status, ChargeStatus::Discharging);
+    }
+
+    #[test]
+    fn disconnected_without_recorded_sample_remains_unknown() {
+        let hist = BatteryHistory::ephemeral();
+        let mut cache = HashMap::new();
+        let mut dev = test_device(
+            "hid:never-seen",
+            "never-seen",
+            ConnectionType::Wireless24G,
+            ChargeStatus::Disconnected,
+        );
+        dev.percent = None;
+        apply_sleep_cache(&mut dev, &mut cache, &hist, "device:hid:never-seen", 1000);
+        assert_eq!(dev.percent, None);
+        assert_eq!(dev.status, ChargeStatus::Disconnected);
     }
 
     fn test_device(

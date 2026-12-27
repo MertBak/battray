@@ -1508,6 +1508,9 @@ pub(crate) fn format_tooltip_lines(dev: &DeviceBattery) -> (String, String) {
             }
         }
         ChargeStatus::Paused => format!("{pct_str} · {}", s.polling_paused),
+        ChargeStatus::Disconnected if dev.percent.is_some() => {
+            format!("{pct_str} · {}", s.device_disconnected)
+        }
         ChargeStatus::Disconnected => s.device_disconnected.to_owned(),
         ChargeStatus::Unknown => pct_str,
     };
@@ -2134,6 +2137,14 @@ mod tests {
             since_charge_mins: Some(150),
             ..disch
         };
+        let disconnected = DeviceBattery {
+            status: ChargeStatus::Disconnected,
+            ..sleepy.clone()
+        };
+        let (_, offline) = format_tooltip_lines(&disconnected);
+        assert!(offline.contains(&format!("~{}", format_percent(54))));
+        assert!(offline.contains(tr().device_disconnected));
+
         let (_, s2) = format_tooltip_lines(&sleepy);
         assert!(s2.contains(&format!("~{}", format_percent(54))));
         assert!(s2.contains(&format_duration_short(150)));
