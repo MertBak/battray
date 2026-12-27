@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="165" height="20" role="img" aria-label="Platform: Windows 10 / 11">
+  <title>Platform: Windows 10 / 11</title>
+  <linearGradient id="s" x2="0" y2="100%">
+    <stop offset="0" stop-color="#fff" stop-opacity=".1"/>
+    <stop offset="1" stop-color="#000" stop-opacity=".1"/>
+  </linearGradient>
+  <clipPath id="r">
+    <rect width="165" height="20" rx="3" fill="#fff"/>
+  </clipPath>
+  <g clip-path="url(#r)">
+    <rect width="60" height="20" fill="#27272A"/>
+    <rect x="60" width="105" height="20" fill="#3F3F46"/>
+    <rect width="165" height="20" fill="url(#s)"/>
+    <rect x="0.5" y="0.5" width="164" height="19" rx="2.5" fill="none" stroke="#fff" stroke-opacity=".1"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
+    <text x="30" y="15" fill="#010101" fill-opacity=".3">Platform</text>
+    <text x="30" y="14">Platform</text>
+    <text x="112.5" y="15" fill="#010101" fill-opacity=".3">Windows 10 / 11</text>
+    <text x="112.5" y="14">Windows 10 / 11</text>
+  </g>
+</svg>

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="116" height="20" role="img" aria-label="Rust: Pure Win32">
+  <title>Rust: Pure Win32</title>
+  <linearGradient id="s" x2="0" y2="100%">
+    <stop offset="0" stop-color="#fff" stop-opacity=".1"/>
+    <stop offset="1" stop-color="#000" stop-opacity=".1"/>
+  </linearGradient>
+  <clipPath id="r">
+    <rect width="116" height="20" rx="3" fill="#fff"/>
+  </clipPath>
+  <g clip-path="url(#r)">
+    <rect width="40" height="20" fill="#27272A"/>
+    <rect x="40" width="76" height="20" fill="#E8501A"/>
+    <rect width="116" height="20" fill="url(#s)"/>
+    <rect x="0.5" y="0.5" width="115" height="19" rx="2.5" fill="none" stroke="#fff" stroke-opacity=".1"/>
+  </g>
+  <g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" font-size="11">
+    <text x="20" y="15" fill="#010101" fill-opacity=".3">Rust</text>
+    <text x="20" y="14">Rust</text>
+    <text x="78" y="15" fill="#010101" fill-opacity=".3">Pure Win32</text>
+    <text x="78" y="14">Pure Win32</text>
+  </g>
+</svg>

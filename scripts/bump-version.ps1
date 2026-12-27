@@ -51,6 +51,8 @@ if ($Version -and -not $Check) {
     $readme = [regex]::Replace($readme, 'battray-[0-9]+\.[0-9]+\.[0-9]+-x64\.zip', "battray-$Version-x64.zip")
     [IO.File]::WriteAllText($readmePath, $readme, $utf8NoBom)
 
+    & (Join-Path $PSScriptRoot 'update-badges.ps1') -Version $Version
+
     $lockPath = Join-Path $root 'Cargo.lock'
     $lock = [IO.File]::ReadAllText($lockPath)
     $lock = [regex]::Replace(
@@ -85,6 +87,11 @@ if (-not (Select-String -Path $htmlPath -SimpleMatch "Latest Release: v$cargoVer
 }
 if (-not (Select-String -Path $readmePath -SimpleMatch "battray-$cargoVer-x64.zip" -Quiet)) {
     throw "README.md rustyfiles zip reference does not match $cargoVer"
+}
+
+$releaseBadgePath = Join-Path $root 'docs\badges\release.svg'
+if (-not (Test-Path -LiteralPath $releaseBadgePath) -or -not (Select-String -Path $releaseBadgePath -SimpleMatch "v$cargoVer" -Quiet)) {
+    throw "docs/badges/release.svg does not match v$cargoVer"
 }
 
 $cargoLockPath = Join-Path $root 'Cargo.lock'

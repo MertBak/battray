@@ -6,13 +6,13 @@
 
 **Ultra-lightweight native Rust + Win32 Windows taskbar battery widget for wireless mice, keyboards, headsets, controllers, and Bluetooth devices.**
 
-[![Release](https://img.shields.io/github/v/release/MertBak/battray?color=E8501A)](https://github.com/MertBak/battray/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/MertBak/battray/total?color=22C55E)](https://github.com/MertBak/battray/releases)
+[![Release](docs/badges/release.svg)](https://github.com/MertBak/battray/releases/latest)
+[![Downloads](docs/badges/downloads.svg)](https://github.com/MertBak/battray/releases)
 [![CI & Release](https://github.com/MertBak/battray/actions/workflows/ci.yml/badge.svg)](https://github.com/MertBak/battray/actions/workflows/ci.yml)
-[![Website](https://img.shields.io/badge/Website-mertbak.github.io%2Fbattray-18181B?logo=githubpages)](https://mertbak.github.io/battray/)
-[![Rust](https://img.shields.io/badge/Rust-Pure%20Win32-E8501A?logo=rust)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-18181B?logo=windows)](https://github.com/MertBak/battray/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](LICENSE)
+[![Website](docs/badges/website.svg)](https://mertbak.github.io/battray/)
+[![Rust](docs/badges/rust.svg)](https://www.rust-lang.org/)
+[![Platform](docs/badges/platform.svg)](https://github.com/MertBak/battray/releases)
+[![License: MIT](docs/badges/license.svg)](LICENSE)
 
 <br />
 

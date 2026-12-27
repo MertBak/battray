@@ -125,6 +125,11 @@ try {
         }
     }
     Write-Output "Verified release assets and synced both manifests for $Tag."
+    try {
+        & (Join-Path $PSScriptRoot 'update-badges.ps1') -Version $ver -FetchDownloads
+    } catch {
+        Write-Warning "Badge refresh skipped: $_"
+    }
 } finally {
     Get-ChildItem -LiteralPath $tmpDir -File | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
     Remove-Item -LiteralPath $tmpDir
