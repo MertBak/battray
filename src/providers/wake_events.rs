@@ -61,6 +61,8 @@ pub(super) struct BarracudaSnapshot {
     pub linked: Option<bool>,
     pub percent: Option<u8>,
     pub charging: Option<bool>,
+    pub passive: bool,
+    pub needs_refresh: bool,
     pub updated_at: Option<Instant>,
 }
 
@@ -112,9 +114,10 @@ impl BarracudaStream {
                     inner.snapshot.linked = Some(is_linked);
                     if !is_linked {
                         inner.snapshot.charging = None;
+                        inner.snapshot.needs_refresh = false;
                     } else {
-                        // Force a fresh active poll on reconnect.
-                        inner.snapshot.updated_at = None;
+                        // Request one fresh active poll on reconnect while keeping cached percent.
+                        inner.snapshot.needs_refresh = true;
                     }
                     notify = true;
                 }
@@ -134,6 +137,10 @@ impl BarracudaStream {
                 inner.snapshot.percent = Some(f[13]);
                 inner.snapshot.linked = Some(true);
                 inner.snapshot.updated_at = Some(now);
+                inner.snapshot.needs_refresh = false;
+                if unsolicited {
+                    inner.snapshot.passive = true;
+                }
                 if unsolicited && changed {
                     notify = true;
                 }
@@ -154,6 +161,10 @@ impl BarracudaStream {
                 inner.snapshot.charging = Some(chg);
                 inner.snapshot.linked = Some(true);
                 inner.snapshot.updated_at = Some(now);
+                if unsolicited {
+                    inner.snapshot.passive = true;
+                    inner.snapshot.needs_refresh = false;
+                }
                 if unsolicited && changed {
                     notify = true;
                 }
@@ -177,6 +188,24 @@ impl BarracudaStream {
                 inner.snapshot.charging = charging;
             }
             inner.snapshot.updated_at = Some(now);
+            inner.snapshot.needs_refresh = false;
+        }
+    }
+
+    pub(super) fn clear_refresh(&self) {
+        if let Ok(mut inner) = self.0.lock() {
+            inner.snapshot.needs_refresh = false;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_link(&self, linked: bool) {
+        if let Ok(mut inner) = self.0.lock() {
+            inner.snapshot.linked = Some(linked);
+            if !linked {
+                inner.snapshot.charging = None;
+                inner.snapshot.needs_refresh = false;
+            }
         }
     }
 }
@@ -539,7 +568,7 @@ mod tests {
         assert!(stream.receive(&r2, t0 + Duration::from_secs(4)));
         assert_eq!(stream.snapshot().charging, Some(false));
 
-        // Disconnect clears charging; reconnect clears updated_at to force fresh active poll.
+        // Disconnect clears charging while retaining percent; reconnect requests a refresh.
         let disc = [
             0x01, 0x80, 14, 0x50, 0x49, 0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x20, 0x02,
             0x01, 0x00,
@@ -547,13 +576,92 @@ mod tests {
         assert!(stream.receive(&disc, t0 + Duration::from_secs(5)));
         let sd = stream.snapshot();
         assert_eq!(sd.linked, Some(false));
+        assert_eq!(sd.percent, Some(58));
         assert_eq!(sd.charging, None);
+        assert!(!sd.needs_refresh);
 
         let mut recon = disc;
         recon[16] = 0x01;
         assert!(stream.receive(&recon, t0 + Duration::from_secs(6)));
         let sr = stream.snapshot();
         assert_eq!(sr.linked, Some(true));
-        assert_eq!(sr.updated_at, None);
+        assert_eq!(sr.percent, Some(58));
+        assert!(sr.needs_refresh);
+        assert!(sr.passive);
+        stream.clear_refresh();
+        assert!(!stream.snapshot().needs_refresh);
+        stream.record_link(false);
+        assert_eq!(stream.snapshot().linked, Some(false));
+    }
+
+    #[test]
+    fn barracuda_stream_handles_captured_0552_passive_sequence() {
+        let stream = BarracudaStream::new(super::super::razer::BARRACUDA_X_2022_MACRONIX);
+        let t0 = Instant::now();
+
+        // Exact sequence captured from live 1532:0552 hardware:
+        // 1) 2A 02 01 01 (cable plugged arrives BEFORE battery)
+        let cable_on = [
+            0x01, 0x80, 0x0E, 0x50, 0x49, 0x08, 0xE2, 0x75, 0xC9, 0x1F, 0x00, 0x04, 0x00, 0x2A,
+            0x02, 0x01, 0x01,
+        ];
+        assert!(stream.receive(&cable_on, t0));
+        let s1 = stream.snapshot();
+        assert_eq!(s1.linked, Some(true));
+        assert_eq!(s1.percent, None);
+        assert_eq!(s1.charging, Some(true));
+        assert!(s1.passive);
+        assert!(!s1.needs_refresh);
+
+        // 2) 21 02 01 39 (battery 57%)
+        let batt_57 = [
+            0x01, 0x80, 0x0E, 0x50, 0x49, 0x08, 0xE3, 0x9D, 0xCC, 0x1F, 0x00, 0x04, 0x00, 0x21,
+            0x02, 0x01, 0x39,
+        ];
+        assert!(stream.receive(&batt_57, t0 + Duration::from_millis(120)));
+        let s2 = stream.snapshot();
+        assert_eq!(s2.percent, Some(57));
+        assert_eq!(s2.charging, Some(true));
+        assert!(s2.passive);
+
+        // 3) Duplicate 2A 02 01 01 should not re-notify.
+        let cable_on_dup = [
+            0x01, 0x80, 0x0E, 0x50, 0x49, 0x08, 0xE4, 0x9D, 0xCC, 0x1F, 0x00, 0x04, 0x00, 0x2A,
+            0x02, 0x01, 0x01,
+        ];
+        assert!(!stream.receive(&cable_on_dup, t0 + Duration::from_millis(200)));
+
+        // 4) Unplug 2A 02 01 00 notifies and preserves percent & passive flag.
+        let cable_off = [
+            0x01, 0x80, 0x0E, 0x50, 0x49, 0x08, 0xE5, 0x9D, 0xCC, 0x1F, 0x00, 0x04, 0x00, 0x2A,
+            0x02, 0x01, 0x00,
+        ];
+        assert!(stream.receive(&cable_off, t0 + Duration::from_secs(1)));
+        let s4 = stream.snapshot();
+        assert_eq!(s4.linked, Some(true));
+        assert_eq!(s4.percent, Some(57));
+        assert_eq!(s4.charging, Some(false));
+        assert!(s4.passive);
+        assert!(!s4.needs_refresh);
+
+        // 5) Disconnect 20 02 01 00 clears charging, keeps percent.
+        let disc = [
+            0x01, 0x80, 0x0E, 0x50, 0x49, 0x08, 0xE6, 0x9D, 0xCC, 0x1F, 0x00, 0x04, 0x00, 0x20,
+            0x02, 0x01, 0x00,
+        ];
+        assert!(stream.receive(&disc, t0 + Duration::from_secs(2)));
+        let s5 = stream.snapshot();
+        assert_eq!(s5.linked, Some(false));
+        assert_eq!(s5.percent, Some(57));
+        assert_eq!(s5.charging, None);
+
+        // 6) Reconnect 20 02 01 01 sets linked=true and needs_refresh=true.
+        let mut recon = disc;
+        recon[16] = 0x01;
+        assert!(stream.receive(&recon, t0 + Duration::from_secs(3)));
+        let s6 = stream.snapshot();
+        assert_eq!(s6.linked, Some(true));
+        assert_eq!(s6.percent, Some(57));
+        assert!(s6.needs_refresh);
     }
 }

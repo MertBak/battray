@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.27.5] - 2026-12-27
+
+### Fixed
+- **Razer Barracuda X (2022) `1532:0552` Passive-First Telemetry:** Live hardware traces confirmed the `1532:0552` Macronix dongle reliably emits unsolicited `PI` family-08 notifications (`2A 02` charging cable, `21 02` battery %, `20 02` link) even when active `01 80` queries time out or return `01 FE`. Removed the 30 s / 300 s passive TTL expiry, preserved live `Charging`/connected state when `2A 02` arrives before `21 02` or when active polls time out, retained battery percentage across disconnects, stopped flushing the queue on Macronix `0x0552`, extended `ReadFile` chunk waits from 250 ms to 1000 ms, added handshake and `01 FE` `E1 01` retries, and accepted unsolicited `op == 0x02` frames during active reads (`src/providers/wake_events.rs`, `src/providers/razer.rs`).
+
 ## [2.27.4] - 2026-12-27
 
 ### Fixed

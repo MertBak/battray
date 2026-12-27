@@ -224,13 +224,27 @@ fn barracuda_parse_get_value(frame: &[u8], cmd: u8) -> Option<u8> {
     if frame.len() < 14
         || frame[2] != 0x08
         || frame[10] != cmd
-        || frame[11] != 0x01
+        || (frame[11] != 0x01 && frame[11] != 0x02)
         || frame[12] < 1
         || frame.len() < 13 + usize::from(frame[12])
     {
         return None;
     }
     Some(frame[13])
+}
+
+fn barracuda_status_from(
+    percent: Option<u8>,
+    charging: Option<bool>,
+    volt_mv: Option<u16>,
+) -> ChargeStatus {
+    match charging {
+        Some(true) if percent == Some(100) => ChargeStatus::Full,
+        Some(true) => ChargeStatus::Charging,
+        Some(false) => ChargeStatus::Discharging,
+        None if volt_mv.is_some_and(|mv| mv >= 4180) => ChargeStatus::Charging,
+        None => ChargeStatus::Unknown,
+    }
 }
 
 fn poll_barracuda_x_2022(
@@ -255,16 +269,9 @@ fn poll_barracuda_x_2022(
         history_points: Vec::new(),
         last_seen: Instant::now(),
     };
-    let status_from = |percent: u8, charging: Option<bool>, volt_mv: Option<u16>| match charging {
-        Some(true) if percent == 100 => ChargeStatus::Full,
-        Some(true) => ChargeStatus::Charging,
-        Some(false) => ChargeStatus::Discharging,
-        None if volt_mv.is_some_and(|mv| mv >= 4180) => ChargeStatus::Charging,
-        None => ChargeStatus::Unknown,
-    };
 
-    // Fast passive path: trust recent listener events so charger plug/unplug never
-    // collides with an active remote-route query.
+    // Fast passive path: trust live listener events without timer expiry so a
+    // dongle that emits unsolicited reports never gets overwritten with Disconnected.
     if let Some(st) = stream {
         let snap = st.snapshot();
         if snap.linked == Some(false) {
@@ -273,49 +280,84 @@ fn poll_barracuda_x_2022(
             });
             return Some(build_device(None, ChargeStatus::Disconnected));
         }
-        if let Some(p) = snap.percent
-            && snap
-                .updated_at
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(30))
-        {
-            crate::diagnostics::listener_result(&dev.path, || {
-                format!("Barracuda listener: {p}% charging={:?}", snap.charging)
-            });
-            return Some(build_device(Some(p), status_from(p, snap.charging, None)));
+        if snap.linked == Some(true) && !snap.needs_refresh {
+            if snap.passive {
+                crate::diagnostics::listener_result(&dev.path, || {
+                    format!(
+                        "Barracuda listener (passive): {:?}% charging={:?}",
+                        snap.percent, snap.charging
+                    )
+                });
+                return Some(build_device(
+                    snap.percent,
+                    barracuda_status_from(snap.percent, snap.charging, None),
+                ));
+            }
+            if snap.percent.is_some()
+                && snap
+                    .updated_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(360))
+            {
+                crate::diagnostics::listener_result(&dev.path, || {
+                    format!(
+                        "Barracuda listener: {:?}% charging={:?}",
+                        snap.percent, snap.charging
+                    )
+                });
+                return Some(build_device(
+                    snap.percent,
+                    barracuda_status_from(snap.percent, snap.charging, None),
+                ));
+            }
+        }
+        if snap.needs_refresh {
+            st.clear_refresh();
         }
     }
 
     let handle = HidHandle::open_rw_overlapped(&dev.path)?;
-    handle.flush_queue();
 
     let report_id = if dev.pid == BARRACUDA_X_2022_MACRONIX {
         BARRACUDA_REPORT_ID_MACRONIX
     } else {
         BARRACUDA_REPORT_ID_YS_TECH
     };
+    if report_id == BARRACUDA_REPORT_ID_YS_TECH {
+        handle.flush_queue();
+    }
     let out_len = dev.output_len as usize;
     let in_len = dev.input_len as usize;
     let mut frames = BarracudaFrames::default();
     let mut rbuf = vec![0u8; in_len];
 
-    // Macronix app-mode handshake (missing reply is non-fatal).
+    // Macronix app-mode handshake (try twice, missing reply is non-fatal).
     if report_id == BARRACUDA_REPORT_ID_MACRONIX {
         let mut hs = vec![0u8; out_len.max(BARRACUDA_REPORT_LEN)];
         hs[0] = BARRACUDA_REPORT_ID_MACRONIX;
         hs[1] = 0x40;
-        let _ = handle.write_overlapped(&hs, 300);
         let mut hs_reply: Option<String> = None;
-        let deadline = Instant::now() + Duration::from_millis(500);
-        while Instant::now() < deadline && !crate::hid_util::poll_stopped() {
-            let rem = deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .min(500) as u32;
-            let Some(n) = handle.read_overlapped(&mut rbuf, rem.max(1)) else {
+        let mut hs_ok = false;
+        for _ in 0..2 {
+            if crate::hid_util::poll_stopped() {
                 break;
-            };
-            hs_reply = Some(fmt_hex_prefix(&rbuf[..n], 8));
-            if n >= 4 && rbuf[0] == BARRACUDA_REPORT_ID_MACRONIX && rbuf[1] == 0x40 {
+            }
+            let _ = handle.write_overlapped(&hs, 300);
+            let deadline = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < deadline && !crate::hid_util::poll_stopped() {
+                let rem = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(300) as u32;
+                let Some(n) = handle.read_overlapped(&mut rbuf, rem.max(1)) else {
+                    break;
+                };
+                hs_reply = Some(fmt_hex_prefix(&rbuf[..n], 8));
+                if n >= 4 && rbuf[0] == BARRACUDA_REPORT_ID_MACRONIX && rbuf[1] == 0x40 {
+                    hs_ok = true;
+                    break;
+                }
+            }
+            if hs_ok {
                 break;
             }
         }
@@ -377,7 +419,7 @@ fn poll_barracuda_x_2022(
             let rem = deadline
                 .saturating_duration_since(Instant::now())
                 .as_millis()
-                .min(250) as u32;
+                .min(1000) as u32;
             let Some(n) = handle.read_overlapped(&mut rbuf, rem.max(1)) else {
                 continue;
             };
@@ -408,8 +450,7 @@ fn poll_barracuda_x_2022(
     // Only YS-Tech (0x0550) uses CRC-16/XMODEM framing; Macronix (0x0552) is plain 01 80.
     let use_crc = report_id == BARRACUDA_REPORT_ID_YS_TECH;
     let route_timeout_ms = if use_crc { 800 } else { 600 };
-    let mut bridge_error = false;
-    let (remote_reply, remote_seq, _, be) = exchange(
+    let (mut remote_reply, mut remote_seq, _, mut bridge_error) = exchange(
         use_crc,
         0x0E,
         &[0x02, BARRACUDA_CMD_SET_ROUTE, 0x01],
@@ -419,7 +460,21 @@ fn poll_barracuda_x_2022(
                 || barracuda_parse_link_reply(f, BARRACUDA_CMD_SET_ROUTE) == Some(1)
         },
     );
-    bridge_error |= be;
+    if !use_crc && bridge_error && crate::hid_util::sleep_for_poll(50) {
+        let (retry_reply, retry_seq, _, retry_be) = exchange(
+            use_crc,
+            0x0E,
+            &[0x02, BARRACUDA_CMD_SET_ROUTE, 0x01],
+            route_timeout_ms,
+            &|f, seq| {
+                barracuda_is_ack(f, 0x0E, seq) == Some(0)
+                    || barracuda_parse_link_reply(f, BARRACUDA_CMD_SET_ROUTE) == Some(1)
+            },
+        );
+        remote_reply = retry_reply;
+        remote_seq = retry_seq;
+        bridge_error = retry_be;
+    }
     let remote_acked = remote_reply.as_deref().is_some_and(|f| {
         barracuda_is_ack(f, 0x0E, remote_seq) == Some(0)
             || barracuda_parse_link_reply(f, BARRACUDA_CMD_SET_ROUTE) == Some(1)
@@ -532,20 +587,21 @@ fn poll_barracuda_x_2022(
         }
         return Some(build_device(
             Some(percent),
-            status_from(percent, chg, volt_mv),
+            barracuda_status_from(Some(percent), chg, volt_mv),
         ));
     }
 
-    // Active poll timed out: reuse a recent listener reading if the link is not known offline.
+    // Active poll timed out: re-check the listener and preserve any known connected state.
     if let Some(st) = stream {
         let snap = st.snapshot();
-        if snap.linked != Some(false)
-            && let Some(p) = snap.percent
-            && snap
-                .updated_at
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(300))
-        {
-            return Some(build_device(Some(p), status_from(p, snap.charging, None)));
+        if snap.linked == Some(false) {
+            return Some(build_device(None, ChargeStatus::Disconnected));
+        }
+        if snap.linked == Some(true) || snap.percent.is_some() || snap.charging.is_some() {
+            return Some(build_device(
+                snap.percent,
+                barracuda_status_from(snap.percent, snap.charging, None),
+            ));
         }
     }
 
@@ -1514,10 +1570,40 @@ mod tests {
         assert_eq!(got, vec![cable.to_vec()]);
         assert_eq!(barracuda_parse_get_value(&got[0], 0x2A), Some(1));
 
-        // Reject unsolicited event (op == 0x02).
+        // Accept unsolicited events (op == 0x02) as well so live passive reports
+        // arriving during an active exchange are decoded instead of dropped.
         let mut event = cable;
         event[11] = 0x02;
+        assert_eq!(barracuda_parse_get_value(&event, 0x2A), Some(1));
+
+        // Reject unrelated ops (e.g. op == 0x00 GET request).
+        event[11] = 0x00;
         assert_eq!(barracuda_parse_get_value(&event, 0x2A), None);
+
+        assert_eq!(
+            barracuda_status_from(Some(100), Some(true), None),
+            ChargeStatus::Full
+        );
+        assert_eq!(
+            barracuda_status_from(Some(57), Some(true), None),
+            ChargeStatus::Charging
+        );
+        assert_eq!(
+            barracuda_status_from(None, Some(true), None),
+            ChargeStatus::Charging
+        );
+        assert_eq!(
+            barracuda_status_from(Some(57), Some(false), None),
+            ChargeStatus::Discharging
+        );
+        assert_eq!(
+            barracuda_status_from(None, None, Some(4200)),
+            ChargeStatus::Charging
+        );
+        assert_eq!(
+            barracuda_status_from(None, None, None),
+            ChargeStatus::Unknown
+        );
     }
 
     #[test]
