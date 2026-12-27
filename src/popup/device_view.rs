@@ -130,14 +130,37 @@ unsafe fn paint_devices_header(
         theme.card_hover,
         r_hov,
     );
-    draw_chrome_icon(
-        canvas,
-        (rbtn.left + rbtn.right) as f32 * 0.5,
-        (rbtn.top + rbtn.bottom) as f32 * 0.5,
-        icon_scale,
-        ChromeIcon::Refresh,
-        blend_color(theme.text_secondary, theme.text_primary, r_hov),
-    );
+    let cx = (rbtn.left + rbtn.right) as f32 * 0.5;
+    let cy = (rbtn.top + rbtn.bottom) as f32 * 0.5;
+    if let Some(start) = state.refresh_started {
+        let phase = if state.refresh_animating() {
+            (start.elapsed().as_secs_f32() / 0.9).fract()
+        } else {
+            0.0
+        };
+        let radius = 5.5 * icon_scale;
+        let stroke = 1.8 * icon_scale;
+        let accent = blend_color(theme.accent, theme.text_primary, 0.25);
+        canvas.stroke_circle(cx, cy, radius, stroke, blend_color(theme.bg, accent, 0.25));
+        canvas.draw_arc(
+            cx,
+            cy,
+            radius,
+            (phase - 0.25) * std::f32::consts::TAU,
+            std::f32::consts::TAU * 0.36,
+            stroke,
+            accent,
+        );
+    } else {
+        draw_chrome_icon(
+            canvas,
+            cx,
+            cy,
+            icon_scale,
+            ChromeIcon::Refresh,
+            blend_color(theme.text_secondary, theme.text_primary, r_hov),
+        );
+    }
 
     // Full-bleed crisp 1px bottom rule
     canvas.fill_rect(

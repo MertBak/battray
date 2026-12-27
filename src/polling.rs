@@ -17,6 +17,10 @@ use crate::{WM_APP_DEVICE_REPORT, WM_APP_POLL_DONE, local_time_hms, taskbar_bar,
 
 const QUIET_GAME_POLL_MIN_SECS: u64 = 300;
 
+// Flags in WM_APP_POLL_DONE's WPARAM, also preserved during nested message loops.
+pub(super) const HISTORY_UNAVAILABLE: usize = 1;
+pub(super) const POPUP_REFRESH_DONE: usize = 2;
+
 pub(super) type SharedPoll = Arc<(Mutex<PollControl>, Condvar)>;
 
 pub(super) enum ReportTarget {
@@ -28,6 +32,7 @@ pub(super) enum ReportTarget {
 pub(super) struct PollControl {
     interval_secs: u64,
     pub(super) refresh_now: bool,
+    pub(super) popup_refresh: bool,
     pub(super) stop: bool,
     history: Option<Arc<Mutex<history::BatteryHistory>>>,
     show_system_battery: bool,
@@ -185,7 +190,7 @@ pub(super) fn spawn(
         });
         poller.watch_events(wake);
         loop {
-            let (include_sys, probe_unknown, paused, disabled, report_requested) = {
+            let (include_sys, probe_unknown, paused, disabled, report_requested, popup_refresh) = {
                 let (lock, _) = &*worker_shared;
                 let Ok(mut ctrl) = lock.lock() else { break };
                 if ctrl.stop {
@@ -201,6 +206,8 @@ pub(super) fn spawn(
                     ctrl.paused_devices.clone(),
                     ctrl.disabled_providers.clone(),
                     ctrl.report_requested.take(),
+                    // A click during a running poll belongs to the next poll.
+                    std::mem::take(&mut ctrl.popup_refresh),
                 )
             };
             let (mut devices, report) = if let Some(target) = report_requested {
@@ -254,15 +261,11 @@ pub(super) fn spawn(
                     ctrl.legacy_ids = legacy_ids;
                 }
             }
-            if unsafe {
-                PostMessageW(
-                    hwnd_raw as HWND,
-                    WM_APP_POLL_DONE,
-                    usize::from(warn_history),
-                    0,
-                )
-            } != 0
-            {
+            let mut flags = if warn_history { HISTORY_UNAVAILABLE } else { 0 };
+            if popup_refresh {
+                flags |= POPUP_REFRESH_DONE;
+            }
+            if unsafe { PostMessageW(hwnd_raw as HWND, WM_APP_POLL_DONE, flags, 0) } != 0 {
                 warn_history = false;
             }
             if report_ready {

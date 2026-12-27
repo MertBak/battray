@@ -502,6 +502,7 @@ struct PopupState {
     last_hidden_at: Instant,
     hover: HoverTarget,
     refresh_rect: RECT,
+    refresh_started: Option<Instant>,
     settings_rect: RECT,
     back_rect: RECT,
     bar_toggle_rect: RECT,
@@ -631,8 +632,16 @@ impl PopupState {
         colors
     }
 
+    fn refresh_animating(&self) -> bool {
+        self.refresh_started.is_some()
+            && self.visible
+            && self.view == PopupView::Devices
+            && self.config.animations.enabled()
+    }
+
     fn has_motion(&self) -> bool {
         self.slide.is_some()
+            || self.refresh_animating()
             || (self.visible
                 && (self.card_transition.is_some()
                     || self.hover_transition.is_some()
@@ -752,6 +761,7 @@ fn tick_popup_motion(hwnd: HWND, cell: &RefCell<PopupState>) {
         let needs_repaint = state.card_transition.is_some()
             || state.hover_transition.is_some()
             || state.theme_transition.is_some()
+            || state.refresh_animating()
             || state.motion_started.is_some();
         let mut close = false;
         if let Some(slide) = state.slide
@@ -922,6 +932,7 @@ impl PopupWindow {
                 last_hidden_at: Instant::now() - Duration::from_secs(10),
                 hover: HoverTarget::None,
                 refresh_rect: zeroed(),
+                refresh_started: None,
                 settings_rect: zeroed(),
                 back_rect: zeroed(),
                 bar_toggle_rect: zeroed(),
@@ -1024,6 +1035,20 @@ impl PopupWindow {
             reposition_popup_hwnd(self.hwnd, &self.inner.state, false);
         }
         start_popup_motion(self.hwnd, &self.inner.state);
+    }
+
+    /// Returns false for repeat clicks while the same device poll is pending.
+    pub fn set_refreshing(&mut self, refreshing: bool) -> bool {
+        let mut state = self.inner.state.borrow_mut();
+        if state.refresh_started.is_some() == refreshing {
+            return false;
+        }
+        state.refresh_started = refreshing.then(Instant::now);
+        update_motion_timer(self.hwnd, &mut state);
+        if state.visible && state.view == PopupView::Devices {
+            unsafe { InvalidateRect(self.hwnd, &state.refresh_rect, 0) };
+        }
+        true
     }
 
     pub fn take_clicked_pin_device_id(&mut self) -> Option<String> {
@@ -2244,6 +2269,7 @@ mod tests {
             last_hidden_at: Instant::now(),
             hover: HoverTarget::None,
             refresh_rect: unsafe { zeroed() },
+            refresh_started: None,
             settings_rect: unsafe { zeroed() },
             back_rect: unsafe { zeroed() },
             bar_toggle_rect: unsafe { zeroed() },
@@ -2275,6 +2301,38 @@ mod tests {
             appearance_advanced: false,
             system_advanced: false,
         }
+    }
+
+    #[test]
+    fn refresh_ignores_repeated_clicks_until_completion() {
+        let mut popup = PopupWindow::new(null_mut(), &AppConfig::default(), false, false, 1)
+            .expect("create hidden popup");
+        assert!(popup.set_refreshing(true));
+        let start = popup.inner.state.borrow().refresh_started;
+        assert!(!popup.set_refreshing(true));
+        assert_eq!(popup.inner.state.borrow().refresh_started, start);
+        assert!(popup.set_refreshing(false));
+        assert!(popup.inner.state.borrow().refresh_started.is_none());
+        assert!(popup.set_refreshing(true));
+    }
+
+    #[test]
+    fn refresh_motion_only_runs_on_the_visible_devices_view_with_animations() {
+        let mut state = state_fixture();
+        state.config.animations = AnimationPref::On;
+        state.refresh_started = Some(Instant::now());
+        assert!(!state.has_motion());
+        state.visible = true;
+        assert!(state.has_motion());
+        state.view = PopupView::Settings;
+        assert!(!state.has_motion());
+        state.view = PopupView::Devices;
+        state.config.animations = AnimationPref::Off;
+        assert!(!state.has_motion());
+        assert!(state.refresh_started.is_some());
+        state.config.animations = AnimationPref::On;
+        state.refresh_started = None;
+        assert!(!state.has_motion());
     }
 
     #[test]
