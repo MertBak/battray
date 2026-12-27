@@ -22,6 +22,11 @@ const BARRACUDA_REPORT_LEN: usize = 64;
 const BARRACUDA_CMD_BATTERY: u8 = 0x21;
 const BARRACUDA_CMD_CABLE: u8 = 0x2A;
 const BARRACUDA_CMD_VOLTAGE: u8 = 0x31;
+const BARRACUDA_CMD_GET_ROUTE: u8 = 0xE0;
+const BARRACUDA_CMD_SET_ROUTE: u8 = 0xE1;
+const BARRACUDA_CMD_GET_LINK: u8 = 0xE3;
+const BARRACUDA_CMD_GET_TRANSPORT: u8 = 0xE6;
+const BARRACUDA_TRANSPORT_HEADSET: u8 = 0x08;
 const BARRACUDA_MV_CURVE: [u16; 11] = [
     3300, 3680, 3750, 3790, 3830, 3870, 3910, 3960, 4020, 4080, 4150,
 ];
@@ -151,6 +156,13 @@ fn barracuda_parse_voltage_mv(frame: &[u8], seq: u8) -> Option<u16> {
     }
     let mv = u16::from_le_bytes([frame[13], frame[14]]);
     (2500..=4500).contains(&mv).then_some(mv)
+}
+
+fn barracuda_is_ack(frame: &[u8], family: u8, seq: u8) -> Option<u8> {
+    if frame.len() < 13 || frame[2] != 0x01 || frame[10] != family || frame[11] != (0x80 | seq) {
+        return None;
+    }
+    Some(frame[12])
 }
 
 fn barracuda_parse_link_reply(frame: &[u8], cmd: u8) -> Option<u8> {
@@ -350,86 +362,113 @@ fn poll_barracuda_x_2022(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
         last_seen: Instant::now(),
     };
 
-    let is_remote_ok = |f: &[u8], seq: u8| -> bool {
-        (f.len() >= 13 && f[2] == 0x01 && f[10] == 0x0E && f[11] == (0x80 | seq) && f[12] == 0x00)
-            || barracuda_parse_link_reply(f, 0xE1) == Some(1)
-    };
-    let is_remote_match = |f: &[u8], seq: u8| -> bool {
-        (f.len() >= 13 && f[2] == 0x01 && f[10] == 0x0E && f[11] == (0x80 | seq))
-            || barracuda_parse_link_reply(f, 0xE1).is_some()
-    };
-
     // Only YS-Tech (0x0550) uses CRC-16/XMODEM framing; Macronix (0x0552) is plain 01 80.
     let use_crc = report_id == BARRACUDA_REPORT_ID_YS_TECH;
-    let (mut remote_on, mut remote_seq, unexpected) =
-        exchange(use_crc, 0x0E, &[0x02, 0xE1, 0x01], 800, &is_remote_match);
-
-    if remote_on.is_none() && report_id == BARRACUDA_REPORT_ID_MACRONIX {
-        let mut gi = vec![0u8; in_len];
-        gi[0] = report_id;
-        let gi_ok = handle.get_input_report(&mut gi);
-        crate::diagnostics::protocol_result(&dev.path, || {
-            let rx = if unexpected.is_empty() {
-                "none".to_string()
-            } else {
-                unexpected.join(" | ")
-            };
-            let gi_str = if gi_ok {
-                fmt_hex_prefix(&gi, 8)
-            } else {
-                "err".to_string()
-            };
-            format!("Barracuda E1_plain=timeout get_in={gi_str} rx={rx}")
-        });
-
-        // Probe E3 link status on the local route.
-        let (e3_reply, _, e3_rx) = exchange(false, 0x0E, &[0x01, 0xE3], 500, &|f, seq| {
-            barracuda_parse_link_reply(f, 0xE3).is_some()
-                || (f.len() >= 13 && f[2] == 0x01 && f[10] == 0x0E && f[11] == (0x80 | seq))
-        });
-        let e3_state = e3_reply
-            .as_deref()
-            .and_then(|f| barracuda_parse_link_reply(f, 0xE3));
-        crate::diagnostics::protocol_result(&dev.path, || {
-            let reply_s = e3_reply
+    type ExchangeFn<'a> = dyn FnMut(
+            bool,
+            u8,
+            &[u8],
+            u64,
+            &dyn Fn(&[u8], u8) -> bool,
+        ) -> (Option<Vec<u8>>, u8, Vec<String>)
+        + 'a;
+    let query_link_cmd =
+        |exchange: &mut ExchangeFn<'_>, cmd: u8, timeout_ms: u64| -> (Option<u8>, Vec<String>) {
+            let (reply, _, rx) = exchange(use_crc, 0x0E, &[0x01, cmd], timeout_ms, &|f, _| {
+                barracuda_parse_link_reply(f, cmd).is_some()
+            });
+            let value = reply
                 .as_deref()
-                .map(|f| fmt_hex_prefix(f, 16))
-                .unwrap_or_else(|| "timeout".into());
-            let rx_s = if e3_rx.is_empty() {
-                "none".to_string()
+                .and_then(|f| barracuda_parse_link_reply(f, cmd));
+            (value, rx)
+        };
+    let set_route =
+        |exchange: &mut ExchangeFn<'_>, remote: bool, timeout_ms: u64| -> (bool, Vec<String>) {
+            let target = u8::from(remote);
+            let (reply, seq, rx) = exchange(
+                use_crc,
+                0x0E,
+                &[0x02, BARRACUDA_CMD_SET_ROUTE, target],
+                timeout_ms,
+                &|f, seq| {
+                    barracuda_is_ack(f, 0x0E, seq) == Some(0)
+                        || barracuda_parse_link_reply(f, BARRACUDA_CMD_SET_ROUTE) == Some(target)
+                },
+            );
+            let ok = reply.as_deref().is_some_and(|f| {
+                barracuda_is_ack(f, 0x0E, seq) == Some(0)
+                    || barracuda_parse_link_reply(f, BARRACUDA_CMD_SET_ROUTE) == Some(target)
+            });
+            (ok, rx)
+        };
+
+    if report_id == BARRACUDA_REPORT_ID_MACRONIX {
+        let (mut e3, e3_rx) = query_link_cmd(&mut exchange, BARRACUDA_CMD_GET_LINK, 600);
+        if e3.is_none() {
+            // If a previous poll left the dongle in remote mode, try restoring local route once.
+            let (e0_pre, _) = query_link_cmd(&mut exchange, BARRACUDA_CMD_GET_ROUTE, 400);
+            let recovered = if e0_pre != Some(0) {
+                let (ok, _) = set_route(&mut exchange, false, 500);
+                ok
             } else {
-                e3_rx.join(" | ")
+                false
             };
-            format!("Barracuda E3={reply_s} rx={rx_s}")
-        });
-        if e3_state == Some(0) {
+            crate::diagnostics::protocol_result(&dev.path, || {
+                let rx_s = if e3_rx.is_empty() {
+                    "none".to_string()
+                } else {
+                    e3_rx.join(" | ")
+                };
+                format!("Barracuda E3=timeout E0={e0_pre:?} recover_local={recovered} rx={rx_s}")
+            });
+            let _ = crate::hid_util::sleep_for_poll(50);
+            let (e3_retry, _) = query_link_cmd(&mut exchange, BARRACUDA_CMD_GET_LINK, 500);
+            e3 = e3_retry;
+        }
+        match e3 {
+            Some(0) => {
+                crate::diagnostics::protocol_result(&dev.path, || {
+                    "Barracuda E3=0 (unlinked)".into()
+                });
+                return Some(disconnected());
+            }
+            Some(1) => {
+                let (e6, _) = query_link_cmd(&mut exchange, BARRACUDA_CMD_GET_TRANSPORT, 600);
+                let (e0, _) = query_link_cmd(&mut exchange, BARRACUDA_CMD_GET_ROUTE, 600);
+                crate::diagnostics::protocol_result(&dev.path, || {
+                    format!("Barracuda E3=1 E6={e6:?} E0={e0:?}")
+                });
+                if let Some(t) = e6
+                    && (t & BARRACUDA_TRANSPORT_HEADSET) == 0
+                {
+                    return Some(disconnected());
+                }
+                if e0 != Some(1) {
+                    let (ok, _) = set_route(&mut exchange, true, 800);
+                    if !ok {
+                        let (e0_check, _) =
+                            query_link_cmd(&mut exchange, BARRACUDA_CMD_GET_ROUTE, 400);
+                        if e0_check != Some(1) {
+                            return Some(disconnected());
+                        }
+                    }
+                }
+            }
+            _ => return Some(disconnected()),
+        }
+    } else {
+        // YS-Tech (0x0550): proven remote-route toggle.
+        let (ok, _) = set_route(&mut exchange, true, 800);
+        if !ok {
             return Some(disconnected());
         }
-        if e3_state == Some(1) {
-            let (retry, rseq, _) =
-                exchange(false, 0x0E, &[0x02, 0xE1, 0x01], 800, &is_remote_match);
-            remote_on = retry;
-            remote_seq = rseq;
-        }
     }
 
-    let remote_acked = remote_on
-        .as_deref()
-        .is_some_and(|f| is_remote_ok(f, remote_seq));
-    if !remote_acked && report_id != BARRACUDA_REPORT_ID_MACRONIX {
-        return Some(disconnected());
-    }
-    if !remote_acked {
-        // Some firmware does not ACK E1 01; wait briefly and still try direct reads.
-        let _ = crate::hid_util::sleep_for_poll(50);
-    }
-
-    let query_timeout_ms = if remote_acked { 1200 } else { 800 };
     let (pct_reply, _, pct_rx) = exchange(
         use_crc,
         0x08,
         &[0x03, BARRACUDA_CMD_BATTERY, 0x00, 0x00],
-        query_timeout_ms,
+        1200,
         &|f, _| barracuda_parse_get_value(f, BARRACUDA_CMD_BATTERY).is_some(),
     );
     let mut pct = pct_reply
@@ -449,7 +488,7 @@ fn poll_barracuda_x_2022(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
             use_crc,
             0x06,
             &[0x01, 0x00, BARRACUDA_CMD_VOLTAGE],
-            query_timeout_ms,
+            1200,
             &|f, seq| barracuda_parse_voltage_mv(f, seq).is_some(),
         );
         volt_mv = v_reply
@@ -477,11 +516,15 @@ fn poll_barracuda_x_2022(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
         None
     };
 
-    // Always exit remote mode before returning.
-    let _ = exchange(use_crc, 0x0E, &[0x02, 0xE1, 0x00], 500, &|f, seq| {
-        (f.len() >= 13 && f[2] == 0x01 && f[10] == 0x0E && f[11] == (0x80 | seq))
-            || barracuda_parse_link_reply(f, 0xE1).is_some()
-    });
+    // Always restore local route before returning (up to 2 attempts + E0 check on Macronix).
+    let (mut restored, _) = set_route(&mut exchange, false, 600);
+    if !restored {
+        let _ = crate::hid_util::sleep_for_poll(30);
+        restored = set_route(&mut exchange, false, 600).0;
+    }
+    if !restored && report_id == BARRACUDA_REPORT_ID_MACRONIX {
+        let _ = query_link_cmd(&mut exchange, BARRACUDA_CMD_GET_ROUTE, 400);
+    }
 
     crate::diagnostics::protocol_result(&dev.path, || match (pct, volt_mv) {
         (Some(p), Some(mv)) => format!("Barracuda volt={mv}mV -> {p}% cable={cable:?}"),
@@ -496,6 +539,7 @@ fn poll_barracuda_x_2022(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
         Some(1) if percent == 100 => ChargeStatus::Full,
         Some(1) => ChargeStatus::Charging,
         Some(0) => ChargeStatus::Discharging,
+        None if volt_mv.is_some_and(|mv| mv >= 4180) => ChargeStatus::Charging,
         _ => ChargeStatus::Unknown,
     };
     Some(DeviceBattery {
@@ -1327,6 +1371,40 @@ pub(super) fn poll_razer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn barracuda_x_2022_ack_and_e3_skips_ack() {
+        let ack_ok = [
+            0x50, 0x49, 0x01, 0xC0, 0x59, 0x31, 0x29, 0x01, 0x03, 0x00, 0x0E, 0x84, 0x00,
+        ];
+        assert_eq!(barracuda_is_ack(&ack_ok, 0x0E, 4), Some(0));
+        assert_eq!(barracuda_is_ack(&ack_ok, 0x0E, 5), None);
+        assert_eq!(barracuda_is_ack(&ack_ok, 0x06, 4), None);
+
+        let mut ack_err = ack_ok;
+        ack_err[12] = 0x02;
+        assert_eq!(barracuda_is_ack(&ack_err, 0x0E, 4), Some(2));
+
+        let e3_data = [
+            0x50, 0x49, 0x0E, 0xF5, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0xE3, 0x01,
+        ];
+        assert_eq!(barracuda_is_ack(&e3_data, 0x0E, 4), None);
+
+        // ACK followed by E3 DATA in one Macronix report: filter skips ACK and reads Some(1).
+        let mut report = vec![
+            BARRACUDA_REPORT_ID_MACRONIX,
+            0x80,
+            (ack_ok.len() + e3_data.len()) as u8,
+        ];
+        report.extend_from_slice(&ack_ok);
+        report.extend_from_slice(&e3_data);
+        let mut frames = BarracudaFrames::default();
+        let parsed = frames.feed(barracuda_chunk(&report, BARRACUDA_REPORT_ID_MACRONIX));
+        let e3_val = parsed
+            .iter()
+            .find_map(|f| barracuda_parse_link_reply(f, BARRACUDA_CMD_GET_LINK));
+        assert_eq!(e3_val, Some(1));
+    }
+
     #[test]
     fn barracuda_x_2022_voltage_link_and_crc_on_id_01() {
         // Voltage curve bounds and linear interpolation.

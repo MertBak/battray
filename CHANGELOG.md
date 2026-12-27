@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.27.3] - 2026-12-27
+
+### Fixed
+- **Razer Barracuda X (2022) `1532:0552` Route State Machine & Recovery:** Replaced blind `E1 01` polling with the validated `E3` (link) → `E6` (headset transport `0x08`) → `E0` (route) → `E1 01` → query → `2× E1 00` (+ `E0` verify) flow, skipped `0x01` ACK frames when parsing `0x0E` data replies (`E3`/`E6`/`E0`), added automatic `E1 00` recovery if the dongle was left in remote mode, and added `>= 4180 mV` charging fallback (`src/providers/razer.rs`).
+
 ## [2.27.2] - 2026-12-27
 
 ### Fixed
