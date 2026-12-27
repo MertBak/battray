@@ -45,6 +45,7 @@ enum Protocol {
     RoccatKone,
     Raigor,
     AtkNano,
+    ZhuAudio,
 }
 
 struct Profile {
@@ -242,6 +243,7 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
             ("2.4 GHz Wireless Mouse", Mouse, Wireless24G, Raigor)
         }
         (0x373B, 0x1178) => ("ATK 8K Nano Mouse", Mouse, Wireless24G, AtkNano),
+        (0x3654, 0x5055) => ("ZhuAudio ZG4", Headset, Wireless24G, ZhuAudio),
         _ => return None,
     };
 
@@ -331,6 +333,7 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         }
         Raigor => interrupt_collection(dev, 0xFFB5, 1, 8) && dev.feature_len == 0,
         AtkNano => interrupt_collection(dev, 0xFF10, 1, 65) && dev.feature_len == 9,
+        ZhuAudio => interrupt_collection(dev, 0xFF05, 1, 64) && dev.feature_len == 0,
     };
     qualifies.then_some(Profile {
         name,
@@ -1297,6 +1300,27 @@ fn read_atk_nano(handle: &HidHandle) -> Option<Reading> {
     )
 }
 
+fn parse_zhuaudio(report: &[u8]) -> Option<Reading> {
+    if report.len() < 14
+        || !report.starts_with(&[0xCE, 0xEA, 0x80, 0x00, 0x08, 0x00, 0xFF])
+        || !matches!(report[7], 0x08 | 0x0A)
+        || report[8] != 0x04
+        || report[9] != 0x07
+        || report[13] != 0xAA
+    {
+        return None;
+    }
+    decode_packed_percent(report[10])
+}
+
+fn read_zhuaudio(handle: &HidHandle) -> Option<Reading> {
+    let mut request = [0u8; 64];
+    request[..12].copy_from_slice(&[
+        0xCD, 0xEE, 0x80, 0x00, 0x06, 0x00, 0xFF, 0x08, 0x02, 0xFE, 0x07, 0xAA,
+    ]);
+    interrupt_query(handle, &request, &mut [0; 64], 800, parse_zhuaudio)
+}
+
 fn read_device(
     dev: &HidDeviceEntry,
     spec: &Profile,
@@ -1346,6 +1370,7 @@ fn read_device(
                 RoccatSyn | RoccatKone => read_roccat(&handle, matches!(protocol, RoccatSyn)),
                 Retro87 => read_retro87(&handle, receiver),
                 Darkrim => read_darkrim(&handle),
+                ZhuAudio => read_zhuaudio(&handle),
                 _ => None,
             }
         }
@@ -1955,5 +1980,89 @@ mod tests {
         assert_eq!(p.kind, DeviceKind::Headset);
         assert_eq!(p.connection, ConnectionType::Wireless24G);
         assert!(matches!(p.protocol, Protocol::Darkrim));
+    }
+
+    #[test]
+    fn zhuaudio_zg4_collection_and_reply_decoding() {
+        let mut dev = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: r"\\?\hid#vid_3654&pid_5055&mi_04&col03#test".into(),
+            vid: 0x3654,
+            pid: 0x5055,
+            usage_page: 0xFF05,
+            usage: 0x0001,
+            input_len: 64,
+            output_len: 64,
+            feature_len: 0,
+            product: "ZhuAudio ZG4".into(),
+            container_id: None,
+        };
+        let p = profile(&dev).expect("ZhuAudio ZG4 profile");
+        assert_eq!(p.name, "ZhuAudio ZG4");
+        assert_eq!(p.kind, DeviceKind::Headset);
+        assert_eq!(p.connection, ConnectionType::Wireless24G);
+        assert!(matches!(p.protocol, Protocol::ZhuAudio));
+
+        for (up, u, in_len, out_len) in [
+            (0x000B, 0x0005, 3, 3),
+            (0x000C, 0x0001, 3, 0),
+            (0xFF02, 0x0002, 65, 65),
+            (0xFF02, 0x0002, 64, 64),
+        ] {
+            dev.usage_page = up;
+            dev.usage = u;
+            dev.input_len = in_len;
+            dev.output_len = out_len;
+            assert!(profile(&dev).is_none());
+        }
+
+        // ACK frame must be skipped.
+        let mut ack = [0u8; 64];
+        ack[..11].copy_from_slice(&[
+            0xCE, 0xEA, 0x80, 0x00, 0x05, 0x00, 0xFF, 0x08, 0x01, 0xFC, 0xAA,
+        ]);
+        assert_eq!(parse_zhuaudio(&ack), None);
+
+        let mut reply = [0u8; 64];
+        reply[..14].copy_from_slice(&[
+            0xCE, 0xEA, 0x80, 0x00, 0x08, 0x00, 0xFF, 0x08, 0x04, 0x07, 0x46, 0x00, 0x00, 0xAA,
+        ]);
+        assert_eq!(
+            parse_zhuaudio(&reply),
+            Some((Some(70), ChargeStatus::Discharging))
+        );
+        reply[10] = 0xC6;
+        assert_eq!(
+            parse_zhuaudio(&reply),
+            Some((Some(70), ChargeStatus::Charging))
+        );
+        reply[10] = 0xD0;
+        assert_eq!(
+            parse_zhuaudio(&reply),
+            Some((Some(80), ChargeStatus::Charging))
+        );
+        reply[10] = 0x64;
+        assert_eq!(
+            parse_zhuaudio(&reply),
+            Some((Some(100), ChargeStatus::Discharging))
+        );
+        reply[10] = 0xE4;
+        assert_eq!(
+            parse_zhuaudio(&reply),
+            Some((Some(100), ChargeStatus::Full))
+        );
+        // Command 0x0A behaves the same as 0x08.
+        reply[7] = 0x0A;
+        assert_eq!(
+            parse_zhuaudio(&reply),
+            Some((Some(100), ChargeStatus::Full))
+        );
+        // Reject out-of-range percentage (> 100).
+        reply[10] = 0x65;
+        assert_eq!(parse_zhuaudio(&reply), None);
+        // Reject missing trailing 0xAA marker.
+        reply[10] = 0x46;
+        reply[13] = 0x00;
+        assert_eq!(parse_zhuaudio(&reply), None);
     }
 }

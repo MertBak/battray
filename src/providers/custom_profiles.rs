@@ -27,6 +27,9 @@ pub struct CustomDeviceProfile {
     pub request: Vec<u8>,
     pub report_len: Option<usize>,
     pub reply_report_id: Option<u8>,
+    pub match_offset: Option<usize>,
+    pub match_mask: u8,
+    pub match_value: Option<u8>,
     pub battery_offset: usize,
     pub battery_mask: u8,
     pub battery_max: u8,
@@ -131,6 +134,9 @@ struct ProfileBuilder {
     request_invalid: bool,
     report_len: Option<usize>,
     reply_report_id: Option<u8>,
+    match_offset: Option<usize>,
+    match_mask: Option<u8>,
+    match_value: Option<u8>,
     battery_offset: Option<usize>,
     battery_mask: Option<u8>,
     battery_max: Option<u8>,
@@ -159,6 +165,9 @@ impl ProfileBuilder {
             request: self.request,
             report_len: self.report_len.filter(|&n| (2..=1024).contains(&n)),
             reply_report_id: self.reply_report_id,
+            match_offset: self.match_offset,
+            match_mask: self.match_mask.unwrap_or(0xFF),
+            match_value: self.match_value,
             battery_offset,
             battery_mask: self.battery_mask.unwrap_or(0xFF),
             battery_max,
@@ -216,6 +225,9 @@ pub fn parse_custom_profiles(text: &str) -> Vec<CustomDeviceProfile> {
             },
             "report_len" => builder.report_len = val.parse::<usize>().ok(),
             "reply_report_id" => builder.reply_report_id = parse_u8_hex_or_dec(val),
+            "match_offset" => builder.match_offset = val.parse::<usize>().ok(),
+            "match_mask" => builder.match_mask = parse_u8_hex_or_dec(val),
+            "match_value" => builder.match_value = parse_u8_hex_or_dec(val),
             "battery_offset" => builder.battery_offset = val.parse::<usize>().ok(),
             "battery_mask" => builder.battery_mask = parse_u8_hex_or_dec(val),
             "battery_max" => builder.battery_max = val.parse::<u8>().ok(),
@@ -239,6 +251,11 @@ pub fn decode_custom_reply(
     }
     if let Some(expected_id) = profile.reply_report_id
         && reply[0] != expected_id
+    {
+        return None;
+    }
+    if let (Some(off), Some(value)) = (profile.match_offset, profile.match_value)
+        && (off >= reply.len() || (reply[off] & profile.match_mask) != (value & profile.match_mask))
     {
         return None;
     }
@@ -593,5 +610,67 @@ battery_offset=2
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].name, "Device #1");
         assert_eq!(profiles[0].request, vec![0x00, 0x04]);
+    }
+
+    #[test]
+    fn custom_profile_frame_match_skips_ack_and_filters_by_mask() {
+        let ini = r#"
+[ZhuAudio ZG4]
+vid=0x3654
+pid=0x5055
+usage_page=0xFF05
+usage=0x0001
+kind=headset
+connection=2.4g
+mode=output_input
+report_len=64
+request=cd ee 80 00 06 00 ff 08 02 fe 07 aa
+match_offset=9
+match_mask=0xFF
+match_value=0x07
+battery_offset=10
+battery_mask=0x7F
+battery_max=100
+charging_offset=10
+charging_mask=0x80
+
+[Masked Match]
+vid=0x1111
+pid=0x2222
+match_offset=2
+match_mask=0x0F
+match_value=0x05
+battery_offset=3
+"#;
+        let profiles = parse_custom_profiles(ini);
+        assert_eq!(profiles.len(), 2);
+
+        let zhuaudio = &profiles[0];
+        let mut ack = [0u8; 64];
+        ack[..11].copy_from_slice(&[
+            0xCE, 0xEA, 0x80, 0x00, 0x05, 0x00, 0xFF, 0x08, 0x01, 0xFC, 0xAA,
+        ]);
+        assert_eq!(decode_custom_reply(zhuaudio, &ack), None);
+
+        let mut batt = [0u8; 64];
+        batt[..14].copy_from_slice(&[
+            0xCE, 0xEA, 0x80, 0x00, 0x08, 0x00, 0xFF, 0x08, 0x04, 0x07, 0x46, 0x00, 0x00, 0xAA,
+        ]);
+        assert_eq!(
+            decode_custom_reply(zhuaudio, &batt),
+            Some((70, ChargeStatus::Discharging))
+        );
+        batt[10] = 0xC6;
+        assert_eq!(
+            decode_custom_reply(zhuaudio, &batt),
+            Some((70, ChargeStatus::Charging))
+        );
+
+        let masked = &profiles[1];
+        assert_eq!(
+            decode_custom_reply(masked, &[0, 0, 0xA5, 88]),
+            Some((88, ChargeStatus::Discharging))
+        );
+        assert_eq!(decode_custom_reply(masked, &[0, 0, 0xA4, 88]), None);
     }
 }

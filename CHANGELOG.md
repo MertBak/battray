@@ -3,6 +3,12 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.28.0] - 2026-12-27
+
+### Added
+- **ZhuAudio ZG4 Support (#61):** Added built-in 2.4 GHz headset battery and charging support for **ZhuAudio ZG4** (`3654:5055`, `mi_04&col03`, `0xFF05:0x0001`, 64-byte output/input reports). Queries field `0x07`, skips the `0xFC` ACK frame, and decodes the 7-bit battery percentage plus bit-7 charging flag verified against Z HUB. Thanks to `@Yeshuuuye0415`.
+- **Custom Profile Frame Filtering (#61):** Added optional `match_offset`, `match_mask` (default `0xFF`), and `match_value` keys to `custom-devices.ini` (`src/providers/custom_profiles.rs`) so user profiles can skip ACK or unrelated frames before decoding battery values. Thanks to `@Yeshuuuye0415`.
+
 ## [2.27.5] - 2026-12-27
 
 ### Fixed
