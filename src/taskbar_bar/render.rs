@@ -1791,6 +1791,7 @@ mod tests {
         let state = BarState {
             owner_hwnd: std::ptr::null_mut(),
             docked_parent: std::ptr::null_mut(),
+            floating: Default::default(),
             devices: Vec::new(),
             device_captions: Vec::new(),
             layout_count: 0,

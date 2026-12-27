@@ -8,6 +8,7 @@ pub use anchor::{is_fullscreen_game_active, taskbar_monitor_count};
 mod follow;
 use follow::{DockFollow, DockHook, FollowStep, follow_step};
 
+mod floating;
 mod render;
 mod widgets_protocol;
 
@@ -57,9 +58,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE,
     SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
-    ULW_ALPHA, UpdateLayeredWindow, WINDOWPOS, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    ULW_ALPHA, UpdateLayeredWindow, WINDOWPOS, WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING,
+    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::config::{AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, TaskbarTone};
@@ -71,6 +73,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_HOVER_TIP: usize = 101;
 const TIMER_FILL: usize = 102;
 const TIMER_BREATHE: usize = 103;
+const TIMER_DRAG: usize = 104;
 const SW_SHOWNOACTIVATE: i32 = 4;
 
 pub const WM_APP_BAR_LEFT_CLICK: u32 = 0x8000 + 30;
@@ -78,6 +81,7 @@ pub const WM_APP_BAR_RIGHT_CLICK: u32 = 0x8000 + 31;
 pub const WM_APP_BAR_MIDDLE_CLICK: u32 = 0x8000 + 32;
 pub const WM_APP_BAR_PROTOCOL: u32 = 0x8000 + 33;
 pub const WM_APP_BAR_FOLLOW: u32 = 0x8000 + 34;
+pub const WM_APP_BAR_DRAG: u32 = 0x8000 + 35;
 
 /// Longer than a dock slide: islands enter and leave the screen at slightly different times.
 const ISLAND_SWITCH_DELAY: Duration = Duration::from_millis(600);
@@ -119,9 +123,37 @@ struct BarAppearance {
     dpi: u32,
 }
 
+impl BarAppearance {
+    fn from_state(st: &BarState, dpi: u32) -> Self {
+        Self {
+            light: st.taskbar_tone.effective_light_taskbar(),
+            style: st.style,
+            scale: st.bar_scale,
+            effective_scale_pct: (st.effective_scale * 100.0).round() as i32,
+            has_backdrop: st.has_backdrop,
+            dock_edge: st.dock_edge,
+            pill_bg: st.pill_bg,
+            glass_effect: st.glass_effect,
+            monochrome: st.monochrome,
+            brand_colors: st.brand_colors,
+            thin_ring: st.thin_ring,
+            bar_opacity_pct: st.bar_opacity_pct,
+            color_red_pct: st.color_red_pct,
+            color_yellow_pct: st.color_yellow_pct,
+            low_thresh: st.low_battery_threshold,
+            position: st.position,
+            offset_px: st.offset_px,
+            monitor: st.monitor_idx,
+            ui_font: st.ui_font.clone(),
+            dpi,
+        }
+    }
+}
+
 struct BarState {
     owner_hwnd: HWND,
     docked_parent: HWND,
+    floating: floating::FloatingState,
     devices: Vec<DeviceBattery>,
     device_captions: Vec<Option<String>>,
     layout_count: usize,
@@ -267,6 +299,7 @@ impl TaskbarWidget {
             let state = Box::into_raw(Box::new(std::cell::RefCell::new(BarState {
                 owner_hwnd,
                 docked_parent,
+                floating: Default::default(),
                 devices: Vec::new(),
                 device_captions: Vec::new(),
                 layout_count: 0,
@@ -330,9 +363,14 @@ impl TaskbarWidget {
     }
 
     pub fn update(&mut self, config: &AppConfig, devices: &[DeviceBattery]) {
+        if self.dragging() {
+            return;
+        }
         let snapshot = AnchorSnapshot::capture();
         let mut desired: HashMap<String, widgets_protocol::DesiredMonitor> = HashMap::new();
-        if config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL {
+        if config.taskbar_floating.is_none()
+            && config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL
+        {
             self.update_single(config, devices, 0, &snapshot, false, &mut desired);
             let target_extra = snapshot.monitor_count().min(8).saturating_sub(1);
             self.extra_bars.retain(|b| b.is_alive());
@@ -369,7 +407,11 @@ impl TaskbarWidget {
             self.update_single(
                 config,
                 devices,
-                config.taskbar_monitor,
+                if config.taskbar_floating.is_some() {
+                    0
+                } else {
+                    config.taskbar_monitor
+                },
                 &snapshot,
                 false,
                 &mut desired,
@@ -402,6 +444,8 @@ impl TaskbarWidget {
             let mut st = unsafe { (*self.state).borrow_mut() };
             st.animations = config.animations;
             st.enabled = config.show_taskbar_bar;
+            st.floating.draggable = config.taskbar_draggable;
+            st.floating.center = config.taskbar_floating;
             st.style = config.taskbar_style;
             st.bar_scale = config.taskbar_scale;
             st.match_primary_size = config.match_primary_size
@@ -475,6 +519,9 @@ impl TaskbarWidget {
     }
 
     pub fn tick_anchor(&mut self) {
+        if self.dragging() {
+            return;
+        }
         if !unsafe { (*self.state).borrow() }.enabled {
             self.dock_hook = None;
             if let Some(ref protocol) = self.protocol {
@@ -503,6 +550,9 @@ impl TaskbarWidget {
 
     /// Move with the dock island that just moved, appeared or disappeared.
     pub fn follow_dock(&mut self, island: HWND) {
+        if self.dragging() {
+            return;
+        }
         let mut reanchor = self.follow_dock_single(island);
         for extra in &mut self.extra_bars {
             reanchor |= extra.follow_dock_single(island);
@@ -620,6 +670,9 @@ impl TaskbarWidget {
 
     /// Ultra-fast Z-order guard triggered immediately by WinEvent hook.
     pub fn reassert_zorder(&mut self) {
+        if self.dragging() || unsafe { (*self.state).borrow() }.floating.center.is_some() {
+            return;
+        }
         let need_snapshot = unsafe { (*self.state).borrow() }.docked_parent.is_null()
             || self
                 .extra_bars
@@ -703,7 +756,7 @@ impl TaskbarWidget {
         }
     }
 
-    fn hide_single(&mut self) {
+    fn hide_single(&self) {
         unsafe {
             KillTimer(self.hwnd, TIMER_FILL);
             KillTimer(self.hwnd, TIMER_BREATHE);
@@ -759,6 +812,16 @@ impl TaskbarWidget {
         };
         if !enabled {
             self.hide_single();
+            return;
+        }
+
+        let center = unsafe { (*self.state).borrow() }.floating.center;
+        if let Some((x, y)) = center {
+            let mut st = unsafe { (*self.state).borrow_mut() };
+            if floating::place(self.hwnd, &mut st, POINT { x, y }, None, force_redraw).is_none() {
+                drop(st);
+                self.hide_single();
+            }
             return;
         }
 
@@ -1058,29 +1121,7 @@ impl TaskbarWidget {
                     w: bar_w,
                     h: bar_h,
                 };
-                let light = st.taskbar_tone.effective_light_taskbar();
-                let appearance = BarAppearance {
-                    light,
-                    style: st.style,
-                    scale: st.bar_scale,
-                    effective_scale_pct: (effective_scale * 100.0).round() as i32,
-                    has_backdrop: anchor.has_backdrop,
-                    dock_edge: anchor.dock_edge,
-                    pill_bg: st.pill_bg,
-                    glass_effect: st.glass_effect,
-                    monochrome: st.monochrome,
-                    brand_colors: st.brand_colors,
-                    thin_ring: st.thin_ring,
-                    bar_opacity_pct: st.bar_opacity_pct,
-                    color_red_pct: st.color_red_pct,
-                    color_yellow_pct: st.color_yellow_pct,
-                    low_thresh: st.low_battery_threshold,
-                    position: st.position,
-                    offset_px: st.offset_px,
-                    monitor: st.monitor_idx,
-                    ui_font: st.ui_font.clone(),
-                    dpi,
-                };
+                let appearance = BarAppearance::from_state(&st, dpi);
                 let geom_changed = reparented || st.last_geom != Some(geom);
                 let appearance_changed = st.last_appearance.as_ref() != Some(&appearance);
                 let prev_visible = st.visible;
@@ -1811,7 +1852,15 @@ unsafe extern "system" fn bar_wnd_proc(
     }
     if !matches!(
         msg,
-        WM_MOUSEMOVE | WM_MOUSELEAVE | WM_TIMER | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP
+        WM_MOUSEMOVE
+            | WM_MOUSELEAVE
+            | WM_TIMER
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_RBUTTONUP
+            | WM_MBUTTONUP
+            | WM_CANCELMODE
+            | WM_CAPTURECHANGED
     ) {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
@@ -1827,6 +1876,22 @@ unsafe extern "system" fn bar_wnd_proc(
     let state = &mut *state_guard;
 
     match msg {
+        WM_LBUTTONDOWN if state.floating.draggable => {
+            floating::begin(hwnd, state, lparam);
+            0
+        }
+        WM_CANCELMODE | WM_CAPTURECHANGED => {
+            floating::cancel(hwnd, state);
+            0
+        }
+        WM_MOUSEMOVE if state.floating.pressed() => {
+            floating::track(hwnd, state, None);
+            0
+        }
+        WM_TIMER if wparam == TIMER_DRAG => {
+            floating::track(hwnd, state, None);
+            0
+        }
         WM_MOUSEMOVE => {
             if !state.tracking_mouse {
                 state.tracking_mouse = true;
@@ -1920,6 +1985,10 @@ unsafe extern "system" fn bar_wnd_proc(
                 state.hovered_chip = None;
                 repaint_cached(hwnd, state);
             }
+            0
+        }
+        WM_LBUTTONUP if state.floating.draggable => {
+            floating::track(hwnd, state, Some(lparam));
             0
         }
         WM_LBUTTONUP => {

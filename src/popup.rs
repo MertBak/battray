@@ -32,8 +32,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
     DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_BOLD, FW_NORMAL,
     FW_SEMIBOLD, GetMonitorInfoW, GetTextExtentPoint32W, HDC, IntersectClipRect, InvalidateRect,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow, PAINTSTRUCT,
-    RestoreDC, SRCCOPY, SaveDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow,
+    PAINTSTRUCT, RestoreDC, SRCCOPY, SaveDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -523,6 +523,7 @@ struct PopupState {
     detail_hits: Vec<(RECT, usize, u32)>,
     show_week: bool,
     anchor_top: Option<bool>,
+    bar_anchor: Option<RECT>,
     setting_hits: Vec<HitBox>,
     clicked_pin_ids: VecDeque<String>,
     pending_pin_id: Option<String>,
@@ -953,6 +954,7 @@ impl PopupWindow {
                 detail_hits: Vec::new(),
                 show_week: false,
                 anchor_top: None,
+                bar_anchor: None,
                 setting_hits: Vec::new(),
                 clicked_pin_ids: VecDeque::new(),
                 pending_pin_id: None,
@@ -1006,6 +1008,9 @@ impl PopupWindow {
             state.devices = devices.to_vec();
             state.device_stats = device_stats.clone();
             state.config = cfg.clone();
+            if cfg.taskbar_floating.is_none() || !cfg.show_taskbar_bar {
+                state.bar_anchor = None;
+            }
             state.last_updated = last_updated.to_string();
             state.autostart_on = autostart_on;
             state.hotkey_active = hotkey_active;
@@ -1060,6 +1065,10 @@ impl PopupWindow {
     }
 
     pub fn toggle(&mut self) {
+        self.toggle_at_bar(None);
+    }
+
+    pub fn toggle_at_bar(&mut self, bar: Option<RECT>) {
         let (visible, recently_hidden) = {
             let state = self.inner.state.borrow();
             (
@@ -1071,12 +1080,14 @@ impl PopupWindow {
             self.hide();
         } else if !recently_hidden {
             self.inner.state.borrow_mut().view = PopupView::Devices;
+            self.inner.state.borrow_mut().bar_anchor = bar;
             self.show();
         }
     }
 
     pub fn show_settings(&mut self) {
         self.inner.state.borrow_mut().view = PopupView::Settings;
+        self.inner.state.borrow_mut().bar_anchor = None;
         self.show();
     }
 
@@ -1205,13 +1216,20 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
 }
 
 fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
-    let mut extra_mon = match state.monitor_count {
-        0 | 1 => 0,
-        2 | 3 => s(34),
-        4..=7 => s(62),
-        _ => s(90),
+    let floating = state.config.taskbar_floating.is_some();
+    let mut extra_mon = if floating {
+        0
+    } else {
+        match state.monitor_count {
+            0 | 1 => 0,
+            2 | 3 => s(34),
+            4..=7 => s(62),
+            _ => s(90),
+        }
     };
-    if state.monitor_count > 1 && state.config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL
+    if !floating
+        && state.monitor_count > 1
+        && state.config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL
     {
         extra_mon += s(30);
     }
@@ -1232,11 +1250,12 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
     };
     match state.settings_tab {
         SettingsTab::Appearance => {
-            if state.appearance_advanced {
-                s(910) + extra_ring + extra_mon
+            let base = if state.appearance_advanced {
+                s(910) - if floating { s(32) } else { 0 } // Dock offset row
             } else {
-                s(358) + extra_ring + extra_mon
-            }
+                s(358)
+            };
+            base + extra_ring + extra_mon + s(30) // Allow dragging
         }
         SettingsTab::Notifications => s(404),
         SettingsTab::System => {
@@ -1280,6 +1299,23 @@ fn compute_popup_rect_pos(
     (x, y)
 }
 
+fn floating_popup_pos(wa: RECT, bar: RECT, w: i32, h: i32, margin: i32) -> (i32, i32, bool) {
+    let min_x = wa.left + margin;
+    let min_y = wa.top + margin;
+    let below = wa.bottom - bar.bottom >= bar.top - wa.top;
+    let x = bar.left + (bar.right - bar.left - w) / 2;
+    let y = if below {
+        bar.bottom + margin
+    } else {
+        bar.top - h - margin
+    };
+    (
+        x.clamp(min_x, (wa.right - w - margin).max(min_x)),
+        y.clamp(min_y, (wa.bottom - h - margin).max(min_y)),
+        below,
+    )
+}
+
 fn reposition_popup_hwnd(hwnd: HWND, state: &RefCell<PopupState>, use_cursor: bool) {
     reposition_popup_hwnd_ex(hwnd, state, use_cursor, true);
 }
@@ -1297,7 +1333,13 @@ fn reposition_popup_hwnd_ex(
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
 
-        let hmon = if use_cursor {
+        let Ok(mut state_ref) = state.try_borrow_mut() else {
+            return;
+        };
+        let bar_anchor = state_ref.bar_anchor;
+        let hmon = if let Some(bar) = bar_anchor {
+            MonitorFromRect(&bar, MONITOR_DEFAULTTONEAREST)
+        } else if use_cursor {
             MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
         } else {
             MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
@@ -1309,9 +1351,6 @@ fn reposition_popup_hwnd_ex(
         }
         let wa = mi.rcWork;
         let max_h_limit = wa.bottom - wa.top - margin * 2;
-        let Ok(mut state_ref) = state.try_borrow_mut() else {
-            return;
-        };
         let now = Instant::now();
         let (w, h) = compute_popup_size(&state_ref, dpi, max_h_limit);
         if use_cursor {
@@ -1329,16 +1368,18 @@ fn reposition_popup_hwnd_ex(
         let cur_opt =
             (windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut cur_rc) != 0)
                 .then_some(cur_rc);
-        let (x, inferred_y) = compute_popup_rect_pos(wa, pt, cur_opt, w, h, margin, use_cursor);
-        let y = match preferred_edge {
-            Some(true) => wa.top + margin,
-            Some(false) => (wa.bottom - h - margin).max(wa.top + margin),
-            None => inferred_y,
-        } + if preferred_edge == Some(true) {
-            -slide_offset
+        let (x, y, below) = if let Some(bar) = bar_anchor {
+            floating_popup_pos(wa, bar, w, h, margin)
         } else {
-            slide_offset
+            let (x, inferred_y) = compute_popup_rect_pos(wa, pt, cur_opt, w, h, margin, use_cursor);
+            let y = match preferred_edge {
+                Some(true) => wa.top + margin,
+                Some(false) => (wa.bottom - h - margin).max(wa.top + margin),
+                None => inferred_y,
+            };
+            (x, y, preferred_edge == Some(true))
         };
+        let y = y + if below { -slide_offset } else { slide_offset };
 
         let size_changed = cur_opt.is_none_or(|r| r.right - r.left != w || r.bottom - r.top != h);
         let pos_changed = cur_opt.is_none_or(|r| r.left != x || r.top != y);
@@ -2253,6 +2294,36 @@ mod tests {
         assert_eq!(ny, 600 - 400 - 12);
     }
 
+    #[test]
+    fn floating_popup_follows_the_widget_and_fits_the_work_area() {
+        let work = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1032,
+        };
+        let top = RECT {
+            left: -1910,
+            top: 125,
+            right: -1700,
+            bottom: 169,
+        };
+        let bottom = RECT {
+            left: -1100,
+            top: 810,
+            right: -900,
+            bottom: 854,
+        };
+        assert_eq!(
+            floating_popup_pos(work, top, 400, 420, 12),
+            (-1908, 181, true)
+        );
+        assert_eq!(
+            floating_popup_pos(work, bottom, 400, 420, 12),
+            (-1200, 378, false)
+        );
+    }
+
     fn state_fixture() -> PopupState {
         PopupState {
             owner_hwnd: null_mut(),
@@ -2294,6 +2365,7 @@ mod tests {
             detail_hits: Vec::new(),
             show_week: false,
             anchor_top: None,
+            bar_anchor: None,
             setting_hits: Vec::new(),
             clicked_pin_ids: VecDeque::new(),
             pending_pin_id: None,
@@ -2641,7 +2713,62 @@ mod tests {
                     .any(|hit| hit.cmd_id == crate::tray::CMD_TOGGLE_MATCH_PRIMARY_SIZE),
                 expected
             );
+            let row = |id| {
+                st.setting_hits
+                    .iter()
+                    .find(|hit| hit.cmd_id == id)
+                    .unwrap()
+                    .rect
+            };
+            let drag = row(crate::tray::CMD_TOGGLE_TASKBAR_DRAGGABLE);
+            assert!(drag.bottom <= row(CMD_LOCAL_TOGGLE_APPEARANCE_ADV).top);
+            if expected {
+                assert_eq!(
+                    row(crate::tray::CMD_TOGGLE_MATCH_PRIMARY_SIZE).bottom,
+                    drag.top
+                );
+            }
         }
+    }
+
+    #[test]
+    fn floating_appearance_hides_dock_controls_and_keeps_redock_options() {
+        let mut st = state_fixture();
+        st.view = PopupView::Settings;
+        st.settings_tab = SettingsTab::Appearance;
+        st.appearance_advanced = true;
+        st.monitor_count = 8;
+        st.config.taskbar_monitor = crate::config::TASKBAR_MONITOR_ALL;
+        st.config.taskbar_floating = Some((-1920, 1080));
+        let (w, h) = compute_popup_size(&st, 96, 1400);
+        let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            assert!(!dc.is_null());
+            let mut canvas = PopupCanvas::headless(dc);
+            let bottom = paint_settings_view(&mut canvas, w, h, &|n| n, &theme, &mut st);
+            DeleteDC(dc);
+            assert!(bottom <= h - 44);
+        }
+        let has_command = |command| st.setting_hits.iter().any(|hit| hit.cmd_id == command);
+        assert!(has_command(CMD_POS_LEFT));
+        assert!(has_command(CMD_POS_RIGHT));
+        assert!(has_command(crate::tray::CMD_TOGGLE_TASKBAR_DRAGGABLE));
+        assert!(!has_command(crate::tray::CMD_TOGGLE_MATCH_PRIMARY_SIZE));
+        assert!(!st.setting_hits.iter().any(|hit| {
+            (crate::tray::CMD_MONITOR_BASE..=crate::tray::CMD_MONITOR_MAX).contains(&hit.cmd_id)
+        }));
+        assert!(
+            ![
+                crate::tray::CMD_OFFSET_M50,
+                crate::tray::CMD_OFFSET_M10,
+                crate::tray::CMD_OFFSET_0,
+                crate::tray::CMD_OFFSET_P10,
+                crate::tray::CMD_OFFSET_P50,
+            ]
+            .into_iter()
+            .any(has_command)
+        );
     }
 
     #[test]
@@ -2650,52 +2777,55 @@ mod tests {
         st.view = PopupView::Settings;
         let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
 
-        for adv in [false, true] {
-            for style in [TaskbarStyle::Full, TaskbarStyle::Ring] {
-                for mon in [1usize, 2, 4, 8] {
-                    st.settings_tab = SettingsTab::Appearance;
-                    st.appearance_advanced = adv;
-                    st.config.taskbar_style = style;
-                    st.monitor_count = mon;
-                    let dims = compute_popup_size(&st, 96, 1400);
-                    let bottom = unsafe {
-                        let dc = CreateCompatibleDC(null_mut());
-                        assert!(!dc.is_null());
-                        let mut canvas = PopupCanvas::headless(dc);
-                        let b = paint_settings_view(
-                            &mut canvas,
-                            dims.0,
-                            dims.1,
-                            &|n| n,
-                            &theme,
-                            &mut st,
-                        );
-                        DeleteDC(dc);
-                        b
-                    };
-                    let expected_h = settings_content_height(&st, &|n| n);
-                    assert!(
-                        bottom <= expected_h - 44,
-                        "Appearance (adv={adv}, style={style:?}, monitors={mon}) bottom={bottom} exceeds body_bottom ({expected_h} - 44)"
-                    );
-                    assert!(
-                        st.setting_hits
-                            .iter()
-                            .any(|hit| hit.cmd_id == CMD_LOCAL_TOGGLE_APPEARANCE_ADV),
-                        "Appearance missing Advanced toggle"
-                    );
-                    assert_eq!(
-                        st.setting_hits
-                            .iter()
-                            .any(|hit| hit.cmd_id == CMD_TOGGLE_THIN_RING),
-                        style == TaskbarStyle::Ring,
-                        "Thin Ring toggle should only show for Ring style"
-                    );
-                    if !adv && mon == 1 && style == TaskbarStyle::Full {
+        for floating in [false, true] {
+            for adv in [false, true] {
+                for style in [TaskbarStyle::Full, TaskbarStyle::Ring] {
+                    for mon in [1usize, 2, 4, 8] {
+                        st.settings_tab = SettingsTab::Appearance;
+                        st.appearance_advanced = adv;
+                        st.config.taskbar_style = style;
+                        st.config.taskbar_floating = floating.then_some((-1920, 1080));
+                        st.monitor_count = mon;
+                        let dims = compute_popup_size(&st, 96, 1400);
+                        let bottom = unsafe {
+                            let dc = CreateCompatibleDC(null_mut());
+                            assert!(!dc.is_null());
+                            let mut canvas = PopupCanvas::headless(dc);
+                            let b = paint_settings_view(
+                                &mut canvas,
+                                dims.0,
+                                dims.1,
+                                &|n| n,
+                                &theme,
+                                &mut st,
+                            );
+                            DeleteDC(dc);
+                            b
+                        };
+                        let expected_h = settings_content_height(&st, &|n| n);
                         assert!(
-                            expected_h <= 420,
-                            "Collapsed Appearance should be compact (got {expected_h})"
+                            bottom <= expected_h - 44,
+                            "Appearance (floating={floating}, adv={adv}, style={style:?}, monitors={mon}) bottom={bottom} exceeds body_bottom ({expected_h} - 44)"
                         );
+                        assert!(
+                            st.setting_hits
+                                .iter()
+                                .any(|hit| hit.cmd_id == CMD_LOCAL_TOGGLE_APPEARANCE_ADV),
+                            "Appearance missing Advanced toggle"
+                        );
+                        assert_eq!(
+                            st.setting_hits
+                                .iter()
+                                .any(|hit| hit.cmd_id == CMD_TOGGLE_THIN_RING),
+                            style == TaskbarStyle::Ring,
+                            "Thin Ring toggle should only show for Ring style"
+                        );
+                        if !adv && mon == 1 && style == TaskbarStyle::Full {
+                            assert!(
+                                expected_h <= 420,
+                                "Collapsed Appearance should be compact (got {expected_h})"
+                            );
+                        }
                     }
                 }
             }

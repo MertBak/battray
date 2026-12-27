@@ -296,6 +296,8 @@ pub struct AppConfig {
     pub accent: AccentPref,
     pub glass_effect: bool,
     pub taskbar_position: TaskbarPosition,
+    pub taskbar_floating: Option<(i32, i32)>,
+    pub taskbar_draggable: bool,
     pub taskbar_offset_px: i32,
     pub taskbar_monitor: u8,
     pub multi_icon_mode: bool,
@@ -357,6 +359,8 @@ impl Default for AppConfig {
             accent: AccentPref::Auto,
             glass_effect: false,
             taskbar_position: TaskbarPosition::Right,
+            taskbar_floating: None,
+            taskbar_draggable: false,
             taskbar_offset_px: 0,
             taskbar_monitor: 0,
             multi_icon_mode: false,
@@ -675,6 +679,23 @@ impl AppConfig {
                 "accent" => cfg.accent = AccentPref::from_str(v),
                 "glass_effect" => cfg.glass_effect = v == "1" || v.eq_ignore_ascii_case("true"),
                 "taskbar_position" => cfg.taskbar_position = TaskbarPosition::from_str(v),
+                "taskbar_floating" => {
+                    if v.eq_ignore_ascii_case("none") {
+                        cfg.taskbar_floating = None;
+                    } else if let Some((x, y)) = v.split_once(',')
+                        && !y.contains(',')
+                        && let (Ok(x), Ok(y)) = (x.trim().parse::<i32>(), y.trim().parse::<i32>())
+                    {
+                        cfg.taskbar_floating = Some((x, y));
+                    }
+                }
+                "taskbar_draggable" => {
+                    if v == "1" || v.eq_ignore_ascii_case("true") {
+                        cfg.taskbar_draggable = true;
+                    } else if v == "0" || v.eq_ignore_ascii_case("false") {
+                        cfg.taskbar_draggable = false;
+                    }
+                }
                 "taskbar_offset_px" => {
                     if let Ok(off) = v.parse::<i32>() {
                         cfg.taskbar_offset_px =
@@ -970,6 +991,15 @@ impl AppConfig {
         out.push_str(&format!(
             "taskbar_position={}\n",
             self.taskbar_position.as_str()
+        ));
+        if let Some((x, y)) = self.taskbar_floating {
+            out.push_str(&format!("taskbar_floating={x},{y}\n"));
+        } else {
+            out.push_str("taskbar_floating=none\n");
+        }
+        out.push_str(&format!(
+            "taskbar_draggable={}\n",
+            u8::from(self.taskbar_draggable)
         ));
         out.push_str(&format!("taskbar_offset_px={}\n", self.taskbar_offset_px));
         if self.taskbar_monitor == TASKBAR_MONITOR_ALL {
@@ -2021,6 +2051,32 @@ mod tests {
             let parsed = AppConfig::parse_ini(&cfg.to_ini());
             assert_eq!(parsed.taskbar_tone, tone);
         }
+    }
+
+    #[test]
+    fn floating_taskbar_settings_roundtrip_and_ignore_invalid_values() {
+        let legacy = AppConfig::parse_ini("taskbar_position=left\n");
+        assert_eq!(legacy.taskbar_floating, None);
+        assert!(!legacy.taskbar_draggable);
+
+        let mut cfg = legacy;
+        cfg.taskbar_floating = Some((-1920, 1080));
+        cfg.taskbar_draggable = true;
+        let parsed = AppConfig::parse_ini(&cfg.to_ini());
+        assert_eq!(parsed.taskbar_position, TaskbarPosition::Left);
+        assert_eq!(parsed.taskbar_floating, Some((-1920, 1080)));
+        assert!(parsed.taskbar_draggable);
+
+        let invalid = AppConfig::parse_ini(
+            "taskbar_floating=12,-34\ntaskbar_floating=bad\ntaskbar_floating=1,2,3\n\
+             taskbar_draggable=1\ntaskbar_draggable=maybe\n",
+        );
+        assert_eq!(invalid.taskbar_floating, Some((12, -34)));
+        assert!(invalid.taskbar_draggable);
+        assert_eq!(
+            AppConfig::parse_ini("taskbar_floating=none\n").taskbar_floating,
+            None
+        );
     }
 
     #[test]
