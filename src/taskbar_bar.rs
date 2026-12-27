@@ -13,7 +13,7 @@ mod widgets_protocol;
 
 pub(crate) use render::brand_color_rgb_for_device;
 #[cfg(test)]
-use render::downsample_2x;
+use render::downsample_mask;
 use render::{Canvas, measure_text_width, paint_layered_bar, render_text_mask};
 
 use std::collections::{HashMap, HashSet};
@@ -2442,9 +2442,9 @@ mod tests {
         canvas.blit_mask_rect(&[0u8; 4], 8, 8, 0, 0, 255, 255, 255, 255);
         canvas.blit_mask_rect(&[], 0, 0, 0, 0, 255, 255, 255, 255);
 
-        assert!(downsample_2x(&[], 8, 8).is_empty());
-        assert!(downsample_2x(&[0u8; 16], 8, 8).is_empty());
-        assert!(downsample_2x(&[0u8; 16], 1, 1).is_empty());
+        assert!(downsample_mask::<4>(&[], 8, 8).is_empty());
+        assert!(downsample_mask::<4>(&[0u8; 16], 8, 8).is_empty());
+        assert!(downsample_mask::<4>(&[0u8; 16], 1, 1).is_empty());
     }
 
     #[test]
@@ -2778,7 +2778,7 @@ mod tests {
             let bitmap = render_text_mask(26, 22, 15, "100%", true, face, true);
             assert_eq!(bitmap.len(), 26 * 22 * 4);
             assert!(
-                bitmap.iter().any(|&channel| channel > 0),
+                bitmap.chunks_exact(4).any(|pixel| pixel[1] > 0),
                 "empty text mask for {face}"
             );
         }
