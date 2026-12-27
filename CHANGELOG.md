@@ -3,6 +3,15 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.29.0] - 2026-12-27
+
+### Added
+- **Match Primary Widget Size Across Monitors (#64):** Added an opt-in **Settings → Appearance → Monitor → All → Match primary size** toggle (`match_primary_size`, off by default) that scales secondary monitor widgets using `GetDpiForMonitor(MDT_RAW_DPI)` clamped to Small–Large so widgets keep a consistent physical size across mixed-DPI displays, plus per-monitor DPI in fallback anchors and translations in all 11 languages. Thanks to `@jeremygold02`.
+
+### Fixed
+- **Supersampled Taskbar Icon & Text Rendering (#63):** Rendered taskbar device icons on an 8×8 grid and text on a 4×4 grid via `render_gdi_mask<N>` / `downsample_mask<N>` with single-pass half-up rounding, bold weight for small percentage labels, 4× tooltip measurement, and vertical alignment polish. Thanks to `@jeremygold02`.
+- **Popup Refresh Arrow & Pending Progress Ring (#65):** Redrew the Refresh icon with a tangent-aligned arrowhead, displayed an accent-colored progress ring (animated when animations are enabled, static when disabled) until the exact manual poll completes via `POPUP_REFRESH_DONE` in `WM_APP_POLL_DONE`, and debounced repeat clicks while busy. Thanks to `@jeremygold02`.
+
 ## [2.28.0] - 2026-12-27
 
 ### Added

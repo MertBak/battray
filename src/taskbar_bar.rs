@@ -2787,7 +2787,7 @@ mod tests {
             let bitmap = render_text_mask(26, 22, 15, "100%", true, face, true);
             assert_eq!(bitmap.len(), 26 * 22 * 4);
             assert!(
-                bitmap.chunks_exact(4).any(|pixel| pixel[1] > 0),
+                bitmap.as_chunks::<4>().0.iter().any(|pixel| pixel[1] > 0),
                 "empty text mask for {face}"
             );
         }

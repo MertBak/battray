@@ -1722,7 +1722,7 @@ mod tests {
     #[test]
     fn coverage_is_rounded_once_and_stays_grayscale() {
         let mut mask = [0u8; 8 * 4 * 4];
-        for pixel in mask.chunks_exact_mut(4).take(4) {
+        for pixel in mask.as_chunks_mut::<4>().0.iter_mut().take(4) {
             pixel[..3].fill(255);
         }
         assert_eq!(
@@ -1737,7 +1737,7 @@ mod tests {
             for kind in [DeviceKind::Mouse, DeviceKind::Headset, DeviceKind::Phone] {
                 let mask = render_icon_mask(size, kind, "");
                 assert_eq!(mask.len(), (size * size * 4) as usize);
-                let coverage: HashSet<_> = mask.chunks_exact(4).map(|px| px[1]).collect();
+                let coverage: HashSet<_> = mask.as_chunks::<4>().0.iter().map(|px| px[1]).collect();
                 assert!(coverage.len() > 5, "{kind:?} at {size}px");
             }
         }
