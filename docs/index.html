@@ -3,24 +3,24 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BatTray — Native Windows Taskbar Battery Widget</title>
-  <meta name="description" content="Replace 800 MB of vendor bloat with a 1.2 MB pure Rust + Win32 Windows taskbar battery widget for wireless mice, headsets, keyboards, AirPods, controllers, and Bluetooth devices." />
+  <title>BatTray: Windows Taskbar Battery Widget</title>
+  <meta name="description" content="Native Rust and Win32 Windows taskbar battery widget for wireless mice, headsets, keyboards, AirPods, controllers, and Bluetooth devices." />
   <link rel="canonical" href="https://mertbak.github.io/battray/" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="BatTray" />
   <meta property="og:url" content="https://mertbak.github.io/battray/" />
-  <meta property="og:title" content="BatTray — Native Rust + Win32 Windows Taskbar Battery Widget" />
-  <meta property="og:description" content="Every wireless battery, native on your Windows taskbar. 1.2 MB standalone executable, 34 device families, AirPods BLE, 0% idle CPU." />
+  <meta property="og:title" content="BatTray: Native Rust and Win32 Windows Taskbar Battery Widget" />
+  <meta property="og:description" content="Every wireless battery, measured on your Windows taskbar. 1.2 MB standalone Rust executable, 34 device families, 0% idle CPU." />
   <meta property="og:image" content="https://mertbak.github.io/battray/preview.png" />
   <meta property="og:image:alt" content="BatTray Windows taskbar battery widget and flyout preview" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="BatTray — Native Rust + Win32 Windows Taskbar Battery Widget" />
-  <meta name="twitter:description" content="Replace 800 MB of G HUB, Synapse, and Armoury Crate with a 1.2 MB pure Rust + Win32 taskbar widget." />
+  <meta name="twitter:title" content="BatTray: Native Rust and Win32 Windows Taskbar Battery Widget" />
+  <meta name="twitter:description" content="Replace vendor suites with a standalone 1.2 MB pure Rust and Win32 taskbar battery widget." />
   <meta name="twitter:image" content="https://mertbak.github.io/battray/preview.png" />
   <link rel="icon" type="image/png" href="./icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Geologica:wght,CRSV,SHRP@200..500,0,0..100&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -33,7 +33,7 @@
     "codeRepository": "https://github.com/MertBak/battray",
     "license": "https://opensource.org/licenses/MIT",
     "screenshot": "https://mertbak.github.io/battray/preview.png",
-    "description": "Ultra-lightweight pure Rust + Win32 Windows taskbar battery widget for wireless mice, headsets, keyboards, AirPods, controllers, and Bluetooth devices.",
+    "description": "Lightweight pure Rust and Win32 Windows taskbar battery widget for wireless mice, headsets, keyboards, AirPods, controllers, and Bluetooth devices.",
     "offers": {
       "@type": "Offer",
       "price": "0",
@@ -42,33 +42,54 @@
   }
   </script>
   <style>
-    /* First rule eliminates white flash on dark editorial canvas */
-    html, body { background: #090910 !important; color: #f5f4f0; }
+/* Hallmark · v2.0.0 · redesign: full · genre: modern-minimal · theme: vantage (dealt 2/3, seed battray-native-rust-windows-0215·d2a673c4·2026-12-27·r1) · vantage: object/steel · shape: Feature Ledger · hero: stage · nav: edge-aligned · footer: mast · job: download · signature: rotating point-cloud hardware silhouette with live sweep and corner-tick telemetry */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · cut rainbow NeonLogo, macOS dots, ClickSpark, StarBorder, and glowing borders to leave calm instrument typography and measured point-cloud light */
 
     :root {
       color-scheme: dark;
-      --bg: #090910;
-      --bg-deep: #06060b;
-      --surface: #11111a;
-      --surface-2: #171723;
-      --code-bg: #07070c;
-      --ink: #f5f4f0;
-      --ink-secondary: #a8a8b8;
-      --ink-muted: #6e6e80;
-      --accent: #e8501a;
-      --accent-bright: #ff6b35;
-      --accent-soft: rgba(232, 80, 26, 0.16);
-      --accent-border: rgba(232, 80, 26, 0.48);
-      --border: rgba(245, 244, 240, 0.10);
-      --border-strong: rgba(245, 244, 240, 0.20);
-      --green: #22c55e;
-      --amber: #eab308;
-      --red: #ef4444;
-      --track: rgba(245, 244, 240, 0.10);
-      --font-display: "Barlow Condensed", "IBM Plex Sans", sans-serif;
-      --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
-      --font-mono: "JetBrains Mono", "Cascadia Code", monospace;
-      --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+      --color-paper: oklch(13.5% 0.012 235);
+      --color-paper-2: oklch(17% 0.014 235);
+      --color-paper-3: oklch(21% 0.016 235);
+      --color-ink: oklch(95% 0.006 230);
+      --color-ink-2: oklch(82% 0.012 230);
+      --color-muted: oklch(66% 0.016 230);
+      --color-rule: oklch(27% 0.014 235);
+      --color-rule-2: oklch(34% 0.016 235);
+      --color-accent: oklch(64% 0.20 35);
+      --color-accent-hi: oklch(70% 0.19 35);
+      --color-accent-ink: oklch(14% 0.02 35);
+      --color-focus: oklch(64% 0.20 35);
+      --color-green: oklch(72% 0.18 148);
+      --color-amber: oklch(78% 0.16 86);
+      --color-red: oklch(63% 0.21 26);
+      --point-lo: oklch(52% 0.03 245);
+      --point-mid: oklch(74% 0.03 232);
+      --point-hi: oklch(95% 0.015 215);
+      --point-signal-dim: oklch(58% 0.18 35);
+      --point-signal-hi: oklch(70% 0.19 35);
+
+      --font-display: "Geologica", ui-sans-serif, system-ui, sans-serif;
+      --font-body: "Geologica", ui-sans-serif, system-ui, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+      --radius-card: 4px;
+      --radius-pill: 999px;
+      --rule-hair: 1px;
+      --tick: 10px;
+      --container: 1360px;
+
+      --space-1: 4px;
+      --space-2: 8px;
+      --space-3: 12px;
+      --space-4: 16px;
+      --space-5: 20px;
+      --space-6: 24px;
+      --space-8: 32px;
+      --space-10: 40px;
+      --space-12: 48px;
+      --space-16: 64px;
+      --space-20: 80px;
+      --space-24: 96px;
     }
 
     *, *::before, *::after {
@@ -80,872 +101,655 @@
     html {
       scroll-behavior: smooth;
       overflow-x: clip;
+      background: var(--color-paper);
+      color: var(--color-ink);
+      scrollbar-color: var(--color-rule-2) var(--color-paper);
+    }
+
+    ::selection {
+      background: var(--color-accent);
+      color: var(--color-accent-ink);
     }
 
     body {
       font-family: var(--font-body);
       font-size: 16px;
-      line-height: 1.55;
-      background: var(--bg);
-      color: var(--ink);
+      font-weight: 300;
+      font-variation-settings: "SHRP" 0;
+      line-height: 1.6;
+      background: var(--color-paper);
+      color: var(--color-ink);
       overflow-x: clip;
       min-height: 100dvh;
-      position: relative;
-      border-left: 3px solid var(--accent);
-      border-right: 3px solid var(--accent);
-      border-bottom: 3px solid var(--accent);
       -webkit-font-smoothing: antialiased;
       text-rendering: optimizeLegibility;
     }
 
-    ::selection {
-      background: rgba(232, 80, 26, 0.38);
-      color: #f5f4f0;
+    h1, h2, h3 {
+      font-family: var(--font-display);
+      font-weight: 300;
+      font-variation-settings: "SHRP" 100;
+      letter-spacing: -0.035em;
+      line-height: 1.02;
+      color: var(--color-ink);
+      overflow-wrap: break-word;
+      min-width: 0;
     }
 
-    a { color: inherit; text-decoration: none; }
-    button { font-family: inherit; cursor: pointer; }
-    code, pre, .mono { font-family: var(--font-mono); }
+    h1, h2 {
+      text-wrap: balance;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button {
+      font-family: var(--font-body);
+      cursor: pointer;
+    }
+
+    code, pre {
+      font-family: var(--font-mono);
+    }
 
     :focus-visible {
-      outline: 2px solid var(--accent-bright);
+      outline: 2px solid var(--color-focus);
       outline-offset: 2px;
     }
 
-    /* Subtle film grain + ClickSpark overlay */
-    .grain {
-      position: fixed;
-      inset: 0;
-      z-index: 90;
+    :disabled, [aria-disabled="true"] {
+      opacity: 0.48;
+      cursor: not-allowed;
       pointer-events: none;
-      opacity: 0.036;
-      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-      background-size: 180px 180px;
-    }
-
-    #click-spark {
-      position: fixed;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      z-index: 95;
     }
 
     .container {
       width: 100%;
-      max-width: 1220px;
+      max-width: var(--container);
       margin: 0 auto;
-      padding: 0 28px;
+      padding: 0 var(--space-8);
     }
 
-    /* =====================================================================
-       React Bits Material Primitives
-       ===================================================================== */
-    .spotlight-card {
-      position: relative;
-      overflow: hidden;
+    .num {
+      font-variant-numeric: tabular-nums;
+      font-weight: 400;
+      color: var(--color-ink);
     }
-    .spotlight-card::before {
+
+    .num .u {
+      color: var(--color-muted);
+      font-size: 0.75em;
+      margin-left: var(--space-1);
+    }
+
+    /* Corner-tick registration frame (Vantage signature) */
+    .ticks {
+      position: relative;
+    }
+
+    .ticks::after {
       content: "";
       position: absolute;
       inset: 0;
-      z-index: 0;
       pointer-events: none;
-      opacity: 0;
-      background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 50%), rgba(232, 80, 26, 0.16), transparent 65%);
-      transition: opacity 0.3s ease;
-    }
-    .spotlight-card:hover::before { opacity: 1; }
-    .spotlight-card > * { position: relative; z-index: 1; }
-
-    .shiny-text {
-      background: linear-gradient(110deg, #b8b8c8 34%, #f5f4f0 50%, #b8b8c8 66%);
-      background-size: 220% 100%;
-      -webkit-background-clip: text;
-      background-clip: text;
-      -webkit-text-fill-color: transparent;
-      animation: rb-shine 5s linear infinite;
-    }
-    @keyframes rb-shine {
-      from { background-position: 140% 0; }
-      to { background-position: -80% 0; }
+      border: var(--rule-hair) solid var(--color-rule-2);
+      -webkit-mask: conic-gradient(at var(--tick) var(--tick), transparent 75%, var(--color-ink) 0) 0 0 / calc(100% - var(--tick)) calc(100% - var(--tick));
+      mask: conic-gradient(at var(--tick) var(--tick), transparent 75%, var(--color-ink) 0) 0 0 / calc(100% - var(--tick)) calc(100% - var(--tick));
     }
 
-    @property --rb-angle {
-      syntax: "<angle>";
-      initial-value: 0deg;
-      inherits: false;
-    }
-    .star-border {
-      position: relative;
-      display: inline-flex;
-      isolation: isolate;
-      border-radius: 8px;
-    }
-    .star-border::before {
-      content: "";
-      position: absolute;
-      inset: -1.5px;
-      border-radius: 9px;
-      padding: 1.5px;
-      background: conic-gradient(from var(--rb-angle), transparent 0deg, transparent 265deg, rgba(232, 80, 26, 0.95) 325deg, rgba(245, 244, 240, 0.95) 352deg, transparent 360deg);
-      -webkit-mask: linear-gradient(#090910 0 0) content-box, linear-gradient(#090910 0 0);
-      -webkit-mask-composite: xor;
-      mask-composite: exclude;
-      opacity: 0.82;
-      pointer-events: none;
-      animation: rb-spin 5.5s linear infinite;
-    }
-    @keyframes rb-spin {
-      to { --rb-angle: 360deg; }
-    }
-
-    /* =====================================================================
-       Buttons
-       ===================================================================== */
+    /* Controls */
     .btn {
-      position: relative;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
-      height: 44px;
-      padding: 0 20px;
-      border-radius: 7px;
-      border: 1px solid var(--border-strong);
-      background: rgba(23, 23, 35, 0.82);
-      color: var(--ink);
-      font-size: 14px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-      white-space: nowrap;
-      transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
-    }
-    .btn:hover {
-      background: rgba(34, 34, 50, 0.95);
-      border-color: rgba(245, 244, 240, 0.42);
-    }
-    .btn:active { transform: scale(0.98); }
-    .btn svg { width: 16px; height: 16px; flex-shrink: 0; }
-
-    .btn-white {
-      background: #f5f4f0;
-      color: #090910;
-      border-color: #f5f4f0;
-      font-weight: 600;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
-    }
-    .btn-white:hover {
-      background: #fff2ec;
-      border-color: #ffd9c7;
-      color: #c83e0e;
-      box-shadow: 0 0 28px rgba(232, 80, 26, 0.35), 0 12px 32px rgba(0, 0, 0, 0.5);
-    }
-
-    .btn-hero {
-      height: 48px;
-      padding: 0 26px;
+      gap: var(--space-2);
+      min-height: 48px;
+      padding: 0 var(--space-6);
+      border: 0;
+      border-radius: var(--radius-pill);
+      background: var(--color-accent);
+      color: var(--color-accent-ink);
+      font-family: var(--font-body);
       font-size: 15px;
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
+      transition: background-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
+    }
+
+    .btn:hover {
+      background: var(--color-accent-hi);
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .btn-line {
+      background: transparent;
+      color: var(--color-ink);
+      border: var(--rule-hair) solid var(--color-rule-2);
+    }
+
+    .btn-line:hover {
+      background: var(--color-paper-2);
+      border-color: var(--color-muted);
     }
 
     .btn-sm {
-      height: 32px;
-      padding: 0 12px;
-      font-size: 12.5px;
-      border-radius: 5px;
+      min-height: 36px;
+      padding: 0 var(--space-4);
+      font-size: 13px;
     }
 
     /* =====================================================================
-       Top Electric Signal Ribbon (Hermes signature)
-       ===================================================================== */
-    .top-ribbon {
-      position: relative;
-      z-index: 65;
-      background: var(--accent);
-      color: #f5f4f0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 14px;
-      padding: 7px 16px;
-      min-height: 40px;
-      flex-wrap: wrap;
-      text-align: center;
-    }
-
-    .top-ribbon-text {
-      font-family: var(--font-display);
-      font-size: 15px;
-      font-weight: 600;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-      line-height: 1.1;
-    }
-
-    .top-ribbon-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      height: 26px;
-      padding: 0 13px;
-      border-radius: 3px;
-      background: #f5f4f0;
-      color: #b8370b;
-      font-family: var(--font-display);
-      font-size: 13.5px;
-      font-weight: 700;
-      letter-spacing: 0.05em;
-      text-transform: uppercase;
-      transition: background-color 0.16s ease, transform 0.16s ease;
-    }
-    .top-ribbon-btn:hover {
-      background: #ffe9de;
-      transform: translateY(-1px);
-    }
-
-    /* =====================================================================
-       Symmetrical Centered Wordmark Header
+       Header (Edge-aligned, quiet)
        ===================================================================== */
     .header {
       position: sticky;
       top: 0;
-      z-index: 60;
-      background: rgba(9, 9, 16, 0.72);
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      border-bottom: 1px solid rgba(245, 244, 240, 0.07);
+      z-index: 40;
+      background: var(--color-paper);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
     }
 
     .header-inner {
-      display: grid;
-      grid-template-columns: 1fr auto 1fr;
-      align-items: center;
-      gap: 20px;
-      min-height: 70px;
-      max-width: 1260px;
-      margin: 0 auto;
-      padding: 0 28px;
-    }
-
-    .nav-left {
       display: flex;
       align-items: center;
-      gap: 36px;
-      justify-self: start;
+      justify-content: space-between;
+      gap: var(--space-6);
+      min-height: 68px;
     }
 
-    .nav-right {
-      display: flex;
+    .brand {
+      display: inline-flex;
       align-items: center;
-      gap: 24px;
-      justify-self: end;
-    }
-
-    .nav-link {
-      font-family: var(--font-display);
-      font-size: 15px;
+      gap: var(--space-3);
+      font-size: 17px;
       font-weight: 500;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--ink-secondary);
+      letter-spacing: -0.02em;
+      color: var(--color-ink);
       white-space: nowrap;
-      transition: color 0.18s ease;
-    }
-    .nav-link:hover { color: var(--ink); }
-
-    .header-cta {
-      display: inline-flex;
-      align-items: center;
-      height: 36px;
-      padding: 0 16px;
-      border-radius: 5px;
-      border: 1px solid var(--border-strong);
-      background: rgba(23, 23, 35, 0.85);
-      color: var(--ink);
-      font-family: var(--font-display);
-      font-size: 14px;
-      font-weight: 600;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
-      white-space: nowrap;
-      transition: background-color 0.2s ease, border-color 0.2s ease;
-    }
-    .header-cta:hover {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #f5f4f0;
     }
 
-    .wordmark {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      justify-self: center;
-      position: relative;
-      z-index: 80;
-    }
-    .wordmark img {
-      width: 28px;
-      height: 28px;
-      border-radius: 5px;
-      border: 1px solid rgba(245, 244, 240, 0.2);
+    .brand img {
+      width: 24px;
+      height: 24px;
+      border-radius: var(--radius-card);
       display: block;
     }
-    .wordmark-stack {
+
+    .nav {
       display: flex;
-      flex-direction: column;
-      font-family: var(--font-display);
-      font-size: 20px;
-      font-weight: 700;
-      line-height: 0.82;
-      letter-spacing: 0.02em;
-      text-transform: uppercase;
-      color: var(--ink);
+      align-items: center;
+      gap: var(--space-6);
+    }
+
+    .nav a {
+      font-size: 14px;
+      font-weight: 400;
+      color: var(--color-ink-2);
+      white-space: nowrap;
+      transition: color 0.16s ease;
+    }
+
+    .nav a:hover {
+      color: var(--color-ink);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: var(--space-5);
+    }
+
+    .header-link {
+      font-size: 14px;
+      color: var(--color-ink-2);
+      transition: color 0.16s ease;
+    }
+
+    .header-link:hover {
+      color: var(--color-ink);
     }
 
     .burger {
       display: none;
-      place-items: center;
-      width: 42px;
-      height: 42px;
-      border-radius: 6px;
-      border: 1px solid var(--border-strong);
-      background: rgba(17, 17, 26, 0.85);
-      justify-self: end;
-      position: relative;
-      z-index: 80;
+      width: 40px;
+      height: 40px;
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: var(--color-paper-2);
+      align-items: center;
+      justify-content: center;
     }
+
     .burger-lines {
       display: flex;
       flex-direction: column;
-      gap: 5px;
-      width: 18px;
+      gap: var(--space-1);
+      width: 16px;
     }
+
     .burger-lines span {
       display: block;
       height: 1.5px;
       width: 100%;
-      background: var(--ink);
-      transition: transform 0.22s ease, opacity 0.18s ease;
+      background: var(--color-ink);
+      transition: transform 0.2s ease, opacity 0.16s ease;
     }
-    body.menu-open { overflow: hidden; }
-    body.menu-open .burger-lines span:nth-child(1) { transform: translateY(6.5px) rotate(45deg); }
-    body.menu-open .burger-lines span:nth-child(2) { opacity: 0; }
-    body.menu-open .burger-lines span:nth-child(3) { transform: translateY(-6.5px) rotate(-45deg); }
 
-    .mobile-menu {
-      display: none;
-      position: fixed;
-      inset: 0;
-      z-index: 70;
-      background: rgba(7, 7, 12, 0.94);
-      backdrop-filter: blur(22px);
-      -webkit-backdrop-filter: blur(22px);
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 18px;
-      padding: 88px 24px 36px;
+    body.menu-open {
+      overflow: hidden;
+    }
+
+    body.menu-open .burger-lines span:nth-child(1) {
+      transform: translateY(5.5px) rotate(45deg);
+    }
+
+    body.menu-open .burger-lines span:nth-child(2) {
       opacity: 0;
-      visibility: hidden;
-      pointer-events: none;
-      transition: opacity 0.25s ease, visibility 0.25s ease;
     }
-    body.menu-open .mobile-menu {
-      opacity: 1;
-      visibility: visible;
-      pointer-events: auto;
-    }
-    .mobile-menu a {
-      font-family: var(--font-display);
-      font-size: 32px;
-      font-weight: 400;
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-      color: var(--ink);
+
+    body.menu-open .burger-lines span:nth-child(3) {
+      transform: translateY(-5.5px) rotate(-45deg);
     }
 
     /* =====================================================================
-       Hero Stage (Sunburst Rays + Eclipse Ring Video + Peeking Product Bezel)
+       Stage Hero (Point-Cloud Wireless Mouse + Corner-Tick Figures)
        ===================================================================== */
     .hero {
-      position: relative;
-      overflow: hidden;
-      padding: 28px 0 0;
-      background: var(--bg);
+      padding: var(--space-12) 0 var(--space-12);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
     }
 
-    .neon-logo-wrap {
-      position: relative;
-      width: min(560px, 100%);
-      height: clamp(86px, 11vw, 132px);
-      margin: 0 auto 10px;
-      cursor: pointer;
+    .hero-grid {
       display: grid;
-      place-items: center;
-      user-select: none;
-    }
-
-    .neon-logo-canvas {
-      display: block;
-      width: 100%;
-      height: 100%;
-    }
-
-    .neon-logo-fallback {
-      position: absolute;
-      inset: 0;
-      display: grid;
-      place-items: center;
-      font-family: var(--font-display);
-      font-size: clamp(54px, 7.6vw, 96px);
-      font-weight: 700;
-      line-height: 1;
-      letter-spacing: -0.02em;
-      color: var(--accent);
-      text-shadow: 0 0 28px rgba(232, 80, 26, 0.55);
-      transition: opacity 0.25s ease;
-    }
-
-    .neon-logo-wrap.is-webgl .neon-logo-fallback {
-      opacity: 0;
-      pointer-events: none;
-    }
-
-    .hero-fallback {
-      position: absolute;
-      inset: 0;
-      z-index: 0;
-      pointer-events: none;
-      background:
-        radial-gradient(60% 42% at 50% 42%, rgba(232, 80, 26, 0.22) 0%, rgba(16, 16, 28, 0.14) 45%, rgba(9, 9, 16, 0) 76%),
-        radial-gradient(45% 24% at 50% 72%, rgba(232, 80, 26, 0.28) 0%, rgba(9, 9, 16, 0) 72%),
-        var(--bg);
-    }
-
-    .hero-video {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      object-position: center 58%;
-      z-index: 1;
-      opacity: 0;
-      transition: opacity 0.9s ease;
-      pointer-events: none;
-      filter: saturate(1.1);
-    }
-    .hero-video.is-ready { opacity: 0.48; }
-
-    /* Radiating precision hardware rays (Hermes visual motif) */
-    .hero-rays {
-      position: absolute;
-      left: 50%;
-      top: 310px;
-      width: 1720px;
-      height: 1020px;
-      transform: translate(-50%, -50%);
-      z-index: 2;
-      pointer-events: none;
-      opacity: 0.62;
-      mask-image: radial-gradient(ellipse 54% 54% at 50% 50%, #f5f4f0 22%, transparent 80%);
-      -webkit-mask-image: radial-gradient(ellipse 54% 54% at 50% 50%, #f5f4f0 22%, transparent 80%);
-    }
-
-    .hero-scrim {
-      position: absolute;
-      inset: 0;
-      z-index: 3;
-      pointer-events: none;
-      background:
-        radial-gradient(ellipse 56% 36% at 50% 34%, rgba(9, 9, 16, 0.56) 0%, rgba(9, 9, 16, 0) 72%),
-        linear-gradient(180deg, rgba(9, 9, 16, 0.42) 0%, rgba(9, 9, 16, 0.14) 36%, rgba(9, 9, 16, 0.65) 82%, var(--bg) 100%);
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+      gap: var(--space-8);
+      align-items: center;
     }
 
     .hero-copy {
-      position: relative;
-      z-index: 4;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      text-align: center;
-      max-width: 960px;
-      margin: 0 auto;
-      padding: 0 24px;
+      min-width: 0;
     }
 
     .hero-copy h1 {
-      font-family: var(--font-display);
-      font-size: clamp(40px, 6.2vw, 84px);
-      font-weight: 300;
-      line-height: 0.94;
-      letter-spacing: -0.015em;
-      color: var(--ink);
-      text-wrap: balance;
-      text-shadow: 0 10px 40px rgba(0, 0, 0, 0.65);
-      margin-bottom: 18px;
+      font-size: clamp(38px, 4.4vw, 64px);
+      margin-bottom: var(--space-5);
     }
 
-    .hero-lede {
-      font-size: clamp(15px, 1.35vw, 17.5px);
-      line-height: 1.56;
-      color: #cfcfd9;
-      max-width: 600px;
-      margin-bottom: 28px;
-      text-shadow: 0 2px 20px rgba(0, 0, 0, 0.8);
+    .hero-lead {
+      font-size: 17px;
+      color: var(--color-ink-2);
+      max-width: 42ch;
+      margin-bottom: var(--space-6);
     }
 
-    .hero-cta-wrap {
+    .hero-actions {
       display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 14px;
+      flex-wrap: wrap;
+      gap: var(--space-3);
+      margin-bottom: var(--space-5);
+    }
+
+    .hero-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-5);
+      font-size: 14px;
+      color: var(--color-muted);
+      margin-bottom: var(--space-8);
+    }
+
+    .hero-links a {
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      text-decoration-color: var(--color-rule-2);
+      transition: color 0.16s ease, text-decoration-color 0.16s ease;
+    }
+
+    .hero-links a:hover {
+      color: var(--color-ink);
+      text-decoration-color: var(--color-accent);
+    }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      padding: var(--space-4) var(--space-5);
+      gap: var(--space-4);
+    }
+
+    .metric-label {
+      display: block;
+      font-size: 12px;
+      font-weight: 400;
+      color: var(--color-muted);
+      margin-bottom: var(--space-1);
+    }
+
+    .metric-val {
+      display: block;
+      font-size: 20px;
+      line-height: 1.1;
+    }
+
+    .hero-visual {
+      position: relative;
+      min-width: 0;
+      aspect-ratio: 16 / 11;
+      max-height: 520px;
       width: 100%;
     }
 
-    .hero-sublinks {
-      display: flex;
-      flex-wrap: wrap;
+    .cloud-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .callout {
+      position: absolute;
+      padding: var(--space-2) var(--space-3);
+      pointer-events: none;
+    }
+
+    .callout-top {
+      top: 16%;
+      right: 10%;
+      border-left: var(--rule-hair) solid var(--color-rule-2);
+    }
+
+    .callout-bottom {
+      bottom: 18%;
+      right: 18%;
+      border-left: var(--rule-hair) solid var(--color-accent);
+    }
+
+    .callout-name {
+      display: block;
+      font-size: 12px;
+      color: var(--color-muted);
+      line-height: 1.2;
+    }
+
+    .callout-num {
+      display: block;
+      font-size: 18px;
+      line-height: 1.2;
+    }
+
+    /* =====================================================================
+       Shared Sections
+       ===================================================================== */
+    .section {
+      padding: var(--space-24) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+    }
+
+    .section-alt {
+      background: var(--color-paper-2);
+      color: var(--color-ink);
+    }
+
+    .section-head {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 440px);
+      gap: var(--space-8);
+      align-items: end;
+      margin-bottom: var(--space-10);
+    }
+
+    .section-head h2 {
+      font-size: clamp(30px, 3.3vw, 46px);
+    }
+
+    .section-note {
+      font-size: 16px;
+      color: var(--color-ink-2);
+      max-width: 48ch;
+    }
+
+    /* =====================================================================
+       Section 2: Working Layer Switches + Real Product Preview
+       ===================================================================== */
+    .layers-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+      gap: var(--space-8);
       align-items: center;
-      justify-content: center;
-      gap: 10px 18px;
-      font-size: 13.5px;
-      color: #c6c6d6;
-    }
-    .hero-sublinks a {
-      text-decoration: underline;
-      text-underline-offset: 3px;
-      text-decoration-color: rgba(245, 244, 240, 0.28);
-      transition: color 0.18s ease, text-decoration-color 0.18s ease;
-    }
-    .hero-sublinks a:hover {
-      color: var(--ink);
-      text-decoration-color: var(--accent-bright);
     }
 
-    /* Peeking obsidian product showcase bezel (Hermes signature) */
-    .hero-showcase {
-      position: relative;
-      z-index: 4;
-      max-width: 1060px;
-      margin: 34px auto 0;
-      padding: 0 24px;
+    .layers-copy h2 {
+      font-size: clamp(30px, 3.2vw, 44px);
+      margin-bottom: var(--space-4);
     }
 
-    .bezel {
-      border-radius: 14px;
-      background: #0c0c14;
-      border: 1px solid rgba(232, 80, 26, 0.56);
-      box-shadow: 0 0 0 1px rgba(232, 80, 26, 0.16), 0 0 60px rgba(232, 80, 26, 0.12), 0 40px 100px rgba(0, 0, 0, 0.86);
-      overflow: hidden;
+    .layers-copy p {
+      font-size: 16px;
+      color: var(--color-ink-2);
+      max-width: 42ch;
+      margin-bottom: var(--space-8);
     }
 
-    .bezel-bar {
+    .switch-list {
+      border-top: var(--rule-hair) solid var(--color-rule);
+    }
+
+    .switch-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding: 11px 16px;
-      background: #12121d;
-      border-bottom: 1px solid rgba(245, 244, 240, 0.08);
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      color: var(--ink-secondary);
+      gap: var(--space-4);
+      padding: var(--space-4) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
     }
 
-    .bezel-dots {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
+    .switch-title {
+      display: block;
+      font-size: 15px;
+      font-weight: 400;
+      color: var(--color-ink);
     }
-    .bezel-dots span {
-      width: 10px;
-      height: 10px;
+
+    .switch-sub {
+      display: block;
+      font-size: 13px;
+      color: var(--color-muted);
+    }
+
+    .toggle {
+      position: relative;
+      width: 44px;
+      height: 24px;
+      border-radius: var(--radius-pill);
+      border: 0;
+      background: var(--color-rule-2);
+      flex-shrink: 0;
+      transition: background-color 0.16s ease;
+    }
+
+    .toggle::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 18px;
+      height: 18px;
       border-radius: 50%;
-      background: rgba(245, 244, 240, 0.16);
+      background: var(--color-ink);
+      transition: transform 0.18s ease, background-color 0.16s ease;
     }
-    .bezel-dots span:nth-child(1) { background: #ef4444; }
-    .bezel-dots span:nth-child(2) { background: #eab308; }
-    .bezel-dots span:nth-child(3) { background: #22c55e; }
 
-    .bezel-img {
+    .toggle[aria-checked="true"] {
+      background: var(--color-accent);
+    }
+
+    .toggle[aria-checked="true"]::after {
+      transform: translateX(20px);
+      background: var(--color-accent-ink);
+    }
+
+    .layers-summary {
+      margin-top: var(--space-4);
+      font-size: 13px;
+      color: var(--color-muted);
+    }
+
+    .preview-frame {
+      padding: var(--space-4);
+      min-width: 0;
+    }
+
+    .preview-frame img {
       display: block;
       width: 100%;
       height: auto;
+      border-radius: var(--radius-card);
     }
 
-    .bezel-stats {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      border-top: 1px solid rgba(245, 244, 240, 0.09);
-      background: #0f0f18;
-    }
-
-    .b-stat {
-      padding: 16px 20px;
-      border-right: 1px solid rgba(245, 244, 240, 0.08);
-      min-width: 0;
-    }
-    .b-stat:last-child { border-right: none; }
-
-    .b-stat-val {
-      display: block;
-      font-family: var(--font-mono);
-      font-size: 19px;
-      font-weight: 600;
-      color: var(--ink);
-      font-variant-numeric: tabular-nums;
-    }
-    .b-stat-lbl {
-      display: block;
-      font-size: 12.5px;
-      color: var(--ink-secondary);
-      margin-top: 2px;
+    .preview-caption {
+      display: flex;
+      justify-content: space-between;
+      gap: var(--space-4);
+      margin-top: var(--space-3);
+      font-size: 13px;
+      color: var(--color-muted);
     }
 
     /* =====================================================================
-       Editorial Sections
-       ===================================================================== */
-    .section {
-      padding: 104px 0;
-      border-top: 1px solid rgba(245, 244, 240, 0.08);
-    }
-
-    .section-title-row {
-      display: flex;
-      align-items: flex-end;
-      justify-content: space-between;
-      gap: 24px;
-      flex-wrap: wrap;
-      margin-bottom: 48px;
-    }
-
-    .section-heading {
-      font-family: var(--font-display);
-      font-size: clamp(44px, 5.4vw, 72px);
-      font-weight: 300;
-      line-height: 0.96;
-      letter-spacing: -0.015em;
-      color: var(--ink);
-      display: inline-flex;
-      align-items: center;
-      gap: 14px;
-    }
-
-    .heading-mark {
-      width: 26px;
-      height: 26px;
-      color: var(--accent-bright);
-      flex-shrink: 0;
-    }
-
-    .section-desc {
-      max-width: 440px;
-      font-size: 15.5px;
-      color: var(--ink-secondary);
-      line-height: 1.55;
-    }
-
-    /* Hermes 3-Column Editorial Features Grid */
-    .features-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 28px;
-    }
-
-    .feat-col {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      min-width: 0;
-    }
-
-    .feat-tag {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      font-weight: 500;
-      letter-spacing: 0.14em;
-      text-transform: uppercase;
-      color: var(--accent-bright);
-    }
-
-    .feat-col h3 {
-      font-family: var(--font-display);
-      font-size: 34px;
-      font-weight: 400;
-      line-height: 1.02;
-      letter-spacing: -0.01em;
-      color: var(--ink);
-    }
-
-    .feat-col p {
-      font-size: 14.5px;
-      line-height: 1.58;
-      color: var(--ink-secondary);
-      min-height: 46px;
-    }
-
-    .feat-art {
-      margin-top: 8px;
-      height: 184px;
-      border-radius: 10px;
-      border: 1px solid rgba(232, 80, 26, 0.28);
-      background:
-        radial-gradient(ellipse 90% 80% at 50% 100%, rgba(232, 80, 26, 0.22), transparent 70%),
-        #0d0d16;
-      padding: 20px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-    }
-
-    .art-pills {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-      margin: auto 0;
-    }
-    .art-pill {
-      padding: 10px 12px;
-      border-radius: 6px;
-      border: 1px solid rgba(245, 244, 240, 0.12);
-      background: rgba(245, 244, 240, 0.04);
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--ink);
-      text-align: center;
-    }
-
-    .art-airpods-top {
-      display: flex;
-      justify-content: space-between;
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--ink-secondary);
-    }
-    .art-airpods-top strong { color: var(--ink); }
-
-    .art-sparkline {
-      width: 100%;
-      height: 76px;
-      display: block;
-    }
-
-    .art-bars {
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-      margin: auto 0;
-    }
-    .art-bar-row span {
-      display: flex;
-      justify-content: space-between;
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--ink-secondary);
-      margin-bottom: 6px;
-    }
-    .art-bar-row strong { color: var(--ink); }
-    .art-track {
-      height: 10px;
-      border-radius: 3px;
-      background: rgba(245, 244, 240, 0.08);
-      overflow: hidden;
-    }
-    .art-fill-bloat { width: 100%; height: 100%; background: rgba(168, 168, 184, 0.42); }
-    .art-fill-tiny { width: 3%; min-width: 10px; height: 100%; background: var(--green); }
-    .art-fill-disk { width: 2.5%; min-width: 8px; height: 100%; background: var(--accent-bright); }
-
-    /* =====================================================================
-       Interactive Live Taskbar Workbench (20-segment hardware meter)
+       Section 3: Interactive 20-Segment Taskbar Workbench
        ===================================================================== */
     .workbench {
       display: grid;
       grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
-      border-radius: 14px;
-      border: 1px solid var(--border-strong);
-      background: var(--surface);
-      overflow: hidden;
+      gap: var(--space-8);
+      padding: var(--space-8);
+      background: var(--color-paper);
     }
 
     .wb-canvas {
-      min-height: 360px;
-      padding: 28px;
+      min-height: 320px;
+      padding: var(--space-8);
       display: grid;
-      background-color: #08080e;
-      background-image:
-        radial-gradient(circle at 50% 60%, rgba(232, 80, 26, 0.14), transparent 62%),
-        linear-gradient(rgba(245, 244, 240, 0.03) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(245, 244, 240, 0.03) 1px, transparent 1px);
-      background-size: 100% 100%, 32px 32px, 32px 32px;
+      background: var(--color-paper-2);
+      border-radius: var(--radius-card);
       min-width: 0;
     }
 
     .wb-dock {
       display: flex;
-      gap: 12px;
-      padding: 12px;
-      border-radius: 10px;
-      border: 1px solid rgba(232, 80, 26, 0.36);
-      background: rgba(14, 14, 22, 0.94);
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+      gap: var(--space-4);
+      padding: var(--space-4);
+      border-radius: var(--radius-card);
+      background: var(--color-paper);
+      border: var(--rule-hair) solid var(--color-rule-2);
       place-self: end center;
       flex-wrap: wrap;
       justify-content: center;
       max-width: 100%;
     }
+
     .wb-dock[data-edge="top"] { place-self: start center; }
     .wb-dock[data-edge="left"] { place-self: center start; flex-direction: column; }
     .wb-dock[data-edge="right"] { place-self: center end; flex-direction: column; }
 
     .wb-device {
-      min-width: 214px;
-      padding: 10px 12px;
-      border-radius: 7px;
-      background: rgba(245, 244, 240, 0.03);
-      border: 1px solid rgba(245, 244, 240, 0.08);
+      min-width: 210px;
+      padding: var(--space-2) var(--space-3);
     }
 
     .wb-top {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      gap: 12px;
-      margin-bottom: 8px;
+      gap: var(--space-4);
+      margin-bottom: var(--space-2);
     }
-    .wb-name { font-size: 13.5px; font-weight: 600; color: var(--ink); }
-    .wb-pct { font-family: var(--font-mono); font-size: 14px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+
+    .wb-name {
+      font-size: 14px;
+      font-weight: 400;
+      color: var(--color-ink);
+    }
+
+    .wb-pct {
+      font-size: 15px;
+      font-variant-numeric: tabular-nums;
+      color: var(--color-ink);
+    }
 
     .wb-meter {
       display: grid;
       grid-template-columns: repeat(20, minmax(0, 1fr));
       gap: 2px;
     }
-    .wb-seg { height: 10px; border-radius: 1px; background: var(--track); transition: background-color 0.16s ease; }
-    .wb-seg.is-lit { background: var(--green); }
-    .wb-device[data-state="mid"] .wb-seg.is-lit { background: var(--amber); }
-    .wb-device[data-state="low"] .wb-seg.is-lit { background: var(--red); }
-    .wb-device[data-state="charging"] .wb-seg.is-lit { background: var(--accent-bright); }
-    .wb-device[data-state="sleeping"] { opacity: 0.55; }
-    .wb-device[data-state="sleeping"] .wb-seg.is-lit { background: var(--ink-muted); }
 
-    .wb-ring-row { display: none; align-items: center; gap: 12px; }
-    .wb-ring-svg { width: 34px; height: 34px; transform: rotate(-90deg); flex-shrink: 0; }
-    .wb-ring-track { fill: none; stroke: var(--track); stroke-width: 3.5; }
-    .wb-ring-fill { fill: none; stroke: var(--green); stroke-width: 3.5; transition: stroke-dashoffset 0.24s ease, stroke 0.2s ease; }
-    .wb-device[data-state="mid"] .wb-ring-fill { stroke: var(--amber); }
-    .wb-device[data-state="low"] .wb-ring-fill { stroke: var(--red); }
-    .wb-device[data-state="charging"] .wb-ring-fill { stroke: var(--accent-bright); }
-    .wb-device[data-state="sleeping"] .wb-ring-fill { stroke: var(--ink-muted); }
+    .wb-seg {
+      height: 10px;
+      background: var(--color-paper-3);
+      transition: background-color 0.16s ease;
+    }
 
-    .wb-compact-bar { display: none; height: 6px; border-radius: 2px; background: var(--track); overflow: hidden; }
-    .wb-compact-fill { height: 100%; background: var(--green); transform-origin: left center; transition: transform 0.2s ease, background-color 0.2s ease; }
-    .wb-device[data-state="mid"] .wb-compact-fill { background: var(--amber); }
-    .wb-device[data-state="low"] .wb-compact-fill { background: var(--red); }
-    .wb-device[data-state="charging"] .wb-compact-fill { background: var(--accent-bright); }
-    .wb-device[data-state="sleeping"] .wb-compact-fill { background: var(--ink-muted); }
+    .wb-seg.is-lit { background: var(--color-green); }
+    .wb-device[data-state="mid"] .wb-seg.is-lit { background: var(--color-amber); }
+    .wb-device[data-state="low"] .wb-seg.is-lit { background: var(--color-red); }
+    .wb-device[data-state="charging"] .wb-seg.is-lit { background: var(--color-accent); }
+    .wb-device[data-state="sleeping"] { opacity: 0.52; }
+    .wb-device[data-state="sleeping"] .wb-seg.is-lit { background: var(--color-muted); }
+
+    .wb-ring-row {
+      display: none;
+      align-items: center;
+      gap: var(--space-3);
+    }
+
+    .wb-ring-svg {
+      width: 34px;
+      height: 34px;
+      transform: rotate(-90deg);
+      flex-shrink: 0;
+    }
+
+    .wb-ring-track {
+      fill: none;
+      stroke: var(--color-paper-3);
+      stroke-width: 3.5;
+    }
+
+    .wb-ring-fill {
+      fill: none;
+      stroke: var(--color-green);
+      stroke-width: 3.5;
+      transition: stroke-dashoffset 0.24s ease, stroke 0.2s ease;
+    }
+
+    .wb-device[data-state="mid"] .wb-ring-fill { stroke: var(--color-amber); }
+    .wb-device[data-state="low"] .wb-ring-fill { stroke: var(--color-red); }
+    .wb-device[data-state="charging"] .wb-ring-fill { stroke: var(--color-accent); }
+    .wb-device[data-state="sleeping"] .wb-ring-fill { stroke: var(--color-muted); }
+
+    .wb-compact-bar {
+      display: none;
+      height: 6px;
+      background: var(--color-paper-3);
+      overflow: hidden;
+    }
+
+    .wb-compact-fill {
+      height: 100%;
+      background: var(--color-green);
+      transform-origin: left center;
+      transition: transform 0.2s ease, background-color 0.2s ease;
+    }
+
+    .wb-device[data-state="mid"] .wb-compact-fill { background: var(--color-amber); }
+    .wb-device[data-state="low"] .wb-compact-fill { background: var(--color-red); }
+    .wb-device[data-state="charging"] .wb-compact-fill { background: var(--color-accent); }
+    .wb-device[data-state="sleeping"] .wb-compact-fill { background: var(--color-muted); }
 
     .wb-dock[data-style="ring"] .wb-meter { display: none; }
     .wb-dock[data-style="ring"] .wb-ring-row { display: flex; }
@@ -956,528 +760,618 @@
     .wb-parts {
       display: flex;
       justify-content: space-between;
-      gap: 8px;
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: var(--ink-secondary);
+      gap: var(--space-2);
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+      color: var(--color-muted);
     }
 
     .wb-controls {
-      padding: 24px;
-      border-left: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      gap: 18px;
-      background: #0e0e16;
+      gap: var(--space-5);
+      min-width: 0;
     }
 
     .wb-toolbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--border);
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--ink-secondary);
+      padding-bottom: var(--space-3);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      font-size: 14px;
+      color: var(--color-muted);
     }
 
-    .wb-field { display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; color: var(--ink-secondary); }
-    .wb-field-row { display: flex; justify-content: space-between; color: var(--ink); font-weight: 500; }
-    .wb-field input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+    .wb-field {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-2);
+      font-size: 14px;
+      color: var(--color-ink-2);
+    }
+
+    .wb-field-row {
+      display: flex;
+      justify-content: space-between;
+      color: var(--color-ink);
+    }
+
+    .wb-field input[type="range"] {
+      width: 100%;
+      accent-color: var(--color-accent);
+      cursor: pointer;
+    }
+
     .wb-field select {
-      height: 38px;
-      padding: 0 12px;
-      border-radius: 6px;
-      border: 1px solid var(--border-strong);
-      background: #141420;
-      color: var(--ink);
-      font-size: 13.5px;
+      min-height: 40px;
+      padding: 0 var(--space-3);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: var(--color-paper-2);
+      color: var(--color-ink);
+      font-family: var(--font-body);
+      font-size: 14px;
     }
 
-    .keycap-row { display: flex; flex-wrap: wrap; gap: 7px; }
-    .keycap {
-      height: 34px;
-      padding: 0 12px;
-      border-radius: 6px;
-      border: 1px solid var(--border-strong);
-      background: rgba(245, 244, 240, 0.03);
-      color: var(--ink-secondary);
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-2);
+    }
+
+    .pill {
+      min-height: 36px;
+      padding: 0 var(--space-4);
+      border-radius: var(--radius-pill);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: transparent;
+      color: var(--color-ink-2);
       font-size: 13px;
-      font-weight: 500;
+      font-weight: 400;
       transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
     }
-    .keycap:hover { background: rgba(245, 244, 240, 0.08); color: var(--ink); }
-    .keycap[aria-pressed="true"] {
-      background: #f5f4f0;
-      color: #090910;
-      border-color: #f5f4f0;
-      font-weight: 600;
+
+    .pill:hover {
+      background: var(--color-paper-2);
+      color: var(--color-ink);
+    }
+
+    .pill[aria-pressed="true"] {
+      background: var(--color-ink);
+      border-color: var(--color-ink);
+      color: var(--color-paper);
+      font-weight: 500;
     }
 
     .wb-status {
       margin-top: auto;
-      padding-top: 12px;
-      border-top: 1px solid var(--border);
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--ink-secondary);
+      padding-top: var(--space-3);
+      border-top: var(--rule-hair) solid var(--color-rule);
+      font-size: 13px;
+      color: var(--color-muted);
     }
 
     /* =====================================================================
-       Device Compatibility Ledger (34 families)
+       Tables (Comparison and 34-Family Device Catalogue)
        ===================================================================== */
-    .compat-shell {
-      border-radius: 14px;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      padding: 24px;
+    .table-wrap {
+      border-top: var(--rule-hair) solid var(--color-rule-2);
+    }
+
+    .comp-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.4fr) minmax(0, 1.2fr);
+      gap: var(--space-6);
+      padding: var(--space-5) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      align-items: baseline;
+      font-size: 15px;
+    }
+
+    .comp-head {
+      padding: var(--space-3) 0;
+      font-size: 13px;
+      color: var(--color-muted);
+      border-bottom-color: var(--color-rule-2);
+    }
+
+    .comp-name {
+      color: var(--color-ink);
+      font-weight: 400;
+    }
+
+    .comp-muted {
+      color: var(--color-muted);
     }
 
     .compat-controls {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 12px;
-      margin-bottom: 12px;
+      gap: var(--space-3);
+      margin-bottom: var(--space-4);
     }
 
     .compat-search {
-      flex: 1 1 260px;
-      height: 42px;
-      padding: 0 14px;
-      border-radius: 7px;
-      border: 1px solid var(--border-strong);
-      background: #0a0a12;
-      color: var(--ink);
+      flex: 1 1 280px;
+      min-height: 44px;
+      padding: 0 var(--space-4);
+      border-radius: var(--radius-card);
+      border: var(--rule-hair) solid var(--color-rule-2);
+      background: var(--color-paper-2);
+      color: var(--color-ink);
+      font-family: var(--font-body);
       font-size: 14px;
+      caret-color: var(--color-accent);
     }
-    .compat-search::placeholder { color: var(--ink-muted); }
+
+    .compat-search::placeholder {
+      color: var(--color-muted);
+    }
 
     .compat-meta {
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--ink-secondary);
-      margin-bottom: 14px;
+      font-size: 13px;
+      color: var(--color-muted);
+      margin-bottom: var(--space-4);
     }
 
-    .compat-table { border-top: 1px solid var(--border-strong); }
     .compat-row {
       display: grid;
-      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.65fr) minmax(0, 0.95fr) minmax(0, 2.25fr);
-      gap: 18px;
-      padding: 14px 8px;
-      border-bottom: 1px solid var(--border);
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.7fr) minmax(0, 0.9fr) minmax(0, 2.25fr);
+      gap: var(--space-5);
+      padding: var(--space-4) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
       align-items: baseline;
       font-size: 14px;
-      transition: background-color 0.14s ease;
     }
-    .compat-row:hover:not(.compat-row-head) { background: rgba(245, 244, 240, 0.03); }
-    .compat-row-head {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
-      color: var(--ink-muted);
-      padding: 11px 8px;
+
+    .compat-head {
+      padding: var(--space-3) 0;
+      font-size: 13px;
+      color: var(--color-muted);
+      border-bottom-color: var(--color-rule-2);
     }
-    .compat-brand { font-weight: 600; color: var(--ink); }
-    .compat-cat { color: var(--accent-bright); font-size: 12.5px; font-weight: 500; }
-    .compat-modes { font-family: var(--font-mono); font-size: 12px; color: var(--ink-secondary); }
-    .compat-info { color: var(--ink-secondary); line-height: 1.48; }
+
+    .compat-brand {
+      color: var(--color-ink);
+      font-weight: 500;
+    }
+
+    .compat-cat {
+      color: var(--color-ink-2);
+    }
+
+    .compat-modes {
+      font-size: 13px;
+      color: var(--color-muted);
+    }
+
+    .compat-info {
+      color: var(--color-ink-2);
+      line-height: 1.5;
+    }
 
     .compat-empty {
-      padding: 28px 8px;
+      padding: var(--space-8) 0;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 14px;
-      color: var(--ink-secondary);
+      gap: var(--space-4);
+      color: var(--color-ink-2);
     }
 
     /* =====================================================================
-       Custom Profiles (Underline Tabs)
+       Underline Tabs and Code Blocks
        ===================================================================== */
     .underline-tabs {
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 18px;
+      border-bottom: var(--rule-hair) solid var(--color-rule);
+      margin-bottom: var(--space-6);
     }
+
     .tab-btn {
-      padding: 12px 16px;
+      padding: var(--space-3) var(--space-4);
       background: transparent;
-      border: none;
+      border: 0;
       border-bottom: 2px solid transparent;
-      color: var(--ink-secondary);
-      font-size: 14.5px;
-      font-weight: 500;
+      color: var(--color-muted);
+      font-size: 14px;
+      font-weight: 400;
       text-align: left;
       transition: color 0.16s ease, border-color 0.16s ease;
     }
-    .tab-btn:hover { color: var(--ink); }
+
+    .tab-btn:hover {
+      color: var(--color-ink);
+    }
+
     .tab-btn[aria-selected="true"] {
-      color: var(--ink);
-      border-bottom-color: var(--accent);
-      font-weight: 600;
+      color: var(--color-ink);
+      border-bottom-color: var(--color-accent);
+      font-weight: 500;
     }
 
     .code-panel {
-      border-radius: 10px;
-      border: 1px solid var(--border-strong);
-      background: var(--surface);
+      background: var(--color-paper-2);
+      color: var(--color-ink);
+      border-radius: var(--radius-card);
       overflow: hidden;
     }
+
     .code-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border);
+      gap: var(--space-4);
+      padding: var(--space-3) var(--space-4);
+      border-bottom: var(--rule-hair) solid var(--color-rule);
     }
-    .code-head h3 { font-size: 13.5px; font-weight: 500; color: var(--ink); }
+
+    .code-head h3 {
+      font-family: var(--font-body);
+      font-size: 14px;
+      font-weight: 400;
+      letter-spacing: 0;
+      font-variation-settings: "SHRP" 0;
+      color: var(--color-ink);
+    }
+
     pre {
-      padding: 18px;
-      background: var(--code-bg);
-      color: #d8d8e6;
-      font-size: 12.5px;
+      padding: var(--space-4);
+      color: var(--color-ink-2);
+      font-size: 13px;
       line-height: 1.6;
       overflow-x: auto;
     }
 
     /* =====================================================================
-       Closing Banner CTA & Install
+       Install and Footer
        ===================================================================== */
-    .cta-banner {
-      position: relative;
-      border-radius: 16px;
-      border: 1px solid rgba(232, 80, 26, 0.42);
-      background:
-        radial-gradient(640px circle at 50% 0%, rgba(232, 80, 26, 0.24), transparent 70%),
-        #0c0c15;
-      padding: 72px 28px;
-      text-align: center;
-      margin-bottom: 24px;
-    }
-    .cta-banner h2 {
-      font-family: var(--font-display);
-      font-size: clamp(44px, 6vw, 78px);
-      font-weight: 300;
-      line-height: 0.96;
-      letter-spacing: -0.015em;
-      margin-bottom: 14px;
-    }
-    .cta-banner p {
-      max-width: 500px;
-      margin: 0 auto 28px;
-      color: var(--ink-secondary);
-      font-size: 16px;
-    }
-
     .install-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 16px;
+      gap: var(--space-8);
+      margin-bottom: var(--space-10);
     }
 
-    .report-strip {
-      margin-top: 16px;
-      padding: 20px 24px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--surface);
+    .closing-band {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: var(--space-6);
+      padding-top: var(--space-8);
+      border-top: var(--rule-hair) solid var(--color-rule-2);
     }
-    .report-strip h3 { font-size: 16px; font-weight: 600; margin-bottom: 2px; }
-    .report-strip p { font-size: 14px; color: var(--ink-secondary); }
 
-    /* Footer */
+    .closing-band h3 {
+      font-size: 26px;
+      margin-bottom: var(--space-2);
+    }
+
+    .closing-band p {
+      color: var(--color-ink-2);
+      font-size: 15px;
+      max-width: 56ch;
+    }
+
+    .closing-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-3);
+    }
+
     .footer {
-      border-top: 1px solid var(--border);
-      padding: 36px 0 40px;
+      padding: var(--space-12) 0 var(--space-10);
     }
-    .footer-inner {
+
+    .footer-mast {
+      font-size: 22px;
+      font-weight: 400;
+      letter-spacing: -0.025em;
+      margin-bottom: var(--space-5);
+    }
+
+    .footer-row {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
-      font-size: 13.5px;
-      color: var(--ink-secondary);
+      gap: var(--space-4);
+      padding-top: var(--space-5);
+      border-top: var(--rule-hair) solid var(--color-rule);
+      font-size: 14px;
+      color: var(--color-muted);
     }
-    .footer-links { display: flex; flex-wrap: wrap; gap: 20px; }
-    .footer-links a:hover { color: var(--ink); }
+
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-5);
+    }
+
+    .footer-links a:hover {
+      color: var(--color-ink);
+    }
 
     /* =====================================================================
        Responsive
        ===================================================================== */
     @media (max-width: 1024px) {
-      .features-grid { grid-template-columns: minmax(0, 1fr); gap: 36px; }
-      .workbench { grid-template-columns: minmax(0, 1fr); }
-      .wb-controls { border-left: none; border-top: 1px solid var(--border); }
-      .compat-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 14px; }
-      .compat-row-head { display: none; }
-      .compat-info { grid-column: 1 / -1; }
+      .hero-grid,
+      .layers-grid,
+      .section-head,
+      .workbench {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .hero-visual {
+        max-height: 360px;
+      }
+
+      .compat-row {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: var(--space-2) var(--space-4);
+      }
+
+      .compat-head {
+        display: none;
+      }
+
+      .compat-info {
+        grid-column: 1 / -1;
+      }
     }
 
     @media (max-width: 900px) {
-      body { border-width: 2px; }
-      .header-inner { grid-template-columns: 1fr auto; padding: 0 18px; min-height: 62px; }
-      .nav-left, .nav-right { display: none; }
-      .wordmark { justify-self: start; }
-      .burger { display: grid; }
-      .mobile-menu { display: flex; }
+      .container {
+        padding: 0 var(--space-4);
+      }
 
-      .hero { padding: 24px 0 0; }
-      .neon-logo-wrap { height: 78px; margin-bottom: 6px; }
-      .hero-rays { width: 920px; height: 560px; top: 220px; }
-      .hero-showcase { margin-top: 34px; padding: 0 14px; }
-      .bezel-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .b-stat { border-bottom: 1px solid rgba(245, 244, 240, 0.08); }
-      .b-stat:nth-child(2n) { border-right: none; }
-      .b-stat:nth-last-child(-n+2) { border-bottom: none; }
+      .nav {
+        position: fixed;
+        inset: 0;
+        top: 68px;
+        z-index: 50;
+        background: var(--color-paper);
+        flex-direction: column;
+        align-items: stretch;
+        padding: var(--space-6) var(--space-4);
+        gap: var(--space-2);
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transition: opacity 0.2s ease, visibility 0.2s ease;
+      }
 
-      .section { padding: 72px 0; }
-      .container { padding: 0 18px; }
-      .underline-tabs { grid-template-columns: minmax(0, 1fr); }
-      .install-grid { grid-template-columns: minmax(0, 1fr); }
+      body.menu-open .nav {
+        opacity: 1;
+        visibility: visible;
+        pointer-events: auto;
+      }
+
+      .nav a {
+        font-size: 18px;
+        padding: var(--space-4) 0;
+        border-bottom: var(--rule-hair) solid var(--color-rule);
+        color: var(--color-ink);
+      }
+
+      .header-link,
+      .header-cta {
+        display: none;
+      }
+
+      .burger {
+        display: inline-flex;
+      }
+
+      .metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .comp-row {
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-1);
+      }
+
+      .comp-head {
+        display: none;
+      }
+
+      .underline-tabs,
+      .install-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .section {
+        padding: var(--space-16) 0;
+      }
     }
 
     @media (max-width: 600px) {
-      .top-ribbon { padding: 7px 12px; gap: 8px; }
-      .top-ribbon-text { font-size: 13px; }
-      .hero-copy { padding: 0 16px; }
-      .hero-copy h1 { font-size: clamp(40px, 11.5vw, 54px); }
-      .bezel-bar span:last-child { display: none; }
-      .bezel-bar span:nth-child(2) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .star-border,
-      .hero-cta-wrap .btn-hero { width: 100%; max-width: 340px; }
-      .wb-canvas { min-height: 270px; padding: 16px; }
-      .wb-device { min-width: 100%; }
-      .compat-shell { padding: 16px; }
-      .cta-banner { padding: 52px 18px; }
+      .hero {
+        padding: var(--space-8) 0 var(--space-10);
+      }
+
+      .hero-actions,
+      .closing-actions {
+        flex-direction: column;
+        width: 100%;
+      }
+
+      .hero-actions .btn,
+      .closing-actions .btn {
+        width: 100%;
+      }
+
+      .workbench {
+        padding: var(--space-4);
+      }
+
+      .wb-canvas {
+        padding: var(--space-4);
+        min-height: 240px;
+      }
+
+      .wb-device {
+        min-width: 100%;
+      }
+
+      .callout {
+        display: none;
+      }
     }
 
     @media (prefers-reduced-motion: reduce) {
-      html { scroll-behavior: auto; }
-      *, *::before, *::after { transition: none !important; animation: none !important; }
-      .hero-video { opacity: 0.42 !important; }
-      .shiny-text { background: none !important; -webkit-text-fill-color: currentColor !important; color: var(--ink) !important; }
-      .star-border::before, #click-spark { display: none !important; }
+      html {
+        scroll-behavior: auto;
+      }
+
+      *, *::before, *::after {
+        transition: none !important;
+        animation: none !important;
+      }
     }
   </style>
 </head>
-<body style="background:#090910;color:#f5f4f0">
-  <div class="grain" aria-hidden="true"></div>
-  <canvas id="click-spark" aria-hidden="true"></canvas>
-
-  <!-- Top Vibrant Signal Ribbon -->
-  <div class="top-ribbon">
-    <span class="top-ribbon-text">BatTray v2.30.0 is live with AirPods BLE and 8x supersampled taskbar icons</span>
-    <a class="top-ribbon-btn" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download</a>
-  </div>
-
-  <!-- Symmetrical Centered Wordmark Header -->
+<body>
   <header class="header">
-    <div class="header-inner">
-      <nav class="nav-left" aria-label="Primary left">
-        <a class="nav-link" href="#features">Features</a>
-        <a class="nav-link" href="#demo">Workbench</a>
-      </nav>
-
-      <a class="wordmark" href="#top" aria-label="BatTray home">
-        <img src="./icon.png" alt="BatTray icon" />
-        <span class="wordmark-stack"><span>Bat</span><span>Tray</span></span>
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="BatTray home">
+        <img src="./icon.png" alt="BatTray logo" />
+        <span>BatTray</span>
       </a>
 
-      <div class="nav-right">
-        <a class="nav-link" href="#devices">Devices</a>
-        <a class="nav-link" href="https://github.com/MertBak/battray">GitHub</a>
-        <a class="header-cta" data-magnet href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download Free</a>
-      </div>
+      <nav class="nav" id="site-nav" aria-label="Primary">
+        <a href="#overview">Overview</a>
+        <a href="#demo">Workbench</a>
+        <a href="#devices">Devices</a>
+        <a href="#install">Install</a>
+      </nav>
 
-      <button class="burger" id="burger" type="button" aria-controls="mobile-menu" aria-expanded="false" aria-label="Open menu">
-        <span class="burger-lines" aria-hidden="true"><span></span><span></span><span></span></span>
-      </button>
+      <div class="header-actions">
+        <a class="header-link" href="https://github.com/MertBak/battray">GitHub</a>
+        <a class="btn btn-sm header-cta" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download</a>
+        <button class="burger" id="burger" type="button" aria-controls="site-nav" aria-expanded="false" aria-label="Open menu">
+          <span class="burger-lines" aria-hidden="true"><span></span><span></span><span></span></span>
+        </button>
+      </div>
     </div>
   </header>
 
-  <nav class="mobile-menu" id="mobile-menu" aria-label="Mobile menu">
-    <a href="#features">Features</a>
-    <a href="#demo">Workbench</a>
-    <a href="#devices">Devices</a>
-    <a href="#recipes">Profiles</a>
-    <a href="#install">Install</a>
-    <a href="https://github.com/MertBak/battray">GitHub</a>
-  </nav>
-
   <main id="top">
-    <!-- Hero Stage with Radiating Telemetry Rays + Eclipse Ring Video + Peeking Product Bezel -->
-    <section class="hero" aria-label="BatTray hero">
-      <div class="hero-fallback" aria-hidden="true"></div>
-      <video
-        class="hero-video"
-        id="hero-video"
-        autoplay
-        muted
-        loop
-        playsinline
-        preload="auto"
-        aria-hidden="true"
-        src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20261021_005636_b3cfb8b5-d8a7-4627-b543-4194e24ab5b7.mp4"
-      ></video>
-      <svg class="hero-rays" id="hero-rays" viewBox="0 0 1600 900" aria-hidden="true"></svg>
-      <div class="hero-scrim" aria-hidden="true"></div>
-
-      <div class="hero-copy">
-        <div class="neon-logo-wrap hero-anim" id="battray-neon-logo" role="img" aria-label="BatTray interactive neon logo" title="Move cursor or click to ignite">
-          <canvas class="neon-logo-canvas" id="neon-logo-canvas" aria-hidden="true"></canvas>
-          <span class="neon-logo-fallback">BatTray</span>
-        </div>
-        <h1 class="hero-anim">Every Wireless Battery<br />Native On Your Taskbar</h1>
-        <p class="hero-lede hero-anim">
-          Replace 800 MB of G HUB, Synapse, and Armoury Crate with one 1.2 MB pure Rust + Win32 widget. 34 device families, AirPods BLE, 0% idle CPU.
-        </p>
-
-        <div class="hero-cta-wrap hero-anim">
-          <div class="star-border" data-magnet>
-            <a id="dl-setup" class="btn btn-white btn-hero" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">
-              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M2 4.5 10.5 3.3v8.2H2V4.5Zm9.5-1.3L22 1.7v9.8H11.5V3.2ZM2 12.5h8.5v8.2L2 19.5v-7Zm9.5 0H22v9.8l-10.5-1.5v-8.3Z" />
-              </svg>
-              Download BatTray-Setup.exe
-            </a>
+    <section class="hero" aria-label="BatTray introduction">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <h1>Every wireless battery, measured on your taskbar.</h1>
+          <p class="hero-lead">One standalone Rust binary replaces vendor suites across thirty-four hardware families.</p>
+          <div class="hero-actions">
+            <a id="dl-setup" class="btn" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download for Windows</a>
+            <a class="btn btn-line" href="#demo">Open live workbench</a>
           </div>
-
-          <div class="hero-sublinks">
+          <div class="hero-links">
             <a id="dl-portable" href="https://github.com/MertBak/battray/releases/latest/download/battray.exe">Portable .exe</a>
             <a id="dl-zip" href="https://github.com/MertBak/battray/releases/download/v2.30.0/battray-2.30.0-x64.zip">rustyfiles .zip</a>
-            <a id="dl-release" href="https://github.com/MertBak/battray/releases/latest"><span id="version-badge" class="shiny-text">Latest Release: v2.30.0</span></a>
+            <a id="dl-release" href="https://github.com/MertBak/battray/releases/latest"><span id="version-badge">Latest Release: v2.30.0</span></a>
+          </div>
+
+          <div class="metrics ticks" aria-label="Build specifications">
+            <div>
+              <span class="metric-label">Binary</span>
+              <span class="metric-val num" id="binary-size">1,228<span class="u">KiB</span></span>
+            </div>
+            <div>
+              <span class="metric-label">Memory</span>
+              <span class="metric-val num">2<span class="u">MB</span></span>
+            </div>
+            <div>
+              <span class="metric-label">Idle CPU</span>
+              <span class="metric-val num">0<span class="u">%</span></span>
+            </div>
+            <div>
+              <span class="metric-label">Downloads</span>
+              <span class="metric-val num">32.8<span class="u">k</span></span>
+            </div>
           </div>
         </div>
-      </div>
 
-      <!-- Peeking Obsidian Showcase Frame -->
-      <div class="hero-showcase" id="hero-showcase">
-        <div class="bezel spotlight-card">
-          <div class="bezel-bar">
-            <span class="bezel-dots" aria-hidden="true"><span></span><span></span><span></span></span>
-            <span>BatTray v2.30.0 · Swiss Hardware Instrument UI</span>
-            <span>Windows 10 / 11</span>
+        <div class="hero-visual ticks" aria-label="Measured point-cloud preview of wireless hardware">
+          <canvas class="cloud-canvas" id="vantage-cloud"></canvas>
+          <div class="callout callout-top">
+            <span class="callout-name">PRO X 2</span>
+            <span class="callout-num num">84<span class="u">%</span></span>
           </div>
-          <img class="bezel-img" src="./preview.png" alt="BatTray dark flyout, settings window, context menu, and Windows taskbar battery widget" />
-          <div class="bezel-stats" aria-label="Build specifications">
-            <div class="b-stat">
-              <span class="b-stat-val" id="binary-size">1,228 KiB</span>
-              <span class="b-stat-lbl">Standalone .exe</span>
-            </div>
-            <div class="b-stat">
-              <span class="b-stat-val">~2 MB</span>
-              <span class="b-stat-lbl">Private RAM</span>
-            </div>
-            <div class="b-stat">
-              <span class="b-stat-val">0%</span>
-              <span class="b-stat-lbl">Idle CPU &amp; GPU</span>
-            </div>
-            <div class="b-stat">
-              <span class="b-stat-val"><span data-countup="32.8" data-decimals="1">32.8</span>k+</span>
-              <span class="b-stat-lbl">Release downloads</span>
-            </div>
+          <div class="callout callout-bottom">
+            <span class="callout-name">AirPods Pro</span>
+            <span class="callout-num num">80<span class="u">%</span></span>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Section 2: Hermes-style 3-Column Editorial Features -->
-    <section id="features" class="section" aria-labelledby="features-title">
-      <div class="container">
-        <div class="section-title-row">
-          <h2 id="features-title" class="section-heading">
-            Features
-            <svg class="heading-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="2" y="7" width="17" height="10" rx="2" />
-              <path d="M22 10v4M6 11v2M10 11v2M14 11v2" />
-            </svg>
-          </h2>
-          <p class="section-desc">Built in pure Rust and native Win32 with one dependency (`windows-sys`). Every pixel serves live hardware telemetry.</p>
+    <section id="overview" class="section section-alt" aria-labelledby="overview-title">
+      <div class="container layers-grid">
+        <div class="layers-copy">
+          <h2 id="overview-title">Poll only what you own.</h2>
+          <p>Turn off unused brand groups so BatTray skips hardware handles you do not need.</p>
+
+          <div class="switch-list" role="group" aria-label="Provider layer toggles">
+            <div class="switch-row">
+              <div>
+                <span class="switch-title">Razer and Logitech</span>
+                <span class="switch-sub">HID++ and 2.4 GHz receivers</span>
+              </div>
+              <button class="toggle" type="button" role="switch" aria-checked="true" data-layer="mice" aria-label="Toggle Razer and Logitech"></button>
+            </div>
+            <div class="switch-row">
+              <div>
+                <span class="switch-title">ASUS and SteelSeries</span>
+                <span class="switch-sub">Omni and Arctis wireless docks</span>
+              </div>
+              <button class="toggle" type="button" role="switch" aria-checked="true" data-layer="headsets" aria-label="Toggle ASUS and SteelSeries"></button>
+            </div>
+            <div class="switch-row">
+              <div>
+                <span class="switch-title">AirPods BLE</span>
+                <span class="switch-sub">Left, right, and case telemetry</span>
+              </div>
+              <button class="toggle" type="button" role="switch" aria-checked="true" data-layer="airpods" aria-label="Toggle AirPods BLE"></button>
+            </div>
+            <div class="switch-row">
+              <div>
+                <span class="switch-title">Portable mode</span>
+                <span class="switch-sub">Store settings beside battray.exe</span>
+              </div>
+              <button class="toggle" type="button" role="switch" aria-checked="false" data-layer="portable" aria-label="Toggle Portable mode"></button>
+            </div>
+          </div>
+
+          <p class="layers-summary" id="layers-summary" aria-live="polite">3 of 4 layers active. Storage: AppData.</p>
         </div>
 
-        <div class="features-grid">
-          <article class="feat-col reveal-card">
-            <span class="feat-tag" data-decrypt>#1 TASKBAR</span>
-            <h3>Lives On Every Monitor</h3>
-            <p>Docked inside Shell_TrayWnd with 8x icon and 4x text supersampling, mixed-DPI size matching, and 4-edge rustyfiles compatibility.</p>
-            <div class="feat-art spotlight-card">
-              <div class="art-pills">
-                <span class="art-pill">8× Icon Mask</span>
-                <span class="art-pill">4× Text Mask</span>
-                <span class="art-pill">Mixed-DPI</span>
-                <span class="art-pill">rustyfiles</span>
-              </div>
-              <span class="mono" style="font-size:11px;color:var(--ink-secondary)">Full · Compact · Percent · Ring</span>
-            </div>
-          </article>
-
-          <article class="feat-col reveal-card">
-            <span class="feat-tag" data-decrypt>#2 TELEMETRY</span>
-            <h3>Direct Hardware Reads</h3>
-            <p>Speaks native HID++ / 2.4 GHz protocols without vendor suites, decodes AirPods L/R/Case BLE packets, and records 24h/7d drain charts.</p>
-            <div class="feat-art spotlight-card">
-              <div class="art-airpods-top">
-                <span>AirPods Pro</span>
-                <strong>L 80% · R 90% · C 60%</strong>
-              </div>
-              <svg class="art-sparkline" viewBox="0 0 280 76" aria-hidden="true">
-                <polyline fill="none" stroke="rgba(245,244,240,0.12)" stroke-width="1" points="0,68 280,68" />
-                <polyline fill="none" stroke="#22c55e" stroke-width="2.2" stroke-linejoin="round" points="0,12 40,18 80,22 120,30 160,36 200,48 240,56 280,62" />
-                <circle cx="280" cy="62" r="3.5" fill="#e8501a" />
-              </svg>
-              <span class="mono" style="font-size:11px;color:var(--ink-secondary)">24h / 7d wear trend · CSV export</span>
-            </div>
-          </article>
-
-          <article class="feat-col reveal-card">
-            <span class="feat-tag" data-decrypt>#3 ZERO BLOAT</span>
-            <h3>1.2 MB, 0% Idle CPU</h3>
-            <p>No Electron, no WebView2, no telemetry. RSA-signed updates verify SHA-256 automatically, with optional portable.txt storage.</p>
-            <div class="feat-art spotlight-card">
-              <div class="art-bars">
-                <div class="art-bar-row">
-                  <span>Vendor Suites <strong>~800 MB RAM</strong></span>
-                  <div class="art-track"><div class="art-fill-bloat"></div></div>
-                </div>
-                <div class="art-bar-row">
-                  <span>BatTray RAM <strong>~2 MB</strong></span>
-                  <div class="art-track"><div class="art-fill-tiny"></div></div>
-                </div>
-                <div class="art-bar-row">
-                  <span>BatTray Exe <strong>1.2 MB</strong></span>
-                  <div class="art-track"><div class="art-fill-disk"></div></div>
-                </div>
-              </div>
-            </div>
-          </article>
+        <div class="preview-frame ticks">
+          <img src="./preview.png" alt="BatTray flyout, settings window, context menu, and Windows taskbar battery widget" />
+          <div class="preview-caption">
+            <span>Windows 10 and 11 taskbar embed</span>
+            <span>8x icon and 4x text supersampling</span>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- Section 3: Interactive Live Taskbar Workbench -->
     <section id="demo" class="section" aria-labelledby="demo-title">
       <div class="container">
-        <div class="section-title-row">
-          <h2 id="demo-title" class="section-heading">Live Workbench</h2>
-          <p class="section-desc">Try the 20-segment hardware meter, switch styles, move the dock edge, or trigger a manual poll.</p>
+        <div class="section-head">
+          <h2 id="demo-title">Interactive taskbar workbench</h2>
+          <p class="section-note">Test the 20-segment meter, switch styles, adjust charge state, or dock the bar on any monitor edge.</p>
         </div>
 
-        <div class="workbench spotlight-card reveal-card">
+        <div class="workbench ticks reveal-row">
           <div class="wb-canvas">
             <div class="wb-dock" id="demo-dock" data-edge="bottom" data-style="full">
               <div class="wb-device" id="demo-mouse" data-state="normal">
@@ -1491,10 +1385,10 @@
                     <circle class="wb-ring-track" cx="20" cy="20" r="16" />
                     <circle class="wb-ring-fill" id="demo-ring-fill" cx="20" cy="20" r="16" stroke-dasharray="100.53" stroke-dashoffset="24.13" />
                   </svg>
-                  <span class="mono" style="font-size:11.5px;color:var(--ink-secondary)">2.4 GHz mouse</span>
+                  <span class="wb-parts">2.4 GHz mouse</span>
                 </div>
                 <div class="wb-compact-bar" aria-hidden="true">
-                  <div class="wb-compact-fill" id="demo-compact-fill" style="transform:scaleX(0.76)"></div>
+                  <div class="wb-compact-fill" id="demo-compact-fill" style="transform: scaleX(0.76);"></div>
                 </div>
               </div>
 
@@ -1514,31 +1408,25 @@
 
           <div class="wb-controls">
             <div class="wb-toolbar">
-              <span>Live Poll Preview</span>
-              <button type="button" class="btn btn-sm" id="demo-refresh" aria-label="Simulate manual refresh">
-                <svg id="demo-refresh-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M13 8a5 5 0 1 1-1.46-3.54L13 6" />
-                  <path d="M13 2.5V6H9.5" />
-                </svg>
-                <span id="demo-refresh-label">Refresh</span>
-              </button>
+              <span>Live poll preview</span>
+              <button type="button" class="btn btn-line btn-sm" id="demo-refresh">Refresh</button>
             </div>
 
             <div class="wb-field">
               <div class="wb-field-row">
                 <label for="demo-level">Mouse battery</label>
-                <span class="mono" id="demo-level-label">76%</span>
+                <span class="num" id="demo-level-label">76<span class="u">%</span></span>
               </div>
               <input id="demo-level" type="range" min="0" max="100" value="76" />
             </div>
 
             <div class="wb-field">
               <span>Widget style</span>
-              <div class="keycap-row" id="demo-style-group">
-                <button type="button" class="keycap" data-style="full" aria-pressed="true">Full</button>
-                <button type="button" class="keycap" data-style="ring" aria-pressed="false">Ring</button>
-                <button type="button" class="keycap" data-style="compact" aria-pressed="false">Compact</button>
-                <button type="button" class="keycap" data-style="percent" aria-pressed="false">Percent</button>
+              <div class="pill-row" id="demo-style-group">
+                <button type="button" class="pill" data-style="full" aria-pressed="true">Full</button>
+                <button type="button" class="pill" data-style="ring" aria-pressed="false">Ring</button>
+                <button type="button" class="pill" data-style="compact" aria-pressed="false">Compact</button>
+                <button type="button" class="pill" data-style="percent" aria-pressed="false">Percent</button>
               </div>
             </div>
 
@@ -1561,117 +1449,140 @@
               </select>
             </div>
 
-            <p id="demo-status" class="wb-status" aria-live="polite">Discharging · 76% · Full</p>
+            <p id="demo-status" class="wb-status" aria-live="polite">Discharging, 76%, full style.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Section 4: Supported Device Catalogue (34 Families) -->
+    <section id="compare" class="section section-alt" aria-labelledby="compare-title">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="compare-title">Measured against vendor suites</h2>
+          <p class="section-note">Direct Win32 HID and Bluetooth APIs avoid background web views and updaters.</p>
+        </div>
+
+        <div class="table-wrap" role="table" aria-label="Comparison with vendor suites">
+          <div class="comp-row comp-head" role="row">
+            <span role="columnheader">Metric</span>
+            <span role="columnheader">Vendor suites</span>
+            <span role="columnheader">BatTray</span>
+          </div>
+          <div class="comp-row reveal-row" role="row">
+            <span class="comp-name" role="cell">Install size</span>
+            <span class="comp-muted" role="cell">500 MB to 2 GB+ per brand</span>
+            <span class="num" role="cell">1,228<span class="u">KiB</span></span>
+          </div>
+          <div class="comp-row reveal-row" role="row">
+            <span class="comp-name" role="cell">Private memory</span>
+            <span class="comp-muted" role="cell">250 to 800 MB combined</span>
+            <span class="num" role="cell">2<span class="u">MB</span></span>
+          </div>
+          <div class="comp-row reveal-row" role="row">
+            <span class="comp-name" role="cell">Idle processor</span>
+            <span class="comp-muted" role="cell">Electron and WebView2 loops</span>
+            <span class="num" role="cell">0<span class="u">%</span></span>
+          </div>
+          <div class="comp-row reveal-row" role="row">
+            <span class="comp-name" role="cell">Hardware families</span>
+            <span class="comp-muted" role="cell">One app per brand</span>
+            <span class="num" role="cell">34<span class="u">families</span></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="devices" class="section" aria-labelledby="devices-title">
       <div class="container">
-        <div class="section-title-row">
-          <h2 id="devices-title" class="section-heading">Supported Devices</h2>
-          <p class="section-desc">Search by brand, model, or USB VID:PID (e.g. G915, Viper, 03F0, DualSense, AirPods).</p>
+        <div class="section-head">
+          <h2 id="devices-title">Supported devices</h2>
+          <p class="section-note">Search by brand, model, or USB VID:PID such as G915, Viper, 03F0, DualSense, or AirPods.</p>
         </div>
 
-        <div class="compat-shell reveal-card">
-          <div class="compat-controls">
-            <input id="compat-search" class="compat-search" type="search" placeholder="Search brand, model, or VID:PID..." aria-label="Search supported devices" />
-            <div class="keycap-row" id="compat-filters" role="group" aria-label="Filter by device category">
-              <button type="button" class="keycap" data-cat="All" aria-pressed="true">All</button>
-              <button type="button" class="keycap" data-cat="Mice" aria-pressed="false">Mice</button>
-              <button type="button" class="keycap" data-cat="Keyboards" aria-pressed="false">Keyboards</button>
-              <button type="button" class="keycap" data-cat="Headsets" aria-pressed="false">Headsets</button>
-              <button type="button" class="keycap" data-cat="Earbuds" aria-pressed="false">Earbuds</button>
-              <button type="button" class="keycap" data-cat="Controllers" aria-pressed="false">Controllers</button>
-              <button type="button" class="keycap" data-cat="System" aria-pressed="false">System</button>
-            </div>
+        <div class="compat-controls">
+          <input id="compat-search" class="compat-search" type="search" placeholder="Search brand, model, or VID:PID" aria-label="Search supported devices" />
+          <div class="pill-row" id="compat-filters" role="group" aria-label="Filter by category">
+            <button type="button" class="pill" data-cat="All" aria-pressed="true">All</button>
+            <button type="button" class="pill" data-cat="Mice" aria-pressed="false">Mice</button>
+            <button type="button" class="pill" data-cat="Keyboards" aria-pressed="false">Keyboards</button>
+            <button type="button" class="pill" data-cat="Headsets" aria-pressed="false">Headsets</button>
+            <button type="button" class="pill" data-cat="Earbuds" aria-pressed="false">Earbuds</button>
+            <button type="button" class="pill" data-cat="Controllers" aria-pressed="false">Controllers</button>
+            <button type="button" class="pill" data-cat="System" aria-pressed="false">System</button>
           </div>
+        </div>
 
-          <p id="compat-meta" class="compat-meta" aria-live="polite"></p>
-          <div class="compat-table" role="table" aria-label="Compatible devices">
-            <div class="compat-row compat-row-head" role="row">
-              <span role="columnheader">Brand / Family</span>
-              <span role="columnheader">Category</span>
-              <span role="columnheader">Connection</span>
-              <span role="columnheader">Models &amp; IDs</span>
-            </div>
-            <div id="compat-body"></div>
+        <p id="compat-meta" class="compat-meta" aria-live="polite"></p>
+        <div class="table-wrap" role="table" aria-label="Compatible devices">
+          <div class="compat-row compat-head" role="row">
+            <span role="columnheader">Brand</span>
+            <span role="columnheader">Category</span>
+            <span role="columnheader">Connection</span>
+            <span role="columnheader">Models and identifiers</span>
           </div>
+          <div id="compat-body"></div>
         </div>
       </div>
     </section>
 
-    <!-- Section 5: Custom Device Profiles -->
-    <section id="recipes" class="section" aria-labelledby="recipes-title">
+    <section id="recipes" class="section section-alt" aria-labelledby="recipes-title">
       <div class="container">
-        <div class="section-title-row">
-          <h2 id="recipes-title" class="section-heading">Custom Profiles</h2>
-          <p class="section-desc">Add any 2.4 GHz dongle in custom-devices.ini without waiting for a release. <a href="https://github.com/MertBak/battray/blob/main/CUSTOM_DEVICES.md" style="color:var(--ink);text-decoration:underline;text-underline-offset:3px;">Full recipe guide</a></p>
+        <div class="section-head">
+          <h2 id="recipes-title">Custom device profiles</h2>
+          <p class="section-note">Add a 2.4 GHz dongle in custom-devices.ini without recompiling. <a href="https://github.com/MertBak/battray/blob/main/CUSTOM_DEVICES.md" style="text-decoration:underline;text-underline-offset:3px;">Read guide</a>.</p>
         </div>
 
         <div class="underline-tabs" id="recipe-tabs" role="tablist" aria-label="Custom device recipe examples">
           <button type="button" class="tab-btn" role="tab" data-recipe="headset" aria-selected="true">Multi-frame headset</button>
           <button type="button" class="tab-btn" role="tab" data-recipe="mouse" aria-selected="false">Feature-report mouse</button>
-          <button type="button" class="tab-btn" role="tab" data-recipe="keyboard" aria-selected="false">Step keyboard (0–10)</button>
+          <button type="button" class="tab-btn" role="tab" data-recipe="keyboard" aria-selected="false">Step keyboard</button>
         </div>
 
-        <div class="code-panel spotlight-card reveal-card">
+        <div class="code-panel reveal-row">
           <div class="code-head">
-            <h3 id="recipe-title">Multi-frame headset (match_offset, match_mask, match_value)</h3>
-            <button type="button" class="btn btn-sm" data-copy-target="recipe-code">Copy snippet</button>
+            <h3 id="recipe-title">Multi-frame headset</h3>
+            <button type="button" class="btn btn-line btn-sm" data-copy-target="recipe-code">Copy snippet</button>
           </div>
           <pre id="recipe-code"></pre>
         </div>
       </div>
     </section>
 
-    <!-- Section 6: Closing Banner CTA & Install -->
-    <section id="install" class="section" aria-label="Download and install">
+    <section id="install" class="section" aria-labelledby="install-title">
       <div class="container">
-        <div class="cta-banner spotlight-card reveal-card">
-          <h2>Take Back Your Taskbar</h2>
-          <p>Free, MIT-licensed, zero telemetry. Download the 1.2 MB native binary and track every wireless battery in seconds.</p>
-          <div class="hero-cta-wrap">
-            <div class="star-border" data-magnet>
-              <a class="btn btn-white btn-hero" href="https://github.com/MertBak/battray/releases/latest/download/BatTray-Setup.exe">Download BatTray-Setup.exe</a>
-            </div>
-            <div class="hero-sublinks">
-              <a href="https://github.com/MertBak/battray/releases/latest/download/battray.exe">Portable .exe</a>
-              <a href="https://github.com/MertBak/battray/releases/download/v2.30.0/battray-2.30.0-x64.zip">rustyfiles .zip</a>
-            </div>
-          </div>
+        <div class="section-head">
+          <h2 id="install-title">Install and diagnostics</h2>
+          <p class="section-note">Releases verify SHA-256 checksums and RSA manifest signatures.</p>
         </div>
 
         <div class="install-grid">
-          <div class="code-panel reveal-card">
+          <div class="code-panel reveal-row">
             <div class="code-head">
               <h3>Scoop</h3>
-              <button type="button" class="btn btn-sm" data-copy-target="cmd-scoop">Copy</button>
+              <button type="button" class="btn btn-line btn-sm" data-copy-target="cmd-scoop">Copy</button>
             </div>
             <pre id="cmd-scoop">scoop bucket add battray https://github.com/MertBak/battray
 scoop install battray</pre>
           </div>
 
-          <div class="code-panel reveal-card">
+          <div class="code-panel reveal-row">
             <div class="code-head">
-              <h3>CLI Diagnostics</h3>
-              <button type="button" class="btn btn-sm" data-copy-target="cmd-cli">Copy</button>
+              <h3>CLI diagnostics</h3>
+              <button type="button" class="btn btn-line btn-sm" data-copy-target="cmd-cli">Copy</button>
             </div>
             <pre id="cmd-cli">battray.exe --probe --json
 battray.exe --dump-hid</pre>
           </div>
         </div>
 
-        <div class="report-strip reveal-card">
+        <div class="closing-band reveal-row">
           <div>
-            <h3>Missing a wireless mouse, headset, or keyboard?</h3>
-            <p>Open Settings → Report Device inside BatTray to export sanitized HID info for a GitHub issue.</p>
+            <h3>Missing a wireless device?</h3>
+            <p>Open Settings and select Report Device inside BatTray to prepare sanitized HID telemetry.</p>
           </div>
-          <div style="display:flex;gap:10px;flex-wrap:wrap">
-            <a class="btn" href="https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md">Supported Devices</a>
-            <a class="btn btn-white" href="https://github.com/MertBak/battray/issues/new?template=device_request.yml">Report Device</a>
+          <div class="closing-actions">
+            <a class="btn btn-line" href="https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md">Supported Devices</a>
+            <a class="btn" href="https://github.com/MertBak/battray/issues/new?template=device_request.yml">Report Device</a>
           </div>
         </div>
       </div>
@@ -1679,14 +1590,17 @@ battray.exe --dump-hid</pre>
   </main>
 
   <footer class="footer">
-    <div class="container footer-inner">
-      <span>BatTray · MIT License · Built by <a href="https://github.com/MertBak" style="color:var(--ink);text-decoration:underline;text-underline-offset:3px;">MertBak</a></span>
-      <div class="footer-links">
-        <a href="https://github.com/MertBak/battray/releases">Releases</a>
-        <a href="https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md">Supported Devices</a>
-        <a href="https://github.com/MertBak/battray/blob/main/CODE_SIGNING_POLICY.md">Code Signing</a>
-        <a href="https://github.com/MertBak/battray/blob/main/SECURITY.md">Security</a>
-        <a href="https://github.com/MertBak/battray/issues">Issues</a>
+    <div class="container">
+      <div class="footer-mast">BatTray</div>
+      <div class="footer-row">
+        <span>MIT License, built by <a href="https://github.com/MertBak" style="text-decoration:underline;text-underline-offset:3px;">MertBak</a></span>
+        <div class="footer-links">
+          <a href="https://github.com/MertBak/battray/releases">Releases</a>
+          <a href="https://github.com/MertBak/battray/blob/main/SUPPORTED_DEVICES.md">Supported Devices</a>
+          <a href="https://github.com/MertBak/battray/blob/main/CODE_SIGNING_POLICY.md">Code Signing</a>
+          <a href="https://github.com/MertBak/battray/blob/main/SECURITY.md">Security</a>
+          <a href="https://github.com/MertBak/battray/issues">Issues</a>
+        </div>
       </div>
     </div>
   </footer>
@@ -1696,50 +1610,184 @@ battray.exe --dump-hid</pre>
   <script>
     (function () {
       var reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      var canHover = window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
 
-      // 1. Build radiating precision hardware rays behind hero
-      var raysSvg = document.getElementById("hero-rays");
-      if (raysSvg) {
-        var ns = "http://www.w3.org/2000/svg";
-        var cx = 800, cy = 470, count = 72;
-        for (var r = 0; r < count; r++) {
-          var angle = (Math.PI * 2 * r) / count;
-          var inner = (r % 3 === 0) ? 160 : 230;
-          var outer = (r % 2 === 0) ? 790 : 620;
-          var line = document.createElementNS(ns, "line");
-          line.setAttribute("x1", (cx + Math.cos(angle) * inner).toFixed(1));
-          line.setAttribute("y1", (cy + Math.sin(angle) * inner).toFixed(1));
-          line.setAttribute("x2", (cx + Math.cos(angle) * outer).toFixed(1));
-          line.setAttribute("y2", (cy + Math.sin(angle) * outer).toFixed(1));
-          line.setAttribute("stroke", r % 6 === 0 ? "#ff6b35" : "#f5f4f0");
-          line.setAttribute("stroke-opacity", r % 6 === 0 ? "0.62" : "0.34");
-          line.setAttribute("stroke-width", r % 6 === 0 ? "1.35" : "0.95");
-          raysSvg.appendChild(line);
-        }
-      }
-
-      // 2. Hero video fade-in
-      var heroVideo = document.getElementById("hero-video");
-      if (heroVideo) {
-        if (heroVideo.readyState >= 2) heroVideo.classList.add("is-ready");
-        else heroVideo.addEventListener("loadeddata", function () { heroVideo.classList.add("is-ready"); }, { once: true });
-      }
-
-      // 3. Mobile menu
+      // 1. Mobile navigation
       var burger = document.getElementById("burger");
-      var mobileMenu = document.getElementById("mobile-menu");
+      var siteNav = document.getElementById("site-nav");
       function setMenu(open) {
         document.body.classList.toggle("menu-open", open);
         burger.setAttribute("aria-expanded", open ? "true" : "false");
         burger.setAttribute("aria-label", open ? "Close menu" : "Open menu");
       }
-      burger.addEventListener("click", function () { setMenu(!document.body.classList.contains("menu-open")); });
-      mobileMenu.addEventListener("click", function (e) { if (e.target.closest("a")) setMenu(false); });
-      document.addEventListener("keydown", function (e) { if (e.key === "Escape") setMenu(false); });
-      window.addEventListener("resize", function () { if (window.innerWidth > 900) setMenu(false); });
+      burger.addEventListener("click", function () {
+        setMenu(!document.body.classList.contains("menu-open"));
+      });
+      siteNav.addEventListener("click", function (e) {
+        if (e.target.closest("a")) setMenu(false);
+      });
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") setMenu(false);
+      });
+      window.addEventListener("resize", function () {
+        if (window.innerWidth > 900) setMenu(false);
+      });
 
-      // 4. Interactive 20-segment Live Workbench
+      // 2. Vantage 3D Point-Cloud Hardware Canvas (ergonomic mouse + charge ring, zero lines, zero glow)
+      (function initPointCloud() {
+        var canvas = document.getElementById("vantage-cloud");
+        if (!canvas || !canvas.getContext) return;
+        var ctx = canvas.getContext("2d");
+        var pts = [];
+        var seed = 1337;
+        function rand() {
+          seed = (seed * 16807) % 2147483647;
+          return (seed - 1) / 2147483646;
+        }
+
+        // Ergonomic wireless mouse dome shell points
+        for (var i = 0; i < 820; i++) {
+          var u = rand() * 2 - 1;
+          var v = rand() * 2 - 1;
+          if (u * u + v * v > 1) continue;
+          var taper = 1 - 0.16 * v * v;
+          var x = u * 1.15 * taper;
+          var z = v * 2.0;
+          var dome = Math.max(0, 1 - (u * u * 1.05 + (v - 0.08) * (v - 0.08) * 0.92));
+          var y = Math.pow(dome, 0.58) * 0.92 - 0.18;
+          pts.push({ x: x, y: y, z: z, kind: "shell" });
+        }
+
+        // Base perimeter ring points
+        for (var r = 0; r < 240; r++) {
+          var a = (Math.PI * 2 * r) / 240;
+          pts.push({ x: Math.cos(a) * 1.12, y: -0.22, z: Math.sin(a) * 1.96, kind: "base" });
+        }
+
+        // Outer measured charge ring (accented signal segment)
+        for (var k = 0; k < 280; k++) {
+          var ka = (Math.PI * 2 * k) / 280;
+          var found = k < 224;
+          pts.push({
+            x: Math.cos(ka) * 2.65,
+            y: -0.45,
+            z: Math.sin(ka) * 2.65,
+            kind: found ? "signal" : "ring"
+          });
+        }
+
+        var angle = 0.45;
+        var tilt = 0.44;
+        var sweep = -1.8;
+        var visible = true;
+        var w = 1, h = 1, dpr = 1;
+
+        function resize() {
+          var rect = canvas.getBoundingClientRect();
+          w = Math.max(1, rect.width);
+          h = Math.max(1, rect.height);
+          dpr = Math.min(window.devicePixelRatio || 1, 2);
+          canvas.width = Math.round(w * dpr);
+          canvas.height = Math.round(h * dpr);
+          draw(false);
+        }
+
+        var rootStyles = getComputedStyle(document.documentElement);
+        var colSignalHi = rootStyles.getPropertyValue("--point-signal-hi").trim();
+        var colSignalDim = rootStyles.getPropertyValue("--point-signal-dim").trim();
+        var colPtHi = rootStyles.getPropertyValue("--point-hi").trim();
+        var colPtMid = rootStyles.getPropertyValue("--point-mid").trim();
+        var colPtLo = rootStyles.getPropertyValue("--point-lo").trim();
+
+        function draw(advance) {
+          if (advance) {
+            angle += 0.0022;
+            sweep += 0.022;
+            if (sweep > 3.2) sweep = -3.2;
+          }
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, w, h);
+
+          var cx = w * 0.48;
+          var cy = h * 0.56;
+          var scale = Math.min(w, h) * 0.25;
+          var ca = Math.cos(angle), sa = Math.sin(angle);
+          var ct = Math.cos(tilt), st = Math.sin(tilt);
+
+          for (var i = 0; i < pts.length; i++) {
+            var p = pts[i];
+            var rx = p.x * ca - p.z * sa;
+            var rz = p.x * sa + p.z * ca;
+            var ry = p.y * ct - rz * st;
+            var depth = p.y * st + rz * ct + 5.8;
+            var persp = 4.2 / depth;
+            var sx = cx + rx * scale * persp;
+            var sy = cy - ry * scale * persp;
+            var size = Math.max(1.0, persp * 1.9);
+
+            var sweepDist = Math.abs(rz - sweep);
+            var hit = sweepDist < 0.28 ? (1 - sweepDist / 0.28) : 0;
+
+            if (p.kind === "signal" && hit > 0.1) {
+              ctx.globalAlpha = 0.94;
+              ctx.fillStyle = colSignalHi;
+            } else if (p.kind === "signal") {
+              ctx.globalAlpha = 0.56;
+              ctx.fillStyle = colSignalDim;
+            } else if (hit > 0.15) {
+              ctx.globalAlpha = 0.48 + hit * 0.5;
+              ctx.fillStyle = colPtHi;
+            } else if (p.kind === "shell") {
+              ctx.globalAlpha = Math.max(0.18, Math.min(0.72, (p.y + 0.45) * 0.65 * persp));
+              ctx.fillStyle = colPtMid;
+            } else {
+              ctx.globalAlpha = 0.28;
+              ctx.fillStyle = colPtLo;
+            }
+            ctx.fillRect(sx, sy, size, size);
+          }
+          ctx.globalAlpha = 1;
+        }
+
+        function loop() {
+          if (!visible || document.hidden || reducedMotion) return;
+          draw(true);
+          requestAnimationFrame(loop);
+        }
+
+        if ("IntersectionObserver" in window) {
+          new IntersectionObserver(function (entries) {
+            visible = entries.some(function (e) { return e.isIntersecting; });
+            if (visible && !reducedMotion) requestAnimationFrame(loop);
+          }).observe(canvas);
+        }
+        window.addEventListener("resize", resize);
+        resize();
+        if (!reducedMotion) requestAnimationFrame(loop);
+      })();
+
+      // 3. Interactive provider layer switches
+      var toggles = document.querySelectorAll(".toggle[data-layer]");
+      var layersSummary = document.getElementById("layers-summary");
+      function syncLayers() {
+        var active = 0;
+        var portable = false;
+        toggles.forEach(function (t) {
+          var on = t.getAttribute("aria-checked") === "true";
+          if (t.dataset.layer === "portable") portable = on;
+          else if (on) active++;
+        });
+        layersSummary.textContent = active + " of 3 provider groups active. Storage: " + (portable ? "Portable folder" : "AppData") + ".";
+      }
+      toggles.forEach(function (t) {
+        t.addEventListener("click", function () {
+          var next = t.getAttribute("aria-checked") !== "true";
+          t.setAttribute("aria-checked", next ? "true" : "false");
+          syncLayers();
+        });
+      });
+      syncLayers();
+
+      // 4. Interactive 20-segment taskbar workbench
       var meterEl = document.getElementById("demo-meter-mouse");
       var segs = [];
       for (var s = 0; s < 20; s++) {
@@ -1748,7 +1796,6 @@ battray.exe --dump-hid</pre>
         meterEl.appendChild(seg);
         segs.push(seg);
       }
-
       var demoDock = document.getElementById("demo-dock");
       var demoMouse = document.getElementById("demo-mouse");
       var demoLevel = document.getElementById("demo-level");
@@ -1767,7 +1814,7 @@ battray.exe --dump-hid</pre>
         var level = Number(demoLevel.value);
         var state = demoState.value;
         var lit = level === 0 ? 0 : Math.max(1, Math.min(20, Math.round((level / 100) * 20)));
-        demoLevelLabel.textContent = level + "%";
+        demoLevelLabel.innerHTML = level + '<span class="u">%</span>';
         demoValue.textContent = level + "%";
         for (var i = 0; i < segs.length; i++) segs[i].classList.toggle("is-lit", i < lit);
         demoRingFill.setAttribute("stroke-dashoffset", String((RING_CIRC * (1 - level / 100)).toFixed(2)));
@@ -1780,7 +1827,7 @@ battray.exe --dump-hid</pre>
         demoMouse.dataset.state = visualState;
         demoDock.dataset.edge = demoEdge.value;
         demoDock.dataset.style = demoStyle;
-        demoStatus.textContent = (state.charAt(0).toUpperCase() + state.slice(1)) + " · " + level + "% · " + (demoStyle.charAt(0).toUpperCase() + demoStyle.slice(1));
+        demoStatus.textContent = state.charAt(0).toUpperCase() + state.slice(1) + ", " + level + "%, " + demoStyle + " style.";
       }
       demoLevel.addEventListener("input", updateDemo);
       demoState.addEventListener("change", updateDemo);
@@ -1797,24 +1844,20 @@ battray.exe --dump-hid</pre>
       updateDemo();
 
       var demoRefresh = document.getElementById("demo-refresh");
-      var demoRefreshIcon = document.getElementById("demo-refresh-icon");
-      var demoRefreshLabel = document.getElementById("demo-refresh-label");
-      var refreshBusy = false;
       demoRefresh.addEventListener("click", function () {
-        if (refreshBusy) return;
-        refreshBusy = true;
-        demoRefreshLabel.textContent = "Polling...";
+        if (demoRefresh.disabled) return;
+        demoRefresh.disabled = true;
+        demoRefresh.textContent = "Polling";
         if (window.gsap && !reducedMotion) {
-          window.gsap.fromTo(demoRefreshIcon, { rotation: 0 }, { rotation: 360, duration: 0.78, ease: "power2.inOut" });
-          window.gsap.fromTo(segs, { opacity: 0.3 }, { opacity: 1, duration: 0.28, stagger: 0.018, clearProps: "opacity" });
+          window.gsap.fromTo(segs, { opacity: 0.3 }, { opacity: 1, duration: 0.24, stagger: 0.015, clearProps: "opacity" });
         }
         setTimeout(function () {
-          demoRefreshLabel.textContent = "Refresh";
-          refreshBusy = false;
-        }, 850);
+          demoRefresh.textContent = "Refresh";
+          demoRefresh.disabled = false;
+        }, 700);
       });
 
-      // 5. Complete Device Compatibility Catalogue (34 families)
+      // 5. All 34 device families
       var COMPAT_DEVICES = [
         { brand: "Razer", cat: "Mice", modes: ["2.4 GHz", "USB"], info: "Viper V2/V3 Pro, DeathAdder V2 X / V3 / V4 Pro, Basilisk V3 Pro / X HyperSpeed, Naga, Cobra Pro (1532)." },
         { brand: "Razer", cat: "Keyboards", modes: ["2.4 GHz", "USB"], info: "BlackWidow V3 Pro / Mini, DeathStalker V2 Pro / TKL (1532)." },
@@ -1847,8 +1890,8 @@ battray.exe --dump-hid</pre>
         { brand: "MCHOSE / XIBERIA / Dark Project", cat: "Headsets", modes: ["2.4 GHz"], info: "MCHOSE V9 / V9 Turbo / S9 / G9 / X9 (3837), XIBERIA K03S / K05S (36F9:C001), AULA A7Pro, Dark Project HS5 V2 (10D6:B011), Fractal Scape (36BC), ZhuAudio ZG4 (3654:5055)." },
         { brand: "Keychron / NuPhy / Wobkey", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Keychron Q/K Max, HE, M1-M7, G6 HE / TurboLink 8K (3434:D05A/D09D), NuPhy (19F5), Wobkey Rainy75 (320F:5088), 8BitDo Retro 87 (2DC8:2028/202E)." },
         { brand: "Akko / MonsGeek / SONiX", cat: "Keyboards", modes: ["2.4 GHz", "USB", "Bluetooth"], info: "Akko, MonsGeek, EPOMAKER (3151), AULA F75/F87, AJAZZ, CHERRY MX 3.0S/LP (046A), Lofree Flow2 (388D:0002), SONiX FF60." },
-        { brand: "Apple / Beats / Galaxy Buds / Nothing", cat: "Earbuds", modes: ["BLE Continuity", "Bluetooth"], info: "AirPods 1–4 / Pro / Max and Beats (passive BLE L/R/Case + charging), Samsung Galaxy Buds (RFCOMM), Nothing Ear / CMF Buds (NT Link), Apple Magic Mouse / Keyboard / Trackpad." },
-        { brand: "Generic BLE GATT & HID", cat: "System", modes: ["BLE GATT", "Bluetooth", "USB"], info: "Any Bluetooth LE device exposing Battery Service 0x180F / 0x2A19, Windows PnP battery property, or standard HID Battery Strength (06:20 / 85:64)." },
+        { brand: "Apple / Beats / Galaxy Buds / Nothing", cat: "Earbuds", modes: ["BLE Continuity", "Bluetooth"], info: "AirPods 1-4 / Pro / Max and Beats (passive BLE L/R/Case + charging), Samsung Galaxy Buds (RFCOMM), Nothing Ear / CMF Buds (NT Link), Apple Magic Mouse / Keyboard / Trackpad." },
+        { brand: "Generic BLE GATT and HID", cat: "System", modes: ["BLE GATT", "Bluetooth", "USB"], info: "Any Bluetooth LE device exposing Battery Service 0x180F / 0x2A19, Windows PnP battery property, or standard HID Battery Strength (06:20 / 85:64)." },
         { brand: "Laptop / UPS / Phone Link", cat: "System", modes: ["Internal", "USB", "Phone Link"], info: "Internal laptop batteries, USB HID UPS units (0x84/0x85), and Android via Windows Phone Link (optional in Settings)." }
       ];
 
@@ -1875,7 +1918,7 @@ battray.exe --dump-hid</pre>
           var msg = document.createElement("span");
           msg.textContent = "No direct match. Standard BLE GATT devices and custom-devices.ini profiles may still work.";
           var link = document.createElement("a");
-          link.className = "btn btn-white btn-sm";
+          link.className = "btn btn-sm";
           var raw = (compatSearch.value || "").trim();
           link.href = "https://github.com/MertBak/battray/issues/new?template=device_request.yml&title=" + encodeURIComponent("[Device]: " + raw);
           link.textContent = raw ? 'Request "' + raw + '"' : "Request device";
@@ -1899,7 +1942,7 @@ battray.exe --dump-hid</pre>
           var m = document.createElement("span");
           m.className = "compat-modes";
           m.setAttribute("role", "cell");
-          m.textContent = d.modes.join(" · ");
+          m.textContent = d.modes.join(", ");
           var info = document.createElement("span");
           info.className = "compat-info";
           info.setAttribute("role", "cell");
@@ -1923,18 +1966,18 @@ battray.exe --dump-hid</pre>
       });
       renderCompat();
 
-      // 6. Custom Device Recipes
+      // 6. Custom device recipes
       var RECIPES = {
         headset: {
-          title: "Multi-frame headset (match_offset, match_mask, match_value)",
+          title: "Multi-frame headset",
           code: "[ZhuAudio ZG4 Example]\nvid=0x3654\npid=0x5055\nusage_page=0xFF05\nusage=0x0001\nkind=headset\nconnection=2.4g\nmode=output_input\nreport_len=64\nrequest=cd ee 80 00 06 00 ff 08 02 fe 07 aa\nmatch_offset=9\nmatch_mask=0xFF\nmatch_value=0x07\nbattery_offset=10\nbattery_mask=0x7F\nbattery_max=100\ncharging_offset=10\ncharging_mask=0x80"
         },
         mouse: {
-          title: "Feature-report 2.4 GHz mouse",
+          title: "Feature-report mouse",
           code: "[My Wireless Mouse]\nvid=0x1234\npid=0x5678\nusage_page=0xFF02\nusage=0x0002\nkind=mouse\nconnection=2.4g\nmode=feature\nreport_len=64\nrequest=00 07 00 00\nreply_report_id=0x00\nbattery_offset=5\nbattery_mask=0x7F\nbattery_max=100\ncharging_offset=5\ncharging_mask=0x80"
         },
         keyboard: {
-          title: "Step keyboard (0–10 scale)",
+          title: "Step keyboard",
           code: "[My Wireless Keyboard]\nvid=0x1234\npid=0xABCD\nusage_page=0xFF00\nkind=keyboard\nconnection=2.4g\nmode=output_input\nrequest=06 04\nbattery_offset=3\nbattery_max=10"
         }
       };
@@ -1960,136 +2003,18 @@ battray.exe --dump-hid</pre>
 
       // 7. Copy buttons
       document.querySelectorAll("button[data-copy-target]").forEach(function (btn) {
-        var defaultLabel = btn.textContent;
+        var label = btn.textContent;
         btn.addEventListener("click", function () {
           var target = document.getElementById(btn.dataset.copyTarget);
           if (!target || !navigator.clipboard) return;
           navigator.clipboard.writeText(target.textContent).then(function () {
             btn.textContent = "Copied";
-            setTimeout(function () { btn.textContent = defaultLabel; }, 1400);
+            setTimeout(function () { btn.textContent = label; }, 1400);
           }).catch(function () {});
         });
       });
 
-      // 8. React Bits interactions (SpotlightCard, Magnet, DecryptedText, CountUp, ClickSpark)
-      if (!reducedMotion && canHover) {
-        document.querySelectorAll(".spotlight-card").forEach(function (card) {
-          card.addEventListener("pointermove", function (e) {
-            var r = card.getBoundingClientRect();
-            card.style.setProperty("--mx", (e.clientX - r.left).toFixed(1) + "px");
-            card.style.setProperty("--my", (e.clientY - r.top).toFixed(1) + "px");
-          });
-        });
-
-        document.querySelectorAll("[data-magnet]").forEach(function (el) {
-          el.style.transition = (el.style.transition ? el.style.transition + ", " : "") + "transform 0.28s cubic-bezier(0.16, 1, 0.3, 1)";
-          el.addEventListener("pointermove", function (e) {
-            var r = el.getBoundingClientRect();
-            var dx = Math.max(-6, Math.min(6, (e.clientX - (r.left + r.width / 2)) * 0.16));
-            var dy = Math.max(-6, Math.min(6, (e.clientY - (r.top + r.height / 2)) * 0.16));
-            el.style.transform = "translate(" + dx.toFixed(1) + "px, " + dy.toFixed(1) + "px)";
-          });
-          el.addEventListener("pointerleave", function () { el.style.transform = ""; });
-        });
-      }
-
-      if (!reducedMotion && "IntersectionObserver" in window) {
-        var glyphs = "0123456789ABCDEF/#";
-        var decObs = new IntersectionObserver(function (entries) {
-          entries.forEach(function (entry) {
-            if (!entry.isIntersecting) return;
-            var el = entry.target;
-            decObs.unobserve(el);
-            var target = el.textContent;
-            var start = performance.now();
-            function tick(now) {
-              var p = Math.min(1, (now - start) / 460);
-              var rev = Math.floor(p * target.length);
-              var out = "";
-              for (var i = 0; i < target.length; i++) {
-                var ch = target[i];
-                out += (i < rev || ch === " ") ? ch : glyphs[Math.floor(Math.random() * glyphs.length)];
-              }
-              el.textContent = p >= 1 ? target : out;
-              if (p < 1) requestAnimationFrame(tick);
-            }
-            requestAnimationFrame(tick);
-          });
-        }, { threshold: 0.35 });
-        document.querySelectorAll("[data-decrypt]").forEach(function (el) { decObs.observe(el); });
-
-        var countObs = new IntersectionObserver(function (entries) {
-          entries.forEach(function (entry) {
-            if (!entry.isIntersecting) return;
-            var el = entry.target;
-            countObs.unobserve(el);
-            var endVal = parseFloat(el.getAttribute("data-countup"));
-            var decimals = parseInt(el.getAttribute("data-decimals") || "0", 10);
-            if (!isFinite(endVal)) return;
-            var start = performance.now();
-            function tick(now) {
-              var t = Math.min(1, (now - start) / 1100);
-              var eased = 1 - Math.pow(1 - t, 3);
-              el.textContent = (endVal * eased).toFixed(decimals);
-              if (t < 1) requestAnimationFrame(tick);
-              else el.textContent = endVal.toFixed(decimals);
-            }
-            requestAnimationFrame(tick);
-          });
-        }, { threshold: 0.25 });
-        document.querySelectorAll("[data-countup]").forEach(function (el) { countObs.observe(el); });
-      }
-
-      var sparkCanvas = document.getElementById("click-spark");
-      if (!reducedMotion && sparkCanvas && sparkCanvas.getContext) {
-        var sctx = sparkCanvas.getContext("2d");
-        var sparks = [];
-        var sparkRaf = null;
-        function resizeSparks() {
-          sparkCanvas.width = window.innerWidth;
-          sparkCanvas.height = window.innerHeight;
-        }
-        window.addEventListener("resize", resizeSparks);
-        resizeSparks();
-        function drawSparks(now) {
-          sctx.clearRect(0, 0, sparkCanvas.width, sparkCanvas.height);
-          sparks = sparks.filter(function (sp) { return now - sp.t0 < sp.dur; });
-          for (var i = 0; i < sparks.length; i++) {
-            var sp = sparks[i];
-            var p = (now - sp.t0) / sp.dur;
-            var e = 1 - Math.pow(1 - p, 2);
-            var r1 = e * 26;
-            var r2 = r1 + (1 - p) * 9;
-            sctx.strokeStyle = sp.color;
-            sctx.globalAlpha = 1 - p;
-            sctx.lineWidth = 2 * (1 - p * 0.5);
-            sctx.lineCap = "round";
-            sctx.beginPath();
-            sctx.moveTo(sp.x + Math.cos(sp.a) * r1, sp.y + Math.sin(sp.a) * r1);
-            sctx.lineTo(sp.x + Math.cos(sp.a) * r2, sp.y + Math.sin(sp.a) * r2);
-            sctx.stroke();
-          }
-          sctx.globalAlpha = 1;
-          sparkRaf = sparks.length ? requestAnimationFrame(drawSparks) : null;
-        }
-        document.addEventListener("click", function (e) {
-          if (!e.target.closest("a.btn, button, .top-ribbon-btn")) return;
-          var now = performance.now();
-          for (var i = 0; i < 8; i++) {
-            sparks.push({
-              x: e.clientX,
-              y: e.clientY,
-              a: (Math.PI * 2 * i) / 8 + (Math.random() * 0.25 - 0.125),
-              t0: now,
-              dur: 360,
-              color: i % 2 === 0 ? "#e8501a" : "#f5f4f0"
-            });
-          }
-          if (!sparkRaf) sparkRaf = requestAnimationFrame(drawSparks);
-        });
-      }
-
-      // 9. Live GitHub release hydration
+      // 8. Live GitHub release metadata hydration
       fetch("https://api.github.com/repos/MertBak/battray/releases/latest")
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (rel) {
@@ -2102,7 +2027,7 @@ battray.exe --dump-hid</pre>
           if (releaseLink && rel.html_url) releaseLink.href = rel.html_url;
           var binary = (rel.assets || []).find(function (a) { return a.name === "battray.exe"; });
           if (binary && isFinite(binary.size) && binary.size > 0) {
-            document.getElementById("binary-size").textContent = Math.round(binary.size / 1024).toLocaleString("en-US") + " KiB";
+            document.getElementById("binary-size").innerHTML = Math.round(binary.size / 1024).toLocaleString("en-US") + '<span class="u">KiB</span>';
           }
           var zipAsset = (rel.assets || []).find(function (a) { return a.name && a.name.endsWith(".zip"); });
           var zipLink = document.getElementById("dl-zip");
@@ -2114,474 +2039,25 @@ battray.exe --dump-hid</pre>
         })
         .catch(function () {});
 
-      // 11. Authentic React Bits NeonLogo (WebGL2 thermal heat-map shader)
-      (function initNeonLogo() {
-        var container = document.getElementById("battray-neon-logo");
-        var canvas = document.getElementById("neon-logo-canvas");
-        if (!container || !canvas) return;
-        var gl = canvas.getContext("webgl2", {
-          alpha: true,
-          premultipliedAlpha: true,
-          antialias: false,
-          depth: false,
-          stencil: false,
-          powerPreference: "default"
-        });
-        if (!gl) return;
-
-        var FLOOR = 34;
-        var MAX_RENDER_DIM = 2400;
-        var GROW_SECONDS = 0.9;
-        var FLARE_LEAD = 1.0;
-        var FLARE_HOLD = 0.95;
-        var FLARE_SECONDS = 2.2;
-        var s = {
-          text: "BatTray",
-          fontFamily: '"Barlow Condensed", "IBM Plex Sans", sans-serif',
-          fontWeight: 700,
-          scale: 0.86,
-          baseColor: "#e8501a",
-          colors: ["#fff6eb", "#ffd166", "#ff8c38", "#e8501a", "#c92a2a", "#8b2fc9", "#3730a3", "#14132b"],
-          heat: 0.58,
-          radius: 1.55,
-          softness: 0.28,
-          swell: 0.14,
-          idle: reducedMotion ? "lit" : "drift",
-          speed: 1.8,
-          igniteOnClick: true,
-          interactive: true,
-          intro: !reducedMotion,
-          opacity: 1
-        };
-
-        var VERTEX = "#version 300 es\nvoid main() {\n  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n}";
-        var FRAGMENT = "#version 300 es\nprecision highp float;\nuniform sampler2D uField;\nuniform sampler2D uPalette;\nuniform vec2 uRes;\nuniform vec3 uBase;\nuniform float uGain;\nuniform float uGrow;\nuniform vec3 uHand;\nuniform vec3 uRadii;\nuniform float uCool;\nuniform float uSwell;\nuniform float uLit;\nuniform vec4 uFlare;\nuniform float uFlareWidth;\nuniform float uOpacity;\nout vec4 outColor;\nvoid main() {\n  vec2 frag = gl_FragCoord.xy;\n  float f = min(texture(uField, frag / uRes).r * uGain, 1.0) * uGrow;\n  vec2 dv = frag - uHand.xy;\n  float d2 = dot(dv, dv);\n  float on = uHand.z;\n  float m = uLit;\n  if (on > 0.002) {\n    f = min(f * (1.0 + uSwell * on * exp(-d2 / (uRadii.z * uRadii.z))), 1.0);\n    float r = sqrt(d2) / uRadii.x;\n    float k = r < 0.45 ? mix(1.0, 0.6, r / 0.45) : mix(0.6, 0.0, clamp((r - 0.45) / 0.55, 0.0, 1.0));\n    f *= 1.0 - uCool * on * k;\n    float t = clamp(1.0 - d2 / (uRadii.y * uRadii.y), 0.0, 1.0);\n    m = max(m, on * t * t * (3.0 - 2.0 * t));\n  }\n  if (uFlare.z > 0.0) {\n    float fd = length(frag - uFlare.xy);\n    float lead = clamp((uFlare.z - fd) / uFlareWidth + 0.5, 0.0, 1.0);\n    float trail = clamp((uFlare.w - fd) / uFlareWidth + 0.5, 0.0, 1.0);\n    lead = lead * lead * (3.0 - 2.0 * lead);\n    trail = trail * trail * (3.0 - 2.0 * trail);\n    m = max(m, lead * (1.0 - trail));\n  }\n  vec4 heat = texture(uPalette, vec2((f * 255.0 + 0.5) / 256.0, 0.5));\n  float grey = clamp((f * 255.0 - 70.0) / 45.0, 0.0, 1.0);\n  vec3 rgb = mix(uBase, heat.rgb, m);\n  float alpha = mix(grey, heat.a, m) * uOpacity;\n  outColor = vec4(rgb * alpha, alpha);\n}";
-
-        var UNIFORMS = ["uField", "uPalette", "uRes", "uBase", "uGain", "uGrow", "uHand", "uRadii", "uCool", "uSwell", "uLit", "uFlare", "uFlareWidth", "uOpacity"];
-        function clamp(v, mn, mx) { return Math.min(mx, Math.max(mn, v)); }
-        function compile(type, src) {
-          var sh = gl.createShader(type);
-          if (!sh) return null;
-          gl.shaderSource(sh, src);
-          gl.compileShader(sh);
-          return sh;
-        }
-        var vs = compile(gl.VERTEX_SHADER, VERTEX);
-        var fs = compile(gl.FRAGMENT_SHADER, FRAGMENT);
-        var program = vs && fs ? gl.createProgram() : null;
-        if (!vs || !fs || !program) return;
-        gl.attachShader(program, vs);
-        gl.attachShader(program, fs);
-        gl.linkProgram(program);
-        var linked = gl.getProgramParameter(program, gl.LINK_STATUS);
-        gl.deleteShader(vs);
-        gl.deleteShader(fs);
-        if (!linked) { gl.deleteProgram(program); return; }
-
-        var u = {};
-        UNIFORMS.forEach(function (name) { u[name] = gl.getUniformLocation(program, name); });
-
-        function makeTex() {
-          var tex = gl.createTexture();
-          gl.bindTexture(gl.TEXTURE_2D, tex);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
-          return tex;
-        }
-
-        var vao = gl.createVertexArray();
-        var fieldTex = makeTex();
-        var paletteTex = makeTex();
-        var fieldCanvas = document.createElement("canvas");
-        var probe = document.createElement("canvas");
-        probe.width = 1; probe.height = 1;
-        var pctx = probe.getContext("2d", { willReadFrequently: true });
-
-        function toRgb(hex, fb) {
-          if (!pctx || !hex) return fb;
-          pctx.clearRect(0, 0, 1, 1);
-          pctx.fillStyle = "#000000";
-          pctx.fillStyle = hex;
-          pctx.fillRect(0, 0, 1, 1);
-          var d = pctx.getImageData(0, 0, 1, 1).data;
-          return [d[0], d[1], d[2]];
-        }
-
-        function uploadPalette() {
-          var stops = s.colors.map(function (c) { return toRgb(c, [255, 255, 255]); });
-          var table = new Uint8Array(256 * 4);
-          for (var i = FLOOR; i < 256; i++) {
-            var x = ((i - FLOOR) / (255 - FLOOR)) * (stops.length - 1);
-            var k = Math.min(stops.length - 2, Math.floor(x));
-            var f = x - k;
-            for (var c = 0; c < 3; c++) table[i * 4 + c] = Math.round(stops[k][c] + (stops[k + 1][c] - stops[k][c]) * f);
-            table[i * 4 + 3] = Math.round(255 * clamp((i - FLOOR) / 26, 0, 1));
-          }
-          gl.bindTexture(gl.TEXTURE_2D, paletteTex);
-          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, table);
-        }
-
-        function measureTextBox(ctx, text, font) {
-          ctx.font = font;
-          var m = ctx.measureText(text);
-          var left = m.actualBoundingBoxLeft || 0;
-          var right = m.actualBoundingBoxRight || m.width;
-          var ascent = m.actualBoundingBoxAscent || 72;
-          var descent = m.actualBoundingBoxDescent || 0;
-          return { left: left, right: right, ascent: ascent, descent: descent, width: left + right, height: ascent + descent };
-        }
-
-        function estimateStroke(paint, width, height, box) {
-          var sc = Math.min(1, 220 / Math.max(box[2], box[3], 1));
-          var w = Math.max(2, Math.round(width * sc));
-          var h = Math.max(2, Math.round(height * sc));
-          var c = document.createElement("canvas");
-          c.width = w; c.height = h;
-          var ctx = c.getContext("2d", { willReadFrequently: true });
-          if (!ctx) return 0;
-          ctx.setTransform(sc, 0, 0, sc, 0, 0);
-          paint(ctx, 0);
-          var data = ctx.getImageData(0, 0, w, h).data;
-          var far = 1e6;
-          var dist = new Float32Array(w * h);
-          for (var i = 0; i < w * h; i++) dist[i] = data[i * 4 + 3] > 127 ? far : 0;
-          var d2 = Math.SQRT2;
-          for (var y = 0; y < h; y++) {
-            for (var x = 0; x < w; x++) {
-              var idx = y * w + x;
-              if (!dist[idx]) continue;
-              var v = dist[idx];
-              if (x > 0) v = Math.min(v, dist[idx - 1] + 1);
-              if (y > 0) {
-                v = Math.min(v, dist[idx - w] + 1);
-                if (x > 0) v = Math.min(v, dist[idx - w - 1] + d2);
-                if (x < w - 1) v = Math.min(v, dist[idx - w + 1] + d2);
-              }
-              dist[idx] = v;
-            }
-          }
-          for (var y2 = h - 1; y2 >= 0; y2--) {
-            for (var x2 = w - 1; x2 >= 0; x2--) {
-              var idx2 = y2 * w + x2;
-              if (!dist[idx2]) continue;
-              var v2 = dist[idx2];
-              if (x2 < w - 1) v2 = Math.min(v2, dist[idx2 + 1] + 1);
-              if (y2 < h - 1) {
-                v2 = Math.min(v2, dist[idx2 + w] + 1);
-                if (x2 < w - 1) v2 = Math.min(v2, dist[idx2 + w + 1] + d2);
-                if (x2 > 0) v2 = Math.min(v2, dist[idx2 + w - 1] + d2);
-              }
-              dist[idx2] = v2;
-            }
-          }
-          var inside = [];
-          for (var j = 0; j < w * h; j++) if (dist[j] > 0 && dist[j] < far) inside.push(dist[j]);
-          if (!inside.length) return 0;
-          inside.sort(function (a, b) { return a - b; });
-          return (2 * inside[Math.floor(inside.length * 0.92)]) / sc;
-        }
-
-        function measureGain(c) {
-          var pr = document.createElement("canvas");
-          var sc = Math.min(1, 320 / Math.max(c.width, c.height));
-          pr.width = Math.max(1, Math.round(c.width * sc));
-          pr.height = Math.max(1, Math.round(c.height * sc));
-          var ctx = pr.getContext("2d", { willReadFrequently: true });
-          if (!ctx) return 1;
-          ctx.drawImage(c, 0, 0, pr.width, pr.height);
-          var d = ctx.getImageData(0, 0, pr.width, pr.height).data;
-          var peak = 0;
-          for (var i = 0; i < d.length; i += 4) if (d[i] > peak) peak = d[i];
-          return peak > 0 ? clamp(235 / peak, 1, 4) : 1;
-        }
-
-        var state = {
-          width: 1, height: 1, ratio: 1, fieldKey: "",
-          base: toRgb(s.baseColor, [232, 80, 26]).map(function (v) { return v / 255; }),
-          gain: 1, unit: 1, box: [0, 0, 0, 0],
-          grow: s.intro ? 0 : 1, growing: s.intro,
-          pointer: { x: 0, y: 0, inside: false },
-          hand: { x: 0, y: 0, tx: 0, ty: 0, power: 0, placed: false },
-          drift: 0, release: 1, anchor: null, flare: null
-        };
-        var raf = 0, last = 0, visible = true, fontReady = false;
-
-        function syncField() {
-          if (!fontReady) return;
-          var key = canvas.width + "x" + canvas.height;
-          if (key === state.fieldKey) return;
-          state.fieldKey = key;
-          var w = canvas.width, h = canvas.height;
-          fieldCanvas.width = w; fieldCanvas.height = h;
-          var ctx = fieldCanvas.getContext("2d");
-          if (!ctx) return;
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-          ctx.shadowColor = "transparent";
-          ctx.fillStyle = "#000";
-          ctx.fillRect(0, 0, w, h);
-          var boxW = w * s.scale, boxH = h * s.scale;
-          var cx = w / 2, cy = h / 2;
-          var baseFont = s.fontWeight + " 100px " + s.fontFamily;
-          var m = measureTextBox(ctx, s.text, baseFont);
-          var k = Math.min(boxW / Math.max(m.width, 1), boxH / Math.max(m.height, 1));
-          var font = s.fontWeight + " " + (100 * k) + "px " + s.fontFamily;
-          var drawW = m.width * k, drawH = m.height * k;
-          var tx = cx - drawW / 2 + m.left * k;
-          var ty = cy + ((m.ascent - m.descent) / 2) * k;
-          function paint(target, offset) {
-            target.font = font;
-            target.textAlign = "left";
-            target.textBaseline = "alphabetic";
-            target.fillStyle = "#fff";
-            target.fillText(s.text, tx - offset, ty);
-          }
-          var box = [cx, cy, drawW, drawH];
-          var unit = Math.sqrt(Math.max(drawW * drawH, 1)) / 139;
-          var stroke = estimateStroke(paint, w, h, box);
-          var blurUnit = stroke > 0 ? Math.min(unit, stroke / 17) : unit;
-          var offset = w * 3 + 64;
-          ctx.shadowColor = "#fff";
-          ctx.shadowBlur = (6 + s.softness * 16) * blurUnit;
-          ctx.shadowOffsetX = offset;
-          ctx.shadowOffsetY = 0;
-          paint(ctx, offset);
-          paint(ctx, offset);
-          ctx.shadowColor = "transparent";
-          state.unit = unit;
-          state.box = box;
-          state.gain = measureGain(fieldCanvas);
-          gl.bindTexture(gl.TEXTURE_2D, fieldTex);
-          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, fieldCanvas);
-          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-          container.classList.add("is-webgl");
-        }
-
-        function render() {
-          syncField();
-          if (!fontReady) return;
-          var r = state.ratio, unit = state.unit, hand = state.hand;
-          gl.viewport(0, 0, canvas.width, canvas.height);
-          gl.disable(gl.BLEND);
-          gl.clearColor(0, 0, 0, 0);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          gl.useProgram(program);
-          gl.bindVertexArray(vao);
-          gl.activeTexture(gl.TEXTURE0);
-          gl.bindTexture(gl.TEXTURE_2D, fieldTex);
-          gl.activeTexture(gl.TEXTURE1);
-          gl.bindTexture(gl.TEXTURE_2D, paletteTex);
-          gl.uniform1i(u.uField, 0);
-          gl.uniform1i(u.uPalette, 1);
-          gl.uniform2f(u.uRes, canvas.width, canvas.height);
-          gl.uniform3f(u.uBase, state.base[0], state.base[1], state.base[2]);
-          gl.uniform1f(u.uGain, state.gain);
-          var g = state.grow;
-          gl.uniform1f(u.uGrow, g * g * (3 - 2 * g));
-          gl.uniform3f(u.uHand, hand.x * r, canvas.height - hand.y * r, hand.power);
-          gl.uniform3f(u.uRadii, (60 + s.heat * 50) * unit * s.radius, (95 + s.heat * 55) * unit * s.radius, 62 * unit * s.radius);
-          gl.uniform1f(u.uCool, 0.35 + s.heat * 0.55);
-          gl.uniform1f(u.uSwell, 0.75 * s.swell);
-          gl.uniform1f(u.uLit, s.idle === "lit" ? 1 : 0);
-          var flare = state.flare;
-          var fw = 70 * unit;
-          if (flare) {
-            var bx = state.box[0], by = state.box[1], bw = state.box[2], bh = state.box[3];
-            var fx = flare.x * r, fy = flare.y * r;
-            var reach = Math.max(
-              Math.hypot(fx - (bx - bw / 2), fy - (by - bh / 2)),
-              Math.hypot(fx - (bx + bw / 2), fy - (by - bh / 2)),
-              Math.hypot(fx - (bx - bw / 2), fy - (by + bh / 2)),
-              Math.hypot(fx - (bx + bw / 2), fy - (by + bh / 2))
-            ) + fw * 1.5;
-            var lead = clamp(flare.age / FLARE_LEAD, 0, 1);
-            var trail = clamp((flare.age - FLARE_HOLD) / (FLARE_SECONDS - FLARE_HOLD), 0, 1);
-            var leadFront = reach * (1 - (1 - lead) * (1 - lead)) - fw;
-            var trailFront = trail > 0 ? reach * trail * trail * (3 - 2 * trail) - fw : -1e6;
-            gl.uniform4f(u.uFlare, fx, canvas.height - fy, Math.max(leadFront, 0.001), trailFront);
-          } else {
-            gl.uniform4f(u.uFlare, 0, 0, 0, 0);
-          }
-          gl.uniform1f(u.uFlareWidth, fw);
-          gl.uniform1f(u.uOpacity, s.opacity);
-          gl.drawArrays(gl.TRIANGLES, 0, 3);
-          gl.bindVertexArray(null);
-        }
-
-        function resize() {
-          var w = Math.max(1, container.clientWidth);
-          var h = Math.max(1, container.clientHeight);
-          var base = Math.min(window.devicePixelRatio || 1, 2);
-          var longest = Math.max(w, h) * base;
-          var ratio = longest > MAX_RENDER_DIM ? (base * MAX_RENDER_DIM) / longest : base;
-          var pw = Math.max(1, Math.round(w * ratio));
-          var ph = Math.max(1, Math.round(h * ratio));
-          if (canvas.width !== pw || canvas.height !== ph) {
-            canvas.width = pw; canvas.height = ph;
-          }
-          state.width = w; state.height = h; state.ratio = ph / h;
-          render();
-        }
-
-        function frame(now) {
-          raf = 0;
-          if (!visible || document.hidden) return;
-          var dt = last ? Math.min(0.05, (now - last) / 1000) : 0;
-          last = now;
-          if (state.growing) {
-            state.grow = Math.min(1, state.grow + dt / GROW_SECONDS);
-            if (state.grow >= 1) state.growing = false;
-          }
-          var hand = state.hand;
-          var hovering = s.interactive && state.pointer.inside;
-          var drifting = !hovering && s.idle === "drift" && !reducedMotion && fontReady;
-          var want = 0;
-          if (hovering) {
-            hand.tx = state.pointer.x; hand.ty = state.pointer.y;
-            state.anchor = { x: hand.x, y: hand.y };
-            state.release = 0;
-            want = 1;
-          } else if (drifting) {
-            state.drift += dt * s.speed;
-            state.release = Math.min(1, state.release + dt / 1.4);
-            var bx = state.box[0], by = state.box[1], bw = state.box[2], bh = state.box[3];
-            var rr = state.ratio || 1;
-            var t = state.drift;
-            var sx = (bx + Math.sin(t * 0.53) * bw * 0.42 + Math.sin(t * 1.31 + 1.7) * bw * 0.06) / rr;
-            var sy = (by + Math.sin(t * 0.79 + 0.6) * bh * 0.32) / rr;
-            var blend = state.release * state.release * (3 - 2 * state.release);
-            var from = state.anchor || { x: sx, y: sy };
-            hand.tx = from.x + (sx - from.x) * blend;
-            hand.ty = from.y + (sy - from.y) * blend;
-            want = state.grow;
-          }
-          if (!hand.placed && want) { hand.x = hand.tx; hand.y = hand.ty; hand.placed = true; }
-          var follow = 1 - Math.pow(0.002, dt);
-          hand.x += (hand.tx - hand.x) * follow;
-          hand.y += (hand.ty - hand.y) * follow;
-          hand.power += (want - hand.power) * (1 - Math.pow(0.01, dt));
-          if (!want && hand.power < 0.004) { hand.power = 0; hand.placed = false; }
-          if (state.flare) {
-            state.flare.age += dt;
-            if (state.flare.age >= FLARE_SECONDS) state.flare = null;
-          }
-          render();
-          if (state.growing || Math.abs(want - hand.power) > 0.004 || Math.abs(hand.tx - hand.x) > 0.05 || Math.abs(hand.ty - hand.y) > 0.05 || state.flare || drifting) {
-            raf = requestAnimationFrame(frame);
-          } else {
-            last = 0;
-          }
-        }
-
-        function wake() {
-          if (!raf && visible && !document.hidden && fontReady) raf = requestAnimationFrame(frame);
-        }
-
-        function locate(e) {
-          var rect = container.getBoundingClientRect();
-          var x = e.clientX - rect.left, y = e.clientY - rect.top;
-          return { x: x, y: y, inside: x >= 0 && y >= 0 && x <= rect.width && y <= rect.height };
-        }
-
-        window.addEventListener("pointermove", function (e) {
-          var pt = locate(e);
-          state.pointer.x = pt.x; state.pointer.y = pt.y; state.pointer.inside = pt.inside;
-          wake();
-        }, { passive: true });
-        container.addEventListener("pointerdown", function (e) {
-          if (!s.interactive || !s.igniteOnClick || e.button !== 0 || reducedMotion) return;
-          var pt = locate(e);
-          if (!pt.inside) return;
-          state.flare = { x: pt.x, y: pt.y, age: 0 };
-          wake();
-        });
-        document.documentElement.addEventListener("pointerleave", function () { state.pointer.inside = false; wake(); });
-        document.addEventListener("visibilitychange", function () { last = 0; wake(); });
-        if ("ResizeObserver" in window) new ResizeObserver(resize).observe(container);
-        if ("IntersectionObserver" in window) {
-          new IntersectionObserver(function (entries) {
-            visible = entries.some(function (en) { return en.isIntersecting; });
-            if (visible) { last = 0; wake(); }
-          }).observe(container);
-        }
-
-        uploadPalette();
-        var fontPromise = (document.fonts && document.fonts.load)
-          ? document.fonts.load('700 100px "Barlow Condensed"', "BatTray").catch(function () {})
-          : Promise.resolve();
-        fontPromise.then(function () {
-          fontReady = true;
-          resize();
-          wake();
-        });
-      })();
-
-      // 10. GSAP 3 + ScrollTrigger choreography
+      // 9. GSAP 3 + ScrollTrigger calm row reveals
       window.addEventListener("load", function () {
-        if (!window.gsap || !window.ScrollTrigger) return;
+        if (!window.gsap || !window.ScrollTrigger || reducedMotion) return;
         var gsap = window.gsap;
         var ScrollTrigger = window.ScrollTrigger;
         gsap.registerPlugin(ScrollTrigger);
-
-        var mm = gsap.matchMedia();
-        mm.add({
-          isDesktop: "(min-width: 901px)",
-          reduceMotion: "(prefers-reduced-motion: reduce)"
-        }, function (ctx) {
-          if (ctx.conditions.reduceMotion) return;
-
-          gsap.from(".hero-anim", {
-            y: 22,
-            opacity: 0,
-            duration: 0.72,
-            stagger: 0.09,
-            ease: "power3.out",
-            clearProps: "transform,opacity"
-          });
-
-          gsap.from("#hero-showcase", {
-            y: 34,
-            opacity: 0.85,
-            duration: 0.85,
-            delay: 0.25,
-            ease: "power3.out",
-            clearProps: "transform,opacity"
-          });
-
-          if (ctx.conditions.isDesktop) {
-            gsap.to("#hero-rays", {
-              rotation: 6,
-              scale: 1.05,
-              ease: "none",
-              scrollTrigger: {
-                trigger: ".hero",
-                start: "top top",
-                end: "bottom top",
-                scrub: 0.8
-              }
+        ScrollTrigger.batch(".reveal-row", {
+          start: "top 88%",
+          once: true,
+          onEnter: function (batch) {
+            gsap.from(batch, {
+              y: 14,
+              opacity: 0,
+              duration: 0.5,
+              stagger: 0.06,
+              ease: "power2.out",
+              clearProps: "transform,opacity"
             });
           }
-
-          ScrollTrigger.batch(".reveal-card", {
-            start: "top 88%",
-            once: true,
-            onEnter: function (batch) {
-              gsap.from(batch, {
-                y: 24,
-                opacity: 0,
-                duration: 0.6,
-                stagger: 0.08,
-                ease: "power2.out",
-                clearProps: "transform,opacity"
-              });
-            }
-          });
         });
       });
     })();
