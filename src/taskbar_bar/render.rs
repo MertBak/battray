@@ -1,5 +1,5 @@
 use super::*;
-use windows_sys::Win32::Graphics::Gdi::{GdiFlush, HBITMAP, HGDIOBJ};
+use windows_sys::Win32::Graphics::Gdi::{FW_BOLD, GdiFlush, HBITMAP, HGDIOBJ};
 
 struct DibSurface {
     screen_dc: HDC,
@@ -425,7 +425,7 @@ impl Canvas {
         for y in 0..mask_h {
             for x in 0..mask_w {
                 let off = ((y * mask_w + x) * 4) as usize;
-                // Average luminance of white-on-black GDI output gives smooth alpha coverage
+                // The coverage mask is grayscale, so any color channel works.
                 let lum = mask_bgra[off + 1] as u32;
                 if lum > 0 {
                     let a = ((lum * op + 127) / 255) as u8;
@@ -436,9 +436,16 @@ impl Canvas {
     }
 }
 
-/// Render GDI drawing commands in white-on-black into a temporary top-down DIB and return BGRA bytes.
-/// Used to extract clean anti-aliased alpha masks for Segoe UI text and crisp 2x-supersampled vector icons!
-unsafe fn render_gdi_mask<F: FnOnce(HDC, i32, i32)>(w: i32, h: i32, draw: F) -> Vec<u8> {
+// GDI's shape primitives have binary coverage. Small text also loses detail
+// when hinted at the final size. Sample both above the monitor's native grid
+// and composite a single coverage value per pixel on the transparent taskbar.
+const ICON_SAMPLES: i32 = 8;
+const TEXT_SAMPLES: i32 = 4;
+
+fn render_gdi_mask<const N: i32>(w: i32, h: i32, draw: impl FnOnce(HDC, i32, i32)) -> Vec<u8> {
+    let (Some(w), Some(h)) = (w.checked_mul(N), h.checked_mul(N)) else {
+        return Vec::new();
+    };
     let Some(mut surface) = DibSurface::new(w, h) else {
         return Vec::new();
     };
@@ -451,31 +458,35 @@ unsafe fn render_gdi_mask<F: FnOnce(HDC, i32, i32)>(w: i32, h: i32, draw: F) -> 
     if unsafe { GdiFlush() } == 0 {
         return Vec::new();
     }
-    surface.pixels().to_vec()
+    downsample_mask::<N>(surface.pixels(), w, h)
 }
 
-pub(super) fn downsample_2x(src: &[u8], w2: i32, h2: i32) -> Vec<u8> {
-    if w2 < 2 || h2 < 2 {
+pub(super) fn downsample_mask<const N: i32>(src: &[u8], src_w: i32, src_h: i32) -> Vec<u8> {
+    if N <= 0 || src_w < N || src_h < N {
         return Vec::new();
     }
-    let needed = (w2 as usize).saturating_mul(h2 as usize).saturating_mul(4);
+    let needed = (src_w as usize)
+        .saturating_mul(src_h as usize)
+        .saturating_mul(4);
     if src.len() < needed {
         return Vec::new();
     }
-    let w = w2 / 2;
-    let h = h2 / 2;
-    let mut dst = vec![0u8; (w * h * 4) as usize];
+    let w = (src_w / N) as usize;
+    let h = (src_h / N) as usize;
+    let n = N as usize;
+    let area = (N * N) as u32;
+    let mut dst = vec![0u8; w * h * 4];
     for y in 0..h {
         for x in 0..w {
             let mut sum = 0u32;
-            for dy in 0..2 {
-                for dx in 0..2 {
-                    let off = (((y * 2 + dy) * w2 + (x * 2 + dx)) * 4) as usize;
+            for dy in 0..n {
+                for dx in 0..n {
+                    let off = ((y * n + dy) * src_w as usize + x * n + dx) * 4;
                     sum += src[off + 1] as u32;
                 }
             }
-            let avg = (sum / 4) as u8;
-            let doff = ((y * w + x) * 4) as usize;
+            let avg = ((sum + area / 2) / area) as u8;
+            let doff = (y * w + x) * 4;
             dst[doff] = avg;
             dst[doff + 1] = avg;
             dst[doff + 2] = avg;
@@ -485,13 +496,11 @@ pub(super) fn downsample_2x(src: &[u8], w2: i32, h2: i32) -> Vec<u8> {
     dst
 }
 
-/// Render a 2x-supersampled crisp vector device icon (Mouse / Headset / Earbuds / Gamepad / etc.)
+/// Render the device silhouette at the requested monitor pixel size.
 fn render_icon_mask(icon_px: i32, kind: DeviceKind, dev_name: &str) -> Vec<u8> {
-    let w2 = icon_px * 2;
-    let h2 = icon_px * 2;
     let is_earbuds = crate::rustyfiles_sync::is_earbuds_name(dev_name, kind);
-    let raw2 = unsafe {
-        render_gdi_mask(w2, h2, |hdc, w, h| {
+    unsafe {
+        render_gdi_mask::<ICON_SAMPLES>(icon_px, icon_px, |hdc, w, h| {
             let cx = w / 2;
             let cy = h / 2;
             let s = |v: i32| ((v as f32) * (w as f32) / 36.0).round() as i32;
@@ -659,8 +668,7 @@ fn render_icon_mask(icon_px: i32, kind: DeviceKind, dev_name: &str) -> Vec<u8> {
             DeleteObject(pen);
             DeleteObject(fill);
         })
-    };
-    downsample_2x(&raw2, w2, h2)
+    }
 }
 
 pub(super) fn render_text_mask(
@@ -675,9 +683,12 @@ pub(super) fn render_text_mask(
     let text_w = to_wide(text);
     let len = (text_w.len() - 1) as i32;
     unsafe {
-        render_gdi_mask(w, h, |hdc, cw, ch| {
+        render_gdi_mask::<TEXT_SAMPLES>(w, h, |hdc, cw, ch| {
+            let font_px = font_px * TEXT_SAMPLES;
+            // Preserve the weight of the small percentage labels after filtering.
+            let weight = if fit_number { FW_BOLD } else { FW_SEMIBOLD };
             let create =
-                |px| crate::font::create(face, px, FW_SEMIBOLD as i32, ANTIALIASED_QUALITY as u32);
+                |px| crate::font::create(face, px, weight as i32, ANTIALIASED_QUALITY as u32);
             let mut font = create(font_px);
             let old_f = SelectObject(hdc, font);
             let mut width: SIZE = zeroed();
@@ -728,7 +739,7 @@ pub(super) fn measure_text_width(text: &str, font_px: i32, face: &str) -> i32 {
         }
         let font = crate::font::create(
             face,
-            font_px,
+            font_px * TEXT_SAMPLES,
             FW_SEMIBOLD as i32,
             ANTIALIASED_QUALITY as u32,
         );
@@ -743,7 +754,7 @@ pub(super) fn measure_text_width(text: &str, font_px: i32, face: &str) -> i32 {
         DeleteObject(font);
         DeleteDC(dc);
         if ok {
-            size.cx
+            (size.cx + TEXT_SAMPLES - 1) / TEXT_SAMPLES
         } else {
             text.chars().count() as i32 * font_px
         }
@@ -1496,7 +1507,7 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
 
         let icon_x = r.left + s(if compact { 6 } else { 7 });
         let bottom_reserve = if compact { 0 } else { s(4) };
-        let icon_y = r.top + (r.bottom - r.top - bottom_reserve - icon_sz) / 2;
+        let icon_y = r.top + (r.bottom - r.top - bottom_reserve - icon_sz + 1) / 2;
         let icon_mask = render_icon_mask(icon_sz, dev.kind, &dev.name);
         let (ir, ig, ib, ia) = palette.icon_rgba;
         canvas.blit_mask_rect(&icon_mask, icon_sz, icon_sz, icon_x, icon_y, ir, ig, ib, ia);
@@ -1505,7 +1516,8 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
         let txt_w = (r.right - s(if compact { 4 } else { 6 }) - txt_x).max(s(22));
         let txt_h = (r.bottom - r.top - if compact { s(2) } else { s(5) }).max(s(14));
         let txt_mask = render_text_mask(txt_w, txt_h, font_px, &label, false, &state.ui_font, true);
-        canvas.blit_mask_rect(&txt_mask, txt_w, txt_h, txt_x, r.top + s(1), tr, tg, tb, ta);
+        let txt_y = r.top + if compact { s(1) } else { 0 };
+        canvas.blit_mask_rect(&txt_mask, txt_w, txt_h, txt_x, txt_y, tr, tg, tb, ta);
 
         if style == TaskbarStyle::Full {
             let bar_y1 = (r.bottom
@@ -1706,6 +1718,30 @@ pub(crate) fn brand_color_rgb(name: &str, light: bool) -> Option<(u8, u8, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coverage_is_rounded_once_and_stays_grayscale() {
+        let mut mask = [0u8; 8 * 4 * 4];
+        for pixel in mask.chunks_exact_mut(4).take(4) {
+            pixel[..3].fill(255);
+        }
+        assert_eq!(
+            downsample_mask::<4>(&mask, 8, 4),
+            [64, 64, 64, 255, 0, 0, 0, 255]
+        );
+    }
+
+    #[test]
+    fn small_icons_keep_smooth_edges_at_both_taskbar_dpis() {
+        for size in [16, 17, 21] {
+            for kind in [DeviceKind::Mouse, DeviceKind::Headset, DeviceKind::Phone] {
+                let mask = render_icon_mask(size, kind, "");
+                assert_eq!(mask.len(), (size * size * 4) as usize);
+                let coverage: HashSet<_> = mask.chunks_exact(4).map(|px| px[1]).collect();
+                assert!(coverage.len() > 5, "{kind:?} at {size}px");
+            }
+        }
+    }
 
     #[test]
     fn brand_colors_and_ring_arc_render() {
