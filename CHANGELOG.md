@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.27.1] - 2026-12-27
+
+### Fixed
+- **Razer Barracuda X (2022) `1532:0552` Reliability & Diagnostics:** Added a 20 ms post-handshake settle delay, local `E3` link probe with `E1 01` retry, CRC-16/XMODEM framing fallback on report ID `0x01`, `06 31` (`GET_BATTERY` voltage mV) fallback when `08 21` percentage is unavailable, and sanitized `Barracuda` protocol summaries in `--diagnostics` (`src/providers/razer.rs`).
+
 ## [2.27.0] - 2026-12-27
 
 ### Added
