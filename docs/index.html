@@ -472,8 +472,45 @@
     .hero {
       position: relative;
       overflow: hidden;
-      padding: 72px 0 0;
+      padding: 28px 0 0;
       background: var(--bg);
+    }
+
+    .neon-logo-wrap {
+      position: relative;
+      width: min(560px, 100%);
+      height: clamp(86px, 11vw, 132px);
+      margin: 0 auto 10px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      user-select: none;
+    }
+
+    .neon-logo-canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .neon-logo-fallback {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      font-family: var(--font-display);
+      font-size: clamp(54px, 7.6vw, 96px);
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: -0.02em;
+      color: var(--accent);
+      text-shadow: 0 0 28px rgba(232, 80, 26, 0.55);
+      transition: opacity 0.25s ease;
+    }
+
+    .neon-logo-wrap.is-webgl .neon-logo-fallback {
+      opacity: 0;
+      pointer-events: none;
     }
 
     .hero-fallback {
@@ -541,14 +578,14 @@
 
     .hero-copy h1 {
       font-family: var(--font-display);
-      font-size: clamp(46px, 7.2vw, 102px);
+      font-size: clamp(40px, 6.2vw, 84px);
       font-weight: 300;
-      line-height: 0.93;
+      line-height: 0.94;
       letter-spacing: -0.015em;
       color: var(--ink);
       text-wrap: balance;
       text-shadow: 0 10px 40px rgba(0, 0, 0, 0.65);
-      margin-bottom: 22px;
+      margin-bottom: 18px;
     }
 
     .hero-lede {
@@ -593,7 +630,7 @@
       position: relative;
       z-index: 4;
       max-width: 1060px;
-      margin: 48px auto 0;
+      margin: 34px auto 0;
       padding: 0 24px;
     }
 
@@ -1199,7 +1236,8 @@
       .burger { display: grid; }
       .mobile-menu { display: flex; }
 
-      .hero { padding: 48px 0 0; }
+      .hero { padding: 24px 0 0; }
+      .neon-logo-wrap { height: 78px; margin-bottom: 6px; }
       .hero-rays { width: 920px; height: 560px; top: 220px; }
       .hero-showcase { margin-top: 34px; padding: 0 14px; }
       .bezel-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1300,6 +1338,10 @@
       <div class="hero-scrim" aria-hidden="true"></div>
 
       <div class="hero-copy">
+        <div class="neon-logo-wrap hero-anim" id="battray-neon-logo" role="img" aria-label="BatTray interactive neon logo" title="Move cursor or click to ignite">
+          <canvas class="neon-logo-canvas" id="neon-logo-canvas" aria-hidden="true"></canvas>
+          <span class="neon-logo-fallback">BatTray</span>
+        </div>
         <h1 class="hero-anim">Every Wireless Battery<br />Native On Your Taskbar</h1>
         <p class="hero-lede hero-anim">
           Replace 800 MB of G HUB, Synapse, and Armoury Crate with one 1.2 MB pure Rust + Win32 widget. 34 device families, AirPods BLE, 0% idle CPU.
@@ -2071,6 +2113,414 @@ battray.exe --dump-hid</pre>
           }
         })
         .catch(function () {});
+
+      // 11. Authentic React Bits NeonLogo (WebGL2 thermal heat-map shader)
+      (function initNeonLogo() {
+        var container = document.getElementById("battray-neon-logo");
+        var canvas = document.getElementById("neon-logo-canvas");
+        if (!container || !canvas) return;
+        var gl = canvas.getContext("webgl2", {
+          alpha: true,
+          premultipliedAlpha: true,
+          antialias: false,
+          depth: false,
+          stencil: false,
+          powerPreference: "default"
+        });
+        if (!gl) return;
+
+        var FLOOR = 34;
+        var MAX_RENDER_DIM = 2400;
+        var GROW_SECONDS = 0.9;
+        var FLARE_LEAD = 1.0;
+        var FLARE_HOLD = 0.95;
+        var FLARE_SECONDS = 2.2;
+        var s = {
+          text: "BatTray",
+          fontFamily: '"Barlow Condensed", "IBM Plex Sans", sans-serif',
+          fontWeight: 700,
+          scale: 0.86,
+          baseColor: "#e8501a",
+          colors: ["#fff6eb", "#ffd166", "#ff8c38", "#e8501a", "#c92a2a", "#8b2fc9", "#3730a3", "#14132b"],
+          heat: 0.58,
+          radius: 1.55,
+          softness: 0.28,
+          swell: 0.14,
+          idle: reducedMotion ? "lit" : "drift",
+          speed: 1.8,
+          igniteOnClick: true,
+          interactive: true,
+          intro: !reducedMotion,
+          opacity: 1
+        };
+
+        var VERTEX = "#version 300 es\nvoid main() {\n  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n}";
+        var FRAGMENT = "#version 300 es\nprecision highp float;\nuniform sampler2D uField;\nuniform sampler2D uPalette;\nuniform vec2 uRes;\nuniform vec3 uBase;\nuniform float uGain;\nuniform float uGrow;\nuniform vec3 uHand;\nuniform vec3 uRadii;\nuniform float uCool;\nuniform float uSwell;\nuniform float uLit;\nuniform vec4 uFlare;\nuniform float uFlareWidth;\nuniform float uOpacity;\nout vec4 outColor;\nvoid main() {\n  vec2 frag = gl_FragCoord.xy;\n  float f = min(texture(uField, frag / uRes).r * uGain, 1.0) * uGrow;\n  vec2 dv = frag - uHand.xy;\n  float d2 = dot(dv, dv);\n  float on = uHand.z;\n  float m = uLit;\n  if (on > 0.002) {\n    f = min(f * (1.0 + uSwell * on * exp(-d2 / (uRadii.z * uRadii.z))), 1.0);\n    float r = sqrt(d2) / uRadii.x;\n    float k = r < 0.45 ? mix(1.0, 0.6, r / 0.45) : mix(0.6, 0.0, clamp((r - 0.45) / 0.55, 0.0, 1.0));\n    f *= 1.0 - uCool * on * k;\n    float t = clamp(1.0 - d2 / (uRadii.y * uRadii.y), 0.0, 1.0);\n    m = max(m, on * t * t * (3.0 - 2.0 * t));\n  }\n  if (uFlare.z > 0.0) {\n    float fd = length(frag - uFlare.xy);\n    float lead = clamp((uFlare.z - fd) / uFlareWidth + 0.5, 0.0, 1.0);\n    float trail = clamp((uFlare.w - fd) / uFlareWidth + 0.5, 0.0, 1.0);\n    lead = lead * lead * (3.0 - 2.0 * lead);\n    trail = trail * trail * (3.0 - 2.0 * trail);\n    m = max(m, lead * (1.0 - trail));\n  }\n  vec4 heat = texture(uPalette, vec2((f * 255.0 + 0.5) / 256.0, 0.5));\n  float grey = clamp((f * 255.0 - 70.0) / 45.0, 0.0, 1.0);\n  vec3 rgb = mix(uBase, heat.rgb, m);\n  float alpha = mix(grey, heat.a, m) * uOpacity;\n  outColor = vec4(rgb * alpha, alpha);\n}";
+
+        var UNIFORMS = ["uField", "uPalette", "uRes", "uBase", "uGain", "uGrow", "uHand", "uRadii", "uCool", "uSwell", "uLit", "uFlare", "uFlareWidth", "uOpacity"];
+        function clamp(v, mn, mx) { return Math.min(mx, Math.max(mn, v)); }
+        function compile(type, src) {
+          var sh = gl.createShader(type);
+          if (!sh) return null;
+          gl.shaderSource(sh, src);
+          gl.compileShader(sh);
+          return sh;
+        }
+        var vs = compile(gl.VERTEX_SHADER, VERTEX);
+        var fs = compile(gl.FRAGMENT_SHADER, FRAGMENT);
+        var program = vs && fs ? gl.createProgram() : null;
+        if (!vs || !fs || !program) return;
+        gl.attachShader(program, vs);
+        gl.attachShader(program, fs);
+        gl.linkProgram(program);
+        var linked = gl.getProgramParameter(program, gl.LINK_STATUS);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        if (!linked) { gl.deleteProgram(program); return; }
+
+        var u = {};
+        UNIFORMS.forEach(function (name) { u[name] = gl.getUniformLocation(program, name); });
+
+        function makeTex() {
+          var tex = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+          return tex;
+        }
+
+        var vao = gl.createVertexArray();
+        var fieldTex = makeTex();
+        var paletteTex = makeTex();
+        var fieldCanvas = document.createElement("canvas");
+        var probe = document.createElement("canvas");
+        probe.width = 1; probe.height = 1;
+        var pctx = probe.getContext("2d", { willReadFrequently: true });
+
+        function toRgb(hex, fb) {
+          if (!pctx || !hex) return fb;
+          pctx.clearRect(0, 0, 1, 1);
+          pctx.fillStyle = "#000000";
+          pctx.fillStyle = hex;
+          pctx.fillRect(0, 0, 1, 1);
+          var d = pctx.getImageData(0, 0, 1, 1).data;
+          return [d[0], d[1], d[2]];
+        }
+
+        function uploadPalette() {
+          var stops = s.colors.map(function (c) { return toRgb(c, [255, 255, 255]); });
+          var table = new Uint8Array(256 * 4);
+          for (var i = FLOOR; i < 256; i++) {
+            var x = ((i - FLOOR) / (255 - FLOOR)) * (stops.length - 1);
+            var k = Math.min(stops.length - 2, Math.floor(x));
+            var f = x - k;
+            for (var c = 0; c < 3; c++) table[i * 4 + c] = Math.round(stops[k][c] + (stops[k + 1][c] - stops[k][c]) * f);
+            table[i * 4 + 3] = Math.round(255 * clamp((i - FLOOR) / 26, 0, 1));
+          }
+          gl.bindTexture(gl.TEXTURE_2D, paletteTex);
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, table);
+        }
+
+        function measureTextBox(ctx, text, font) {
+          ctx.font = font;
+          var m = ctx.measureText(text);
+          var left = m.actualBoundingBoxLeft || 0;
+          var right = m.actualBoundingBoxRight || m.width;
+          var ascent = m.actualBoundingBoxAscent || 72;
+          var descent = m.actualBoundingBoxDescent || 0;
+          return { left: left, right: right, ascent: ascent, descent: descent, width: left + right, height: ascent + descent };
+        }
+
+        function estimateStroke(paint, width, height, box) {
+          var sc = Math.min(1, 220 / Math.max(box[2], box[3], 1));
+          var w = Math.max(2, Math.round(width * sc));
+          var h = Math.max(2, Math.round(height * sc));
+          var c = document.createElement("canvas");
+          c.width = w; c.height = h;
+          var ctx = c.getContext("2d", { willReadFrequently: true });
+          if (!ctx) return 0;
+          ctx.setTransform(sc, 0, 0, sc, 0, 0);
+          paint(ctx, 0);
+          var data = ctx.getImageData(0, 0, w, h).data;
+          var far = 1e6;
+          var dist = new Float32Array(w * h);
+          for (var i = 0; i < w * h; i++) dist[i] = data[i * 4 + 3] > 127 ? far : 0;
+          var d2 = Math.SQRT2;
+          for (var y = 0; y < h; y++) {
+            for (var x = 0; x < w; x++) {
+              var idx = y * w + x;
+              if (!dist[idx]) continue;
+              var v = dist[idx];
+              if (x > 0) v = Math.min(v, dist[idx - 1] + 1);
+              if (y > 0) {
+                v = Math.min(v, dist[idx - w] + 1);
+                if (x > 0) v = Math.min(v, dist[idx - w - 1] + d2);
+                if (x < w - 1) v = Math.min(v, dist[idx - w + 1] + d2);
+              }
+              dist[idx] = v;
+            }
+          }
+          for (var y2 = h - 1; y2 >= 0; y2--) {
+            for (var x2 = w - 1; x2 >= 0; x2--) {
+              var idx2 = y2 * w + x2;
+              if (!dist[idx2]) continue;
+              var v2 = dist[idx2];
+              if (x2 < w - 1) v2 = Math.min(v2, dist[idx2 + 1] + 1);
+              if (y2 < h - 1) {
+                v2 = Math.min(v2, dist[idx2 + w] + 1);
+                if (x2 < w - 1) v2 = Math.min(v2, dist[idx2 + w + 1] + d2);
+                if (x2 > 0) v2 = Math.min(v2, dist[idx2 + w - 1] + d2);
+              }
+              dist[idx2] = v2;
+            }
+          }
+          var inside = [];
+          for (var j = 0; j < w * h; j++) if (dist[j] > 0 && dist[j] < far) inside.push(dist[j]);
+          if (!inside.length) return 0;
+          inside.sort(function (a, b) { return a - b; });
+          return (2 * inside[Math.floor(inside.length * 0.92)]) / sc;
+        }
+
+        function measureGain(c) {
+          var pr = document.createElement("canvas");
+          var sc = Math.min(1, 320 / Math.max(c.width, c.height));
+          pr.width = Math.max(1, Math.round(c.width * sc));
+          pr.height = Math.max(1, Math.round(c.height * sc));
+          var ctx = pr.getContext("2d", { willReadFrequently: true });
+          if (!ctx) return 1;
+          ctx.drawImage(c, 0, 0, pr.width, pr.height);
+          var d = ctx.getImageData(0, 0, pr.width, pr.height).data;
+          var peak = 0;
+          for (var i = 0; i < d.length; i += 4) if (d[i] > peak) peak = d[i];
+          return peak > 0 ? clamp(235 / peak, 1, 4) : 1;
+        }
+
+        var state = {
+          width: 1, height: 1, ratio: 1, fieldKey: "",
+          base: toRgb(s.baseColor, [232, 80, 26]).map(function (v) { return v / 255; }),
+          gain: 1, unit: 1, box: [0, 0, 0, 0],
+          grow: s.intro ? 0 : 1, growing: s.intro,
+          pointer: { x: 0, y: 0, inside: false },
+          hand: { x: 0, y: 0, tx: 0, ty: 0, power: 0, placed: false },
+          drift: 0, release: 1, anchor: null, flare: null
+        };
+        var raf = 0, last = 0, visible = true, fontReady = false;
+
+        function syncField() {
+          if (!fontReady) return;
+          var key = canvas.width + "x" + canvas.height;
+          if (key === state.fieldKey) return;
+          state.fieldKey = key;
+          var w = canvas.width, h = canvas.height;
+          fieldCanvas.width = w; fieldCanvas.height = h;
+          var ctx = fieldCanvas.getContext("2d");
+          if (!ctx) return;
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.shadowColor = "transparent";
+          ctx.fillStyle = "#000";
+          ctx.fillRect(0, 0, w, h);
+          var boxW = w * s.scale, boxH = h * s.scale;
+          var cx = w / 2, cy = h / 2;
+          var baseFont = s.fontWeight + " 100px " + s.fontFamily;
+          var m = measureTextBox(ctx, s.text, baseFont);
+          var k = Math.min(boxW / Math.max(m.width, 1), boxH / Math.max(m.height, 1));
+          var font = s.fontWeight + " " + (100 * k) + "px " + s.fontFamily;
+          var drawW = m.width * k, drawH = m.height * k;
+          var tx = cx - drawW / 2 + m.left * k;
+          var ty = cy + ((m.ascent - m.descent) / 2) * k;
+          function paint(target, offset) {
+            target.font = font;
+            target.textAlign = "left";
+            target.textBaseline = "alphabetic";
+            target.fillStyle = "#fff";
+            target.fillText(s.text, tx - offset, ty);
+          }
+          var box = [cx, cy, drawW, drawH];
+          var unit = Math.sqrt(Math.max(drawW * drawH, 1)) / 139;
+          var stroke = estimateStroke(paint, w, h, box);
+          var blurUnit = stroke > 0 ? Math.min(unit, stroke / 17) : unit;
+          var offset = w * 3 + 64;
+          ctx.shadowColor = "#fff";
+          ctx.shadowBlur = (6 + s.softness * 16) * blurUnit;
+          ctx.shadowOffsetX = offset;
+          ctx.shadowOffsetY = 0;
+          paint(ctx, offset);
+          paint(ctx, offset);
+          ctx.shadowColor = "transparent";
+          state.unit = unit;
+          state.box = box;
+          state.gain = measureGain(fieldCanvas);
+          gl.bindTexture(gl.TEXTURE_2D, fieldTex);
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, fieldCanvas);
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+          container.classList.add("is-webgl");
+        }
+
+        function render() {
+          syncField();
+          if (!fontReady) return;
+          var r = state.ratio, unit = state.unit, hand = state.hand;
+          gl.viewport(0, 0, canvas.width, canvas.height);
+          gl.disable(gl.BLEND);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.useProgram(program);
+          gl.bindVertexArray(vao);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, fieldTex);
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, paletteTex);
+          gl.uniform1i(u.uField, 0);
+          gl.uniform1i(u.uPalette, 1);
+          gl.uniform2f(u.uRes, canvas.width, canvas.height);
+          gl.uniform3f(u.uBase, state.base[0], state.base[1], state.base[2]);
+          gl.uniform1f(u.uGain, state.gain);
+          var g = state.grow;
+          gl.uniform1f(u.uGrow, g * g * (3 - 2 * g));
+          gl.uniform3f(u.uHand, hand.x * r, canvas.height - hand.y * r, hand.power);
+          gl.uniform3f(u.uRadii, (60 + s.heat * 50) * unit * s.radius, (95 + s.heat * 55) * unit * s.radius, 62 * unit * s.radius);
+          gl.uniform1f(u.uCool, 0.35 + s.heat * 0.55);
+          gl.uniform1f(u.uSwell, 0.75 * s.swell);
+          gl.uniform1f(u.uLit, s.idle === "lit" ? 1 : 0);
+          var flare = state.flare;
+          var fw = 70 * unit;
+          if (flare) {
+            var bx = state.box[0], by = state.box[1], bw = state.box[2], bh = state.box[3];
+            var fx = flare.x * r, fy = flare.y * r;
+            var reach = Math.max(
+              Math.hypot(fx - (bx - bw / 2), fy - (by - bh / 2)),
+              Math.hypot(fx - (bx + bw / 2), fy - (by - bh / 2)),
+              Math.hypot(fx - (bx - bw / 2), fy - (by + bh / 2)),
+              Math.hypot(fx - (bx + bw / 2), fy - (by + bh / 2))
+            ) + fw * 1.5;
+            var lead = clamp(flare.age / FLARE_LEAD, 0, 1);
+            var trail = clamp((flare.age - FLARE_HOLD) / (FLARE_SECONDS - FLARE_HOLD), 0, 1);
+            var leadFront = reach * (1 - (1 - lead) * (1 - lead)) - fw;
+            var trailFront = trail > 0 ? reach * trail * trail * (3 - 2 * trail) - fw : -1e6;
+            gl.uniform4f(u.uFlare, fx, canvas.height - fy, Math.max(leadFront, 0.001), trailFront);
+          } else {
+            gl.uniform4f(u.uFlare, 0, 0, 0, 0);
+          }
+          gl.uniform1f(u.uFlareWidth, fw);
+          gl.uniform1f(u.uOpacity, s.opacity);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          gl.bindVertexArray(null);
+        }
+
+        function resize() {
+          var w = Math.max(1, container.clientWidth);
+          var h = Math.max(1, container.clientHeight);
+          var base = Math.min(window.devicePixelRatio || 1, 2);
+          var longest = Math.max(w, h) * base;
+          var ratio = longest > MAX_RENDER_DIM ? (base * MAX_RENDER_DIM) / longest : base;
+          var pw = Math.max(1, Math.round(w * ratio));
+          var ph = Math.max(1, Math.round(h * ratio));
+          if (canvas.width !== pw || canvas.height !== ph) {
+            canvas.width = pw; canvas.height = ph;
+          }
+          state.width = w; state.height = h; state.ratio = ph / h;
+          render();
+        }
+
+        function frame(now) {
+          raf = 0;
+          if (!visible || document.hidden) return;
+          var dt = last ? Math.min(0.05, (now - last) / 1000) : 0;
+          last = now;
+          if (state.growing) {
+            state.grow = Math.min(1, state.grow + dt / GROW_SECONDS);
+            if (state.grow >= 1) state.growing = false;
+          }
+          var hand = state.hand;
+          var hovering = s.interactive && state.pointer.inside;
+          var drifting = !hovering && s.idle === "drift" && !reducedMotion && fontReady;
+          var want = 0;
+          if (hovering) {
+            hand.tx = state.pointer.x; hand.ty = state.pointer.y;
+            state.anchor = { x: hand.x, y: hand.y };
+            state.release = 0;
+            want = 1;
+          } else if (drifting) {
+            state.drift += dt * s.speed;
+            state.release = Math.min(1, state.release + dt / 1.4);
+            var bx = state.box[0], by = state.box[1], bw = state.box[2], bh = state.box[3];
+            var rr = state.ratio || 1;
+            var t = state.drift;
+            var sx = (bx + Math.sin(t * 0.53) * bw * 0.42 + Math.sin(t * 1.31 + 1.7) * bw * 0.06) / rr;
+            var sy = (by + Math.sin(t * 0.79 + 0.6) * bh * 0.32) / rr;
+            var blend = state.release * state.release * (3 - 2 * state.release);
+            var from = state.anchor || { x: sx, y: sy };
+            hand.tx = from.x + (sx - from.x) * blend;
+            hand.ty = from.y + (sy - from.y) * blend;
+            want = state.grow;
+          }
+          if (!hand.placed && want) { hand.x = hand.tx; hand.y = hand.ty; hand.placed = true; }
+          var follow = 1 - Math.pow(0.002, dt);
+          hand.x += (hand.tx - hand.x) * follow;
+          hand.y += (hand.ty - hand.y) * follow;
+          hand.power += (want - hand.power) * (1 - Math.pow(0.01, dt));
+          if (!want && hand.power < 0.004) { hand.power = 0; hand.placed = false; }
+          if (state.flare) {
+            state.flare.age += dt;
+            if (state.flare.age >= FLARE_SECONDS) state.flare = null;
+          }
+          render();
+          if (state.growing || Math.abs(want - hand.power) > 0.004 || Math.abs(hand.tx - hand.x) > 0.05 || Math.abs(hand.ty - hand.y) > 0.05 || state.flare || drifting) {
+            raf = requestAnimationFrame(frame);
+          } else {
+            last = 0;
+          }
+        }
+
+        function wake() {
+          if (!raf && visible && !document.hidden && fontReady) raf = requestAnimationFrame(frame);
+        }
+
+        function locate(e) {
+          var rect = container.getBoundingClientRect();
+          var x = e.clientX - rect.left, y = e.clientY - rect.top;
+          return { x: x, y: y, inside: x >= 0 && y >= 0 && x <= rect.width && y <= rect.height };
+        }
+
+        window.addEventListener("pointermove", function (e) {
+          var pt = locate(e);
+          state.pointer.x = pt.x; state.pointer.y = pt.y; state.pointer.inside = pt.inside;
+          wake();
+        }, { passive: true });
+        container.addEventListener("pointerdown", function (e) {
+          if (!s.interactive || !s.igniteOnClick || e.button !== 0 || reducedMotion) return;
+          var pt = locate(e);
+          if (!pt.inside) return;
+          state.flare = { x: pt.x, y: pt.y, age: 0 };
+          wake();
+        });
+        document.documentElement.addEventListener("pointerleave", function () { state.pointer.inside = false; wake(); });
+        document.addEventListener("visibilitychange", function () { last = 0; wake(); });
+        if ("ResizeObserver" in window) new ResizeObserver(resize).observe(container);
+        if ("IntersectionObserver" in window) {
+          new IntersectionObserver(function (entries) {
+            visible = entries.some(function (en) { return en.isIntersecting; });
+            if (visible) { last = 0; wake(); }
+          }).observe(container);
+        }
+
+        uploadPalette();
+        var fontPromise = (document.fonts && document.fonts.load)
+          ? document.fonts.load('700 100px "Barlow Condensed"', "BatTray").catch(function () {})
+          : Promise.resolve();
+        fontPromise.then(function () {
+          fontReady = true;
+          resize();
+          wake();
+        });
+      })();
 
       // 10. GSAP 3 + ScrollTrigger choreography
       window.addEventListener("load", function () {
