@@ -3,6 +3,14 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.27.0] - 2026-12-27
+
+### Added
+- **Razer Barracuda X (2022) Support:** Added 2.4 GHz wireless headset battery and charging telemetry for both bridge chip revisions (`1532:0550` YS-Tech with CRC-16/XMODEM & `GetInputReport` ack, and `1532:0552` Macronix with `[01 40]` app-mode handshake) via Airoha RACE over HID in `src/providers/razer.rs`.
+
+### Fixed
+- **Taskbar Charging Icon & Text Color:** Fixed the color clash in `src/taskbar_bar/render.rs` where charging icons and labels rendered in orange against the sky-blue ring; `resolve_chip_palette` now uses sky blue matching the ring arc and popup on both dark and light taskbars.
+
 ## [2.26.0] - 2026-12-27
 
 ### Added

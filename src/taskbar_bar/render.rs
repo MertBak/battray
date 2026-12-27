@@ -792,9 +792,9 @@ fn resolve_chip_palette(
         }
     } else if dev.is_charging() && !state.monochrome {
         if light {
-            (212, 64, 14, 255)
+            (2, 132, 199, 255)
         } else {
-            (232, 80, 26, 255)
+            (125, 211, 252, 255)
         }
     } else if light {
         (24, 24, 28, 255)
@@ -819,7 +819,11 @@ fn resolve_chip_palette(
     } else if let Some((cr, cg, cb)) = brand {
         (cr, cg, cb, 255)
     } else if dev.is_charging() && !state.monochrome {
-        (232, 80, 26, 255)
+        if light {
+            (2, 132, 199, 255)
+        } else {
+            (56, 189, 248, 255)
+        }
     } else if light {
         (28, 28, 34, 245)
     } else {
@@ -1730,5 +1734,73 @@ mod tests {
         assert!(alpha_at(20, 6) > 0);
         assert_eq!(alpha_at(20, 20), 0);
         assert_eq!(alpha_at(6, 20), 0);
+    }
+
+    #[test]
+    fn charging_palette_uses_sky_blue_on_dark_and_light_taskbars() {
+        let dev = DeviceBattery {
+            id: "test:dualsense".into(),
+            name: "DualSense Wireless Controller".into(),
+            kind: DeviceKind::Gamepad,
+            connection: crate::model::ConnectionType::Bluetooth,
+            percent: Some(65),
+            status: ChargeStatus::Charging,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
+        };
+        let state = BarState {
+            owner_hwnd: std::ptr::null_mut(),
+            docked_parent: std::ptr::null_mut(),
+            devices: Vec::new(),
+            device_captions: Vec::new(),
+            layout_count: 0,
+            enabled: true,
+            style: TaskbarStyle::Ring,
+            monochrome: false,
+            brand_colors: false,
+            low_battery_threshold: 20,
+            device_thresholds: std::collections::HashMap::new(),
+            position: TaskbarPosition::Right,
+            offset_px: 0,
+            monitor_idx: 0,
+            bar_scale: TaskbarScale::Normal,
+            taskbar_tone: TaskbarTone::Auto,
+            thin_ring: false,
+            bar_opacity_pct: 100,
+            color_red_pct: 20,
+            color_yellow_pct: 50,
+            ui_font: crate::font::DEFAULT_FACE.to_owned(),
+            effective_scale: 1.0,
+            has_backdrop: true,
+            dock_edge: DockEdge::Bottom,
+            pill_bg: true,
+            glass_effect: false,
+            pulse_phase: false,
+            animations: crate::config::AnimationPref::System,
+            fill_transitions: std::collections::HashMap::new(),
+            charge_breath_epoch: None,
+            visible: false,
+            hovered_chip: None,
+            tracking_mouse: false,
+            chip_rects: Vec::new(),
+            last_geom: None,
+            follow: None,
+            island_missing_since: None,
+            last_appearance: None,
+            tip_hwnd: std::ptr::null_mut(),
+            tip_visible: false,
+        };
+        let dark = resolve_chip_palette(&dev, &state, false, false);
+        assert_eq!(dark.bar_rgb, (56, 189, 248));
+        assert_eq!(dark.icon_rgba, (56, 189, 248, 255));
+        assert_eq!(dark.text_rgba, (125, 211, 252, 255));
+
+        let light = resolve_chip_palette(&dev, &state, false, true);
+        assert_eq!(light.icon_rgba, (2, 132, 199, 255));
+        assert_eq!(light.text_rgba, (2, 132, 199, 255));
     }
 }

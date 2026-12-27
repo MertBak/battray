@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::hid_util::{HidDeviceEntry, HidHandle, physical_id_hash};
@@ -12,6 +13,320 @@ const VIPER_RECEIVER_ID: &str = "razer:00c1@";
 
 const BLACKSHARK_V3_X_RECEIVER: u16 = 0x057D;
 const BLACKSHARK_V3_X_USB: u16 = 0x057C;
+
+const BARRACUDA_X_2022_YS_TECH: u16 = 0x0550;
+const BARRACUDA_X_2022_MACRONIX: u16 = 0x0552;
+const BARRACUDA_REPORT_ID_MACRONIX: u8 = 0x01;
+const BARRACUDA_REPORT_ID_YS_TECH: u8 = 0x02;
+const BARRACUDA_REPORT_LEN: usize = 64;
+const BARRACUDA_CMD_BATTERY: u8 = 0x21;
+const BARRACUDA_CMD_CABLE: u8 = 0x2A;
+
+static BARRACUDA_SEQ: AtomicU8 = AtomicU8::new(0);
+
+fn next_barracuda_seq() -> u8 {
+    BARRACUDA_SEQ
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |s| Some(s % 127 + 1))
+        .map(|s| s % 127 + 1)
+        .unwrap_or(1)
+}
+
+// Airoha RACE over HID bridge protocol for Razer Barracuda X (2022):
+// - YS-Tech bridge (1532:0550, report ID 0x02) with CRC-16/XMODEM and GetInputReport ack ('O'/'F').
+// - Macronix bridge (1532:0552, report ID 0x01) with [01 40] app-mode handshake, no CRC.
+fn crc16_xmodem(data: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &b in data {
+        crc ^= u16::from(b) << 8;
+        for _ in 0..8 {
+            if crc & 0x8000 != 0 {
+                crc = (crc << 1) ^ 0x1021;
+            } else {
+                crc <<= 1;
+            }
+        }
+    }
+    crc
+}
+
+fn barracuda_chunk(report: &[u8], report_id: u8) -> &[u8] {
+    if report_id == BARRACUDA_REPORT_ID_YS_TECH
+        && report.len() >= 2
+        && report[0] == BARRACUDA_REPORT_ID_YS_TECH
+    {
+        let n = usize::from(report[1]).min(report.len() - 2);
+        &report[2..2 + n]
+    } else if report_id == BARRACUDA_REPORT_ID_MACRONIX
+        && report.len() >= 3
+        && report[0] == BARRACUDA_REPORT_ID_MACRONIX
+        && report[1] == 0x80
+    {
+        let n = usize::from(report[2]).min(report.len() - 3);
+        &report[3..3 + n]
+    } else {
+        &[]
+    }
+}
+
+#[derive(Default)]
+struct BarracudaFrames {
+    buf: Vec<u8>,
+}
+
+impl BarracudaFrames {
+    fn feed(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
+        self.buf.extend_from_slice(data);
+        let mut out = Vec::new();
+        loop {
+            let Some(start) = self.buf.windows(2).position(|w| w == [0x50, 0x49]) else {
+                let keep_prefix = self.buf.last() == Some(&0x50);
+                self.buf.clear();
+                if keep_prefix {
+                    self.buf.push(0x50);
+                }
+                break;
+            };
+            if start > 0 {
+                self.buf.drain(..start);
+            }
+            if self.buf.len() < 10 {
+                break;
+            }
+            let payload_len = usize::from(self.buf[8]) | (usize::from(self.buf[9]) << 8);
+            if payload_len > 512 {
+                self.buf.drain(..1);
+                continue;
+            }
+            let total = 10 + payload_len;
+            if self.buf.len() < total {
+                break;
+            }
+            out.push(self.buf[..total].to_vec());
+            self.buf.drain(..total);
+        }
+        out
+    }
+}
+
+fn barracuda_build_report(report_id: u8, out_len: usize, payload: &[u8]) -> Option<Vec<u8>> {
+    let len = out_len.max(BARRACUDA_REPORT_LEN);
+    let mut frame = vec![0u8; len];
+    match report_id {
+        BARRACUDA_REPORT_ID_MACRONIX => {
+            if 3 + payload.len() > len || payload.len() > usize::from(u8::MAX) {
+                return None;
+            }
+            frame[0] = BARRACUDA_REPORT_ID_MACRONIX;
+            frame[1] = 0x80;
+            frame[2] = payload.len() as u8;
+            frame[3..3 + payload.len()].copy_from_slice(payload);
+            Some(frame)
+        }
+        BARRACUDA_REPORT_ID_YS_TECH => {
+            if 5 + payload.len() > BARRACUDA_REPORT_LEN || payload.len() > usize::from(u8::MAX) {
+                return None;
+            }
+            frame[0] = BARRACUDA_REPORT_ID_YS_TECH;
+            frame[1] = 0x80;
+            frame[2] = payload.len() as u8;
+            frame[5..5 + payload.len()].copy_from_slice(payload);
+            let crc = crc16_xmodem(&frame[..BARRACUDA_REPORT_LEN]);
+            frame[3] = (crc & 0xFF) as u8;
+            frame[4] = (crc >> 8) as u8;
+            Some(frame)
+        }
+        _ => None,
+    }
+}
+
+fn barracuda_parse_get_value(frame: &[u8], cmd: u8) -> Option<u8> {
+    if frame.len() < 14
+        || frame[2] != 0x08
+        || frame[10] != cmd
+        || frame[11] != 0x01
+        || frame[12] < 1
+        || frame.len() < 13 + usize::from(frame[12])
+    {
+        return None;
+    }
+    Some(frame[13])
+}
+
+fn poll_barracuda_x_2022(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
+    if dev.usage_page != 0xFF00
+        || dev.input_len < BARRACUDA_REPORT_LEN as u16
+        || dev.output_len < BARRACUDA_REPORT_LEN as u16
+    {
+        return None;
+    }
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+
+    let report_id = if dev.pid == BARRACUDA_X_2022_MACRONIX {
+        BARRACUDA_REPORT_ID_MACRONIX
+    } else {
+        BARRACUDA_REPORT_ID_YS_TECH
+    };
+    let out_len = dev.output_len as usize;
+    let in_len = dev.input_len as usize;
+    let mut frames = BarracudaFrames::default();
+    let mut rbuf = vec![0u8; in_len];
+
+    // Macronix app-mode handshake (missing reply is non-fatal).
+    if report_id == BARRACUDA_REPORT_ID_MACRONIX {
+        let mut hs = vec![0u8; out_len.max(BARRACUDA_REPORT_LEN)];
+        hs[0] = BARRACUDA_REPORT_ID_MACRONIX;
+        hs[1] = 0x40;
+        let _ = handle.write_overlapped(&hs, 300);
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < deadline && !crate::hid_util::poll_stopped() {
+            let rem = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(200) as u32;
+            let Some(n) = handle.read_overlapped(&mut rbuf, rem.max(1)) else {
+                break;
+            };
+            if n >= 4 && rbuf[0] == BARRACUDA_REPORT_ID_MACRONIX && rbuf[1] == 0x40 {
+                break;
+            }
+        }
+    }
+
+    let send_cmd = |payload: &[u8]| -> bool {
+        let Some(frame) = barracuda_build_report(report_id, out_len, payload) else {
+            return false;
+        };
+        if report_id == BARRACUDA_REPORT_ID_MACRONIX {
+            return handle.write_overlapped(&frame, 300);
+        }
+        let mut ack = vec![0u8; in_len];
+        for attempt in 0..5 {
+            if crate::hid_util::poll_stopped() {
+                return false;
+            }
+            if attempt > 0 && !crate::hid_util::sleep_for_poll(50) {
+                return false;
+            }
+            if !handle.write_overlapped(&frame, 300) {
+                return false;
+            }
+            ack.fill(0);
+            ack[0] = BARRACUDA_REPORT_ID_YS_TECH;
+            if !handle.get_input_report(&mut ack) {
+                return false;
+            }
+            match ack.get(1).copied() {
+                Some(b'O') => return true,
+                Some(b'F') => continue,
+                _ => return false,
+            }
+        }
+        false
+    };
+
+    let mut exchange = |group: u8,
+                        body: &[u8],
+                        timeout_ms: u64,
+                        matcher: &dyn Fn(&[u8], u8) -> bool|
+     -> Option<Vec<u8>> {
+        let seq = next_barracuda_seq();
+        let mut payload = Vec::with_capacity(4 + body.len());
+        payload.extend_from_slice(&[0x50, 0x41, group, seq]);
+        payload.extend_from_slice(body);
+        if !send_cmd(&payload) {
+            return None;
+        }
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        while Instant::now() < deadline && !crate::hid_util::poll_stopped() {
+            let rem = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(250) as u32;
+            let Some(n) = handle.read_overlapped(&mut rbuf, rem.max(1)) else {
+                continue;
+            };
+            for f in frames.feed(barracuda_chunk(&rbuf[..n], report_id)) {
+                if f.len() >= 12 && matcher(&f, seq) {
+                    return Some(f);
+                }
+            }
+        }
+        None
+    };
+
+    let disconnected = || DeviceBattery {
+        id: dev.stable_id(format!("razer:{:04x}", dev.pid)),
+        name: "Razer Barracuda X (2022)".into(),
+        kind: DeviceKind::Headset,
+        connection: ConnectionType::Wireless24G,
+        percent: None,
+        status: ChargeStatus::Disconnected,
+        container_id: dev.container_id.clone(),
+        eta_minutes: None,
+        since_charge_mins: None,
+        battery_parts: None,
+        history_points: Vec::new(),
+        last_seen: Instant::now(),
+    };
+
+    let remote_on = exchange(0x0E, &[0x02, 0xE1, 0x01], 800, &|f, seq| {
+        f.len() >= 13 && f[10] == 0x0E && f[11] == (0x80 | seq)
+    });
+    if !remote_on.is_some_and(|f| f[12] == 0) {
+        return Some(disconnected());
+    }
+
+    let pct = exchange(
+        0x08,
+        &[0x03, BARRACUDA_CMD_BATTERY, 0x00, 0x00],
+        1200,
+        &|f, _| barracuda_parse_get_value(f, BARRACUDA_CMD_BATTERY).is_some(),
+    )
+    .and_then(|f| barracuda_parse_get_value(&f, BARRACUDA_CMD_BATTERY))
+    .filter(|&p| p <= 100);
+
+    let cable = if pct.is_some() {
+        exchange(
+            0x08,
+            &[0x03, BARRACUDA_CMD_CABLE, 0x00, 0x00],
+            1200,
+            &|f, _| barracuda_parse_get_value(f, BARRACUDA_CMD_CABLE).is_some(),
+        )
+        .and_then(|f| barracuda_parse_get_value(&f, BARRACUDA_CMD_CABLE))
+    } else {
+        None
+    };
+
+    // Always exit remote mode before returning.
+    let _ = exchange(0x0E, &[0x02, 0xE1, 0x00], 500, &|f, seq| {
+        f.len() >= 13 && f[10] == 0x0E && f[11] == (0x80 | seq)
+    });
+
+    let Some(percent) = pct else {
+        return Some(disconnected());
+    };
+    let status = match cable {
+        Some(1) if percent == 100 => ChargeStatus::Full,
+        Some(1) => ChargeStatus::Charging,
+        Some(0) => ChargeStatus::Discharging,
+        _ => ChargeStatus::Unknown,
+    };
+    Some(DeviceBattery {
+        id: dev.stable_id(format!("razer:{:04x}", dev.pid)),
+        name: "Razer Barracuda X (2022)".into(),
+        kind: DeviceKind::Headset,
+        connection: ConnectionType::Wireless24G,
+        percent: Some(percent),
+        status,
+        container_id: dev.container_id.clone(),
+        eta_minutes: None,
+        since_charge_mins: None,
+        battery_parts: None,
+        history_points: Vec::new(),
+        last_seen: Instant::now(),
+    })
+}
 
 // Synapse capture documentation: https://github.com/everyoneexe/blackshark-linux/blob/main/PROTOCOL.md
 fn blackshark_request(tx: u8, command: u8) -> [u8; 64] {
@@ -670,6 +985,16 @@ pub(super) fn poll_razer(
             }
             continue;
         }
+        if matches!(
+            dev.pid,
+            BARRACUDA_X_2022_YS_TECH | BARRACUDA_X_2022_MACRONIX
+        ) {
+            if let Some(device) = poll_barracuda_x_2022(dev) {
+                resolved.insert(dev.physical_key());
+                out.push(device);
+            }
+            continue;
+        }
         if dev.feature_len < 91 {
             continue;
         }
@@ -816,6 +1141,79 @@ pub(super) fn poll_razer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn barracuda_x_2022_crc_and_report_builders() {
+        assert_eq!(crc16_xmodem(b"123456789"), 0x31C3);
+
+        let payload = [0x50, 0x41, 0x08, 0x01, 0x03, 0x21, 0x00, 0x00];
+        let mx = barracuda_build_report(BARRACUDA_REPORT_ID_MACRONIX, 64, &payload).unwrap();
+        assert_eq!(mx.len(), 64);
+        assert_eq!(&mx[..3], &[0x01, 0x80, 8]);
+        assert_eq!(&mx[3..11], &payload);
+
+        let ys = barracuda_build_report(BARRACUDA_REPORT_ID_YS_TECH, 64, &payload).unwrap();
+        assert_eq!(ys.len(), 64);
+        assert_eq!(&ys[..3], &[0x02, 0x80, 8]);
+        assert_eq!(&ys[5..13], &payload);
+        let mut check = ys.clone();
+        check[3] = 0;
+        check[4] = 0;
+        let expected_crc = crc16_xmodem(&check);
+        assert_eq!(ys[3], (expected_crc & 0xFF) as u8);
+        assert_eq!(ys[4], (expected_crc >> 8) as u8);
+    }
+
+    #[test]
+    fn barracuda_x_2022_frames_and_reply_parsing() {
+        // YS-Tech: unsolicited ack + battery reply (0x26 = 38%) in one report.
+        let ack = [
+            0x50, 0x49, 0x01, 0xC0, 0x59, 0x31, 0x29, 0x01, 0x03, 0x00, 0x0E, 0x84, 0x00,
+        ];
+        let reply = [
+            0x50, 0x49, 0x08, 0xFA, 0xB8, 0xCE, 0x17, 0x01, 0x04, 0x00, 0x21, 0x01, 0x01, 0x26,
+        ];
+        let mut ys_report = vec![BARRACUDA_REPORT_ID_YS_TECH, (ack.len() + reply.len()) as u8];
+        ys_report.extend_from_slice(&ack);
+        ys_report.extend_from_slice(&reply);
+        let mut frames = BarracudaFrames::default();
+        let parsed = frames.feed(barracuda_chunk(&ys_report, BARRACUDA_REPORT_ID_YS_TECH));
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(barracuda_parse_get_value(&parsed[0], 0x21), None);
+        assert_eq!(barracuda_parse_get_value(&parsed[1], 0x21), Some(0x26));
+        assert_eq!(barracuda_parse_get_value(&parsed[1], 0x2A), None);
+
+        // Macronix: cable reply split across two [01, 80, len, ...] reports, plus unrelated report.
+        let cable = [
+            0x50, 0x49, 0x08, 0xF7, 0x0D, 0x32, 0x69, 0x00, 0x04, 0x00, 0x2A, 0x01, 0x01, 0x01,
+        ];
+        let mut r1 = vec![BARRACUDA_REPORT_ID_MACRONIX, 0x80, 6];
+        r1.extend_from_slice(&cable[..6]);
+        let mut r2 = vec![BARRACUDA_REPORT_ID_MACRONIX, 0x80, 8];
+        r2.extend_from_slice(&cable[6..]);
+        let mut mx_frames = BarracudaFrames::default();
+        assert!(
+            mx_frames
+                .feed(barracuda_chunk(
+                    &[0x02, 0x00, 0x02, 0x00],
+                    BARRACUDA_REPORT_ID_MACRONIX
+                ))
+                .is_empty()
+        );
+        assert!(
+            mx_frames
+                .feed(barracuda_chunk(&r1, BARRACUDA_REPORT_ID_MACRONIX))
+                .is_empty()
+        );
+        let got = mx_frames.feed(barracuda_chunk(&r2, BARRACUDA_REPORT_ID_MACRONIX));
+        assert_eq!(got, vec![cable.to_vec()]);
+        assert_eq!(barracuda_parse_get_value(&got[0], 0x2A), Some(1));
+
+        // Reject unsolicited event (op == 0x02).
+        let mut event = cable;
+        event[11] = 0x02;
+        assert_eq!(barracuda_parse_get_value(&event, 0x2A), None);
+    }
+
     #[test]
     fn blackshark_v3_x_reports() {
         let mut report = blackshark_request(3, 0x80);
