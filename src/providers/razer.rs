@@ -25,10 +25,7 @@ const BARRACUDA_CMD_CABLE: u8 = 0x2A;
 static BARRACUDA_SEQ: AtomicU8 = AtomicU8::new(0);
 
 fn next_barracuda_seq() -> u8 {
-    BARRACUDA_SEQ
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |s| Some(s % 127 + 1))
-        .map(|s| s % 127 + 1)
-        .unwrap_or(1)
+    BARRACUDA_SEQ.fetch_add(1, Ordering::Relaxed) % 127 + 1
 }
 
 // Airoha RACE over HID bridge protocol for Razer Barracuda X (2022):
