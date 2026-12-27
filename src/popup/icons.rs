@@ -32,27 +32,14 @@ pub(crate) fn draw_chrome_icon(
     let u = scale;
     match icon {
         ChromeIcon::Refresh => {
-            let r = 5.2 * u;
-            canvas.draw_arc(cx, cy, r, -PI * 0.15, PI * 1.68, t, color);
-            // Arrowhead at top-right arc endpoint
-            let ax = cx + r * (-PI * 0.15_f32).cos();
-            let ay = cy + r * (-PI * 0.15_f32).sin();
-            canvas.draw_line(
-                ax - 3.0 * u,
-                ay - 0.5 * u,
-                ax + 0.3 * u,
-                ay + 0.4 * u,
-                t,
-                color,
-            );
-            canvas.draw_line(
-                ax + 0.3 * u,
-                ay + 0.4 * u,
-                ax - 0.2 * u,
-                ay - 3.2 * u,
-                t,
-                color,
-            );
+            // Finish at 315° and follow the tangent into the arrowhead.
+            let r = 5.5 * u;
+            canvas.draw_arc(cx, cy, r, PI * 0.125, PI * 1.625, t, color);
+            let d = r * std::f32::consts::FRAC_1_SQRT_2;
+            let (x, y) = (cx + d + 2.0 * u, cy - d + 2.0 * u);
+            canvas.draw_line(cx + d, cy - d, x, y, t, color);
+            canvas.draw_line(x - 4.0 * u, y, x, y, t, color);
+            canvas.draw_line(x, y - 4.0 * u, x, y, t, color);
         }
         ChromeIcon::Settings => {
             // Minimal two-track horizontal sliders (much cleaner than Unicode gear emoji)

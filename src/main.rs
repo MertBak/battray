@@ -1081,6 +1081,7 @@ unsafe extern "system" fn host_wnd_proc(
             || matches!(
                 msg,
                 WM_APP_POLL_DONE
+                    | WM_APP_POPUP_REFRESH
                     | WM_APP_UPDATE_RESULT
                     | WM_APP_SELF_UPDATE_DONE
                     | WM_APP_DEVICE_REPORT
@@ -1157,8 +1158,13 @@ fn dispatch_host_message(
         }
         WM_APP_POLL_DONE => {
             app.last_poll_completed = Instant::now();
+            if wparam & polling::POPUP_REFRESH_DONE != 0
+                && let Some(popup) = &mut app.popup
+            {
+                popup.set_refreshing(false);
+            }
             app.apply_latest_to_ui();
-            if wparam != 0 {
+            if wparam & polling::HISTORY_UNAVAILABLE != 0 {
                 app.last_balloon_release_url = None;
                 app.tray
                     .show_info_balloon("BatTray", tr().history_unavailable);
@@ -1254,7 +1260,19 @@ fn dispatch_host_message(
             app.show_tray_menu(hwnd);
             0
         }
-        WM_APP_BAR_MIDDLE_CLICK | WM_APP_POPUP_REFRESH => {
+        WM_APP_POPUP_REFRESH => {
+            let (lock, cv) = &*app.shared;
+            if let Ok(mut ctrl) = lock.lock()
+                && let Some(popup) = &mut app.popup
+                && popup.set_refreshing(true)
+            {
+                ctrl.popup_refresh = true;
+                ctrl.refresh_now = true;
+                cv.notify_all();
+            }
+            0
+        }
+        WM_APP_BAR_MIDDLE_CLICK => {
             app.trigger_refresh();
             0
         }
