@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.30.4] - 2026-12-28
+
+### Fixed
+- **UI Automation Null-Pointer Crash (`0xc0000005`) (#69):** Replaced eager `bool::then_some(Com(p))` with lazy `.then(|| Com(p))` in `uia::com()` (`src/taskbar_bar/widgets_protocol.rs`) so failed or null UI Automation calls no longer construct and immediately drop a null `Com` wrapper (which dereferenced its vtable to call `Release`). Also fixed the sibling eager `then_some(Key(key))` in `Key::open()` and added defensive null checks in `Drop` guards plus regression tests. Thanks to `@Fuzen777`.
+
 ## [2.30.3] - 2026-12-28
 
 ### Added

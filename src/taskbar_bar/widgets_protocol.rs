@@ -374,7 +374,9 @@ unsafe impl Send for Handle {}
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        unsafe { CloseHandle(self.0) };
+        if !self.0.is_null() {
+            unsafe { CloseHandle(self.0) };
+        }
     }
 }
 
@@ -384,7 +386,9 @@ unsafe impl Send for Key {}
 
 impl Drop for Key {
     fn drop(&mut self) {
-        unsafe { RegCloseKey(self.0) };
+        if !self.0.is_null() {
+            unsafe { RegCloseKey(self.0) };
+        }
     }
 }
 
@@ -412,7 +416,7 @@ impl Key {
         let mut key = null_mut();
         let path_w = to_wide(path);
         let status = unsafe { RegOpenKeyExW(self.0, path_w.as_ptr(), 0, KEY_READ, &mut key) };
-        (status == ERROR_SUCCESS).then_some(Key(key))
+        (status == ERROR_SUCCESS && !key.is_null()).then(|| Key(key))
     }
 
     fn get<T: Default>(&self, sub: &str, name: &str, flags: REG_ROUTINE_FLAGS) -> Option<T> {
@@ -1044,7 +1048,7 @@ mod uia {
         pub rect: RECT,
     }
 
-    struct Com(*mut c_void);
+    pub(super) struct Com(*mut c_void);
 
     impl Com {
         unsafe fn slot<F>(&self, i: usize) -> F {
@@ -1054,13 +1058,16 @@ mod uia {
 
     impl Drop for Com {
         fn drop(&mut self) {
-            let release: unsafe extern "system" fn(*mut c_void) -> u32 = unsafe { self.slot(2) };
-            unsafe { release(self.0) };
+            if !self.0.is_null() {
+                let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+                    unsafe { self.slot(2) };
+                unsafe { release(self.0) };
+            }
         }
     }
 
-    fn com(hr: HRESULT, p: *mut c_void) -> Option<Com> {
-        (hr >= 0 && !p.is_null()).then_some(Com(p))
+    pub(super) fn com(hr: HRESULT, p: *mut c_void) -> Option<Com> {
+        (hr >= 0 && !p.is_null()).then(|| Com(p))
     }
 
     #[repr(C)]
@@ -2007,5 +2014,12 @@ mod tests {
             true
         ));
         assert!(should_search_tray(Some(s(1)), false, false, false, true));
+    }
+
+    #[test]
+    fn com_wrapper_does_not_dereference_on_failure_or_null() {
+        assert!(uia::com(-1, null_mut()).is_none());
+        assert!(uia::com(0, null_mut()).is_none());
+        assert!(uia::com(-1, std::ptr::dangling_mut()).is_none());
     }
 }
