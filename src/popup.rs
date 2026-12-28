@@ -1255,7 +1255,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
             } else {
                 s(358)
             };
-            base + extra_ring + extra_mon + s(30) // Allow dragging
+            base + extra_ring + extra_mon + s(60) // Allow dragging and fullscreen overlay
         }
         SettingsTab::Notifications => s(404),
         SettingsTab::System => {
@@ -2721,7 +2721,13 @@ mod tests {
                     .rect
             };
             let drag = row(crate::tray::CMD_TOGGLE_TASKBAR_DRAGGABLE);
-            assert!(drag.bottom <= row(CMD_LOCAL_TOGGLE_APPEARANCE_ADV).top);
+            let fullscreen = row(crate::tray::CMD_TOGGLE_TASKBAR_SHOW_OVER_FULLSCREEN);
+            assert_eq!(fullscreen.top, drag.bottom);
+            // The Advanced row reserves its first pixel for the divider.
+            assert_eq!(
+                row(CMD_LOCAL_TOGGLE_APPEARANCE_ADV).top,
+                fullscreen.bottom + 1
+            );
             if expected {
                 assert_eq!(
                     row(crate::tray::CMD_TOGGLE_MATCH_PRIMARY_SIZE).bottom,
@@ -2754,6 +2760,9 @@ mod tests {
         assert!(has_command(CMD_POS_LEFT));
         assert!(has_command(CMD_POS_RIGHT));
         assert!(has_command(crate::tray::CMD_TOGGLE_TASKBAR_DRAGGABLE));
+        assert!(has_command(
+            crate::tray::CMD_TOGGLE_TASKBAR_SHOW_OVER_FULLSCREEN
+        ));
         assert!(!has_command(crate::tray::CMD_TOGGLE_MATCH_PRIMARY_SIZE));
         assert!(!st.setting_hits.iter().any(|hit| {
             (crate::tray::CMD_MONITOR_BASE..=crate::tray::CMD_MONITOR_MAX).contains(&hit.cmd_id)
@@ -3010,6 +3019,33 @@ mod tests {
             DeleteDC(dc);
             assert!(ok != 0, "GDI text measurement failed");
             size.cx
+        }
+    }
+
+    #[test]
+    fn floating_fullscreen_toggle_labels_fit_the_appearance_row() {
+        let max_w = 368 - 2 * 16 - 48;
+        for lang in [
+            crate::i18n::Lang::Tr,
+            crate::i18n::Lang::En,
+            crate::i18n::Lang::De,
+            crate::i18n::Lang::Es,
+            crate::i18n::Lang::Ru,
+            crate::i18n::Lang::Ja,
+            crate::i18n::Lang::Zh,
+            crate::i18n::Lang::Fr,
+            crate::i18n::Lang::Ko,
+            crate::i18n::Lang::Pt,
+            crate::i18n::Lang::Pl,
+        ] {
+            let label = crate::i18n::strings_for(lang).show_floating_over_fullscreen_label;
+            for face in crate::font::PRESETS {
+                let width = gdi_text_width(face, 13, FW_NORMAL as i32, label);
+                assert!(
+                    width <= max_w,
+                    "fullscreen label {label:?} needs {width}px (> {max_w}px) with {face}"
+                );
+            }
         }
     }
 

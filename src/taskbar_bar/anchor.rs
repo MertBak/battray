@@ -1053,26 +1053,65 @@ pub(super) fn is_fullscreen_active(tb_hwnd: HWND, tb_mon: HMONITOR) -> bool {
             return true;
         }
 
-        // Catch borderless-fullscreen games/video players covering the taskbar's monitor,
-        // while never hiding for Windows 11 shell flyouts (Volume, Ethernet/Wi-Fi, Notifications, Start).
         let fg = GetForegroundWindow();
-        if fg.is_null() || fg == tb_hwnd || IsWindowVisible(fg) == 0 {
+        if fg.is_null() || fg == tb_hwnd {
             return false;
         }
+        let monitor = if tb_mon.is_null() && !tb_hwnd.is_null() {
+            MonitorFromWindow(tb_hwnd, MONITOR_DEFAULTTONEAREST)
+        } else {
+            tb_mon
+        };
+        fullscreen_window(fg, monitor).unwrap_or(false)
+    }
+}
 
+/// A game can still cover one display while another display has focus.
+/// Check the frontmost app on this monitor, ignoring shell and tool windows.
+/// A normal app in front of the game should bring the widget back.
+pub(super) fn fullscreen_on_monitor(monitor: HMONITOR) -> bool {
+    struct Search {
+        monitor: HMONITOR,
+        fullscreen: bool,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
+        let search = unsafe { &mut *(data as *mut Search) };
+        if let Some(fullscreen) = fullscreen_window(hwnd, search.monitor) {
+            search.fullscreen = fullscreen;
+            return 0;
+        }
+        1
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        if !fg.is_null() && MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) == monitor {
+            // Start and other shell surfaces can temporarily reveal the taskbar for docking.
+            return fullscreen_window(fg, monitor).unwrap_or(false);
+        }
+        let mut search = Search {
+            monitor,
+            fullscreen: false,
+        };
+        EnumWindows(Some(visit), (&mut search as *mut Search) as LPARAM);
+        search.fullscreen
+    }
+}
+
+// None means the window should not obscure the app below it in a fullscreen check.
+fn fullscreen_window(fg: HWND, target: HMONITOR) -> Option<bool> {
+    unsafe {
+        if IsWindowVisible(fg) == 0
+            || windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(fg) != 0
+        {
+            return None;
+        }
         let ex_style = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
         if (ex_style & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) != 0 {
-            return false;
+            return None;
         }
-
-        // Normal maximized desktop windows with a caption bar are not fullscreen games/videos
-        // even when the taskbar is auto-hidden or a floating dock leaves work area unreserved.
-        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
-        if windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed(fg) != 0
-            && (style & windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION)
-                == windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION
-        {
-            return false;
+        let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        if !target.is_null() && fg_mon != target {
+            return None;
         }
 
         let mut cloaked = 0u32;
@@ -1084,11 +1123,11 @@ pub(super) fn is_fullscreen_active(tb_hwnd: HWND, tb_mon: HMONITOR) -> bool {
         ) == 0
             && cloaked != 0
         {
-            return false;
+            return None;
         }
 
         if is_windows_shell_process(fg) {
-            return false;
+            return None;
         }
 
         let mut cls_buf = [0u16; 64];
@@ -1109,26 +1148,24 @@ pub(super) fn is_fullscreen_active(tb_hwnd: HWND, tb_mon: HMONITOR) -> bool {
                     | "BatTrayPopupWndClass"
                     | "BatTrayTaskbarWidgetClass"
             ) {
-                return false;
+                return None;
             }
         }
 
-        let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        let target_mon = if !tb_mon.is_null() {
-            tb_mon
-        } else if !tb_hwnd.is_null() {
-            MonitorFromWindow(tb_hwnd, MONITOR_DEFAULTTONEAREST)
-        } else {
-            null_mut()
-        };
-        if !target_mon.is_null() && fg_mon != target_mon {
-            return false;
+        // Normal maximized desktop windows with a caption bar are not fullscreen games/videos
+        // even when the taskbar is auto-hidden or a floating dock leaves work area unreserved.
+        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+        if windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed(fg) != 0
+            && (style & windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION)
+                == windows_sys::Win32::UI::WindowsAndMessaging::WS_CAPTION
+        {
+            return Some(false);
         }
 
         let mut mi: MONITORINFO = zeroed();
         mi.cbSize = size_of::<MONITORINFO>() as u32;
         if GetMonitorInfoW(fg_mon, &mut mi) == 0 {
-            return false;
+            return None;
         }
         let mut fg_rc: RECT = zeroed();
         let got_bounds = DwmGetWindowAttribute(
@@ -1138,13 +1175,41 @@ pub(super) fn is_fullscreen_active(tb_hwnd: HWND, tb_mon: HMONITOR) -> bool {
             size_of::<RECT>() as u32,
         ) == 0
             || GetWindowRect(fg, &mut fg_rc) != 0;
-        if got_bounds {
-            let m = mi.rcMonitor;
-            return fg_rc.left <= m.left
-                && fg_rc.top <= m.top
-                && fg_rc.right >= m.right
-                && fg_rc.bottom >= m.bottom;
-        }
-        false
+        got_bounds.then(|| covers_monitor(fg_rc, mi.rcMonitor))
+    }
+}
+
+fn covers_monitor(window: RECT, monitor: RECT) -> bool {
+    window.left <= monitor.left
+        && window.top <= monitor.top
+        && window.right >= monitor.right
+        && window.bottom >= monitor.bottom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fullscreen_requires_coverage_of_the_whole_target_display() {
+        let display = RECT {
+            left: -1920,
+            top: -120,
+            right: 0,
+            bottom: 960,
+        };
+        let maximized = RECT {
+            bottom: 912,
+            ..display
+        };
+        let other_display = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        assert!(covers_monitor(display, display));
+        assert!(!covers_monitor(maximized, display));
+        assert!(!covers_monitor(display, other_display));
     }
 }

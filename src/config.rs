@@ -298,6 +298,7 @@ pub struct AppConfig {
     pub taskbar_position: TaskbarPosition,
     pub taskbar_floating: Option<(i32, i32)>,
     pub taskbar_draggable: bool,
+    pub taskbar_show_over_fullscreen: bool,
     pub taskbar_offset_px: i32,
     pub taskbar_monitor: u8,
     pub multi_icon_mode: bool,
@@ -361,6 +362,7 @@ impl Default for AppConfig {
             taskbar_position: TaskbarPosition::Right,
             taskbar_floating: None,
             taskbar_draggable: false,
+            taskbar_show_over_fullscreen: false,
             taskbar_offset_px: 0,
             taskbar_monitor: 0,
             multi_icon_mode: false,
@@ -696,6 +698,13 @@ impl AppConfig {
                         cfg.taskbar_draggable = false;
                     }
                 }
+                "taskbar_show_over_fullscreen" => {
+                    if v == "1" || v.eq_ignore_ascii_case("true") {
+                        cfg.taskbar_show_over_fullscreen = true;
+                    } else if v == "0" || v.eq_ignore_ascii_case("false") {
+                        cfg.taskbar_show_over_fullscreen = false;
+                    }
+                }
                 "taskbar_offset_px" => {
                     if let Ok(off) = v.parse::<i32>() {
                         cfg.taskbar_offset_px =
@@ -1000,6 +1009,10 @@ impl AppConfig {
         out.push_str(&format!(
             "taskbar_draggable={}\n",
             u8::from(self.taskbar_draggable)
+        ));
+        out.push_str(&format!(
+            "taskbar_show_over_fullscreen={}\n",
+            u8::from(self.taskbar_show_over_fullscreen)
         ));
         out.push_str(&format!("taskbar_offset_px={}\n", self.taskbar_offset_px));
         if self.taskbar_monitor == TASKBAR_MONITOR_ALL {
@@ -2058,21 +2071,29 @@ mod tests {
         let legacy = AppConfig::parse_ini("taskbar_position=left\n");
         assert_eq!(legacy.taskbar_floating, None);
         assert!(!legacy.taskbar_draggable);
+        assert!(!legacy.taskbar_show_over_fullscreen);
 
         let mut cfg = legacy;
         cfg.taskbar_floating = Some((-1920, 1080));
         cfg.taskbar_draggable = true;
+        cfg.taskbar_show_over_fullscreen = true;
         let parsed = AppConfig::parse_ini(&cfg.to_ini());
         assert_eq!(parsed.taskbar_position, TaskbarPosition::Left);
         assert_eq!(parsed.taskbar_floating, Some((-1920, 1080)));
         assert!(parsed.taskbar_draggable);
+        assert!(parsed.taskbar_show_over_fullscreen);
 
         let invalid = AppConfig::parse_ini(
             "taskbar_floating=12,-34\ntaskbar_floating=bad\ntaskbar_floating=1,2,3\n\
-             taskbar_draggable=1\ntaskbar_draggable=maybe\n",
+             taskbar_draggable=1\ntaskbar_draggable=maybe\n\
+             taskbar_show_over_fullscreen=1\ntaskbar_show_over_fullscreen=maybe\n",
         );
         assert_eq!(invalid.taskbar_floating, Some((12, -34)));
         assert!(invalid.taskbar_draggable);
+        assert!(invalid.taskbar_show_over_fullscreen);
+        let docked = AppConfig::parse_ini("taskbar_show_over_fullscreen=1\n");
+        assert_eq!(docked.taskbar_floating, None);
+        assert!(docked.taskbar_show_over_fullscreen);
         assert_eq!(
             AppConfig::parse_ini("taskbar_floating=none\n").taskbar_floating,
             None

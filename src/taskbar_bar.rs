@@ -54,14 +54,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, FindWindowExW, GA_PARENT,
     GW_CHILD, GW_HWNDNEXT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetAncestor,
     GetClassNameW, GetClientRect, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_TOP, HWND_TOPMOST, IDC_HAND,
-    IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW, SW_HIDE,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, ShowWindow,
-    ULW_ALPHA, UpdateLayeredWindow, WINDOWPOS, WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WM_WINDOWPOSCHANGING,
-    WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOP,
+    HWND_TOPMOST, IDC_HAND, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW,
+    RegisterClassW, SW_HIDE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowLongW,
+    SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WINDOWPOS, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP,
+    WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::config::{AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, TaskbarTone};
@@ -446,6 +446,7 @@ impl TaskbarWidget {
             st.enabled = config.show_taskbar_bar;
             st.floating.draggable = config.taskbar_draggable;
             st.floating.center = config.taskbar_floating;
+            st.floating.show_over_fullscreen = config.taskbar_show_over_fullscreen;
             st.style = config.taskbar_style;
             st.bar_scale = config.taskbar_scale;
             st.match_primary_size = config.match_primary_size
@@ -670,7 +671,11 @@ impl TaskbarWidget {
 
     /// Ultra-fast Z-order guard triggered immediately by WinEvent hook.
     pub fn reassert_zorder(&mut self) {
-        if self.dragging() || unsafe { (*self.state).borrow() }.floating.center.is_some() {
+        if self.dragging() {
+            return;
+        }
+        if unsafe { (*self.state).borrow() }.floating.center.is_some() {
+            self.tick_anchor();
             return;
         }
         let need_snapshot = unsafe { (*self.state).borrow() }.docked_parent.is_null()
@@ -851,7 +856,10 @@ impl TaskbarWidget {
         } else {
             null_mut()
         };
-        let reparented = prev_docked_parent != parent;
+        // Explorer can drop a child when it hides or rebuilds the taskbar.
+        // Don't mistake the cached parent for a successful attachment.
+        let reparented = prev_docked_parent != parent
+            || (!parent.is_null() && unsafe { GetAncestor(self.hwnd, GA_PARENT) } != parent);
         let docked_parent = if reparented {
             if !prev_docked_parent.is_null() {
                 undock_from_taskbar(self.hwnd);
@@ -871,12 +879,16 @@ impl TaskbarWidget {
 
         let is_docked = !docked_parent.is_null();
 
-        // When natively docked inside Explorer's Shell_TrayWnd, DWM automatically handles fullscreen & auto-hide.
-        // In floating mode (e.g. rustyfiles dock / shell replacement), guard fullscreen ourselves.
-        if !is_docked
-            && (is_fullscreen_active(tb_hwnd, anchor.monitor)
-                || (anchor.is_explorer && is_taskbar_hidden(tb_hwnd, &tb_rc)))
-        {
+        // Never display a detached topmost overlay in place of a failed Explorer
+        // attachment. The next anchor tick retries with the current taskbar.
+        if anchor.is_explorer && !is_docked {
+            self.hide_single();
+            return;
+        }
+
+        // DWM handles fullscreen and auto-hide for native Explorer children.
+        // Shell replacements and monitor fallback windows need an explicit guard.
+        if !is_docked && is_fullscreen_active(tb_hwnd, anchor.monitor) {
             self.hide_single();
             return;
         }
@@ -1362,16 +1374,29 @@ impl Drop for TaskbarWidget {
 /// ensures the widget never disappears when Volume, Network, Notifications, or Start Menu open.
 fn try_dock_into_taskbar(hwnd: HWND, tb: HWND) -> HWND {
     unsafe {
+        // WS_EX_TOPMOST is controlled by SetWindowPos, not SetWindowLongW.
+        // Hide during the transition so WM_WINDOWPOSCHANGING won't pin the
+        // floating popup back above Explorer while we demote it.
+        if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0
+            && SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+            ) == 0
+        {
+            return null_mut();
+        }
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
         let child_style = (style & !WS_POPUP) | WS_CHILD | WS_CLIPSIBLINGS;
         SetWindowLongW(hwnd, GWL_STYLE, child_style as i32);
 
-        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_TOPMOST) as i32);
         SetParent(hwnd, tb);
         if GetAncestor(hwnd, GA_PARENT) != tb {
             SetWindowLongW(hwnd, GWL_STYLE, style as i32);
-            SetWindowLongW(hwnd, GWL_EXSTYLE, ex as i32);
             return null_mut();
         }
         tb
@@ -1387,8 +1412,6 @@ fn undock_from_taskbar(hwnd: HWND) {
             GWL_STYLE,
             ((style & !(WS_CHILD | WS_CLIPSIBLINGS)) | WS_POPUP) as i32,
         );
-        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        SetWindowLongW(hwnd, GWL_EXSTYLE, (ex | WS_EX_TOPMOST) as i32);
     }
 }
 
@@ -1880,7 +1903,13 @@ unsafe extern "system" fn bar_wnd_proc(
             floating::begin(hwnd, state, lparam);
             0
         }
-        WM_CANCELMODE | WM_CAPTURECHANGED => {
+        WM_CAPTURECHANGED if state.floating.pressed() => {
+            // Start may reclaim capture as its transient taskbar closes.
+            // The press timer still tracks the physical button and Escape.
+            floating::track(hwnd, state, None);
+            0
+        }
+        WM_CANCELMODE => {
             floating::cancel(hwnd, state);
             0
         }

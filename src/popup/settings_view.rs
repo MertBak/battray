@@ -884,6 +884,16 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
             true,
             &mut state.setting_hits,
         );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.show_floating_over_fullscreen_label,
+            state.config.taskbar_show_over_fullscreen,
+            crate::tray::CMD_TOGGLE_TASKBAR_SHOW_OVER_FULLSCREEN,
+            true,
+            &mut state.setting_hits,
+        );
 
         // Progressive disclosure: Advanced Appearance
         y = ctx.draw_advanced_toggle_row(

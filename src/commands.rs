@@ -144,6 +144,10 @@ impl AppState {
             tray::CMD_TOGGLE_TASKBAR_DRAGGABLE => {
                 self.config.taskbar_draggable = !self.config.taskbar_draggable;
             }
+            tray::CMD_TOGGLE_TASKBAR_SHOW_OVER_FULLSCREEN => {
+                self.config.taskbar_show_over_fullscreen =
+                    !self.config.taskbar_show_over_fullscreen;
+            }
             CMD_OFFSET_M50 | CMD_OFFSET_M10 | CMD_OFFSET_0 | CMD_OFFSET_P10 | CMD_OFFSET_P50 => {
                 let next = match cmd {
                     CMD_OFFSET_M50 => self.config.taskbar_offset_px.saturating_sub(50),
