@@ -3,6 +3,12 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.30.5] - 2026-12-28
+
+### Added
+- **Rapoo VT7 (`24AE:1413`) & Passive Report Cache (#70):** Added the Rapoo VT7 2.4 GHz receiver (`24AE:1413`, `0xFF00:0x0002`, 19-byte report `0x07`) and cached passive battery reports in a `RapooStream` background listener (up to 15 minutes) so ~10 s idle broadcasts are no longer missed by short active read windows. Thanks to `@AKIRACW`.
+- **MCHOSE G98 V2 (`41E4:2004`) Keyboard Support (#71):** Added dedicated `0x13` 20-byte keyboard protocol handling (`0x05` wake + `0x4A` retry query) so the receiver is routed as **MCHOSE G98 V2** (Keyboard) instead of falling through to the generic CompX mouse path and showing `Sleeping —`. Also tightened `parse_aula_f75_packet` to reject `percent > 100` and check the charging bit (`resp[6] & 0x10 != 0`). Thanks to `@AKIRACW`.
+
 ## [2.30.4] - 2026-12-28
 
 ### Fixed

@@ -526,6 +526,17 @@ fn query_glorious(dev: &HidDeviceEntry, is_wired: bool) -> Option<(Option<u8>, C
 const AULA_CDEV_VID: u16 = 0x3554;
 const AULA_F75_24G_PID: u16 = 0xFA09;
 const AULA_F75_BT_PID: u16 = 0xFA08;
+const MCHOSE_G98_VID: u16 = 0x41E4;
+const MCHOSE_G98_V2_PID: u16 = 0x2004;
+
+fn build_cdev_request(cmd: u8, tag: u8) -> [u8; 20] {
+    let mut req = [0u8; 20];
+    req[0] = 0x13;
+    req[1] = cmd;
+    req[2] = tag;
+    req[19] = req[..19].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    req
+}
 
 fn parse_aula_f75_packet(resp: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
     if resp.len() < 20 || resp[0] != 0x13 || (resp[1] & 0x7F) != 0x4A {
@@ -539,8 +550,10 @@ fn parse_aula_f75_packet(resp: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
     if pct == 0 {
         return Some((None, ChargeStatus::Sleeping));
     }
-    let pct = pct.min(100);
-    let charging = resp[6] == 0x10;
+    if pct > 100 {
+        return None;
+    }
+    let charging = (resp[6] & 0x10) != 0;
     let status = if charging {
         if pct >= 100 {
             ChargeStatus::Full
@@ -557,10 +570,7 @@ fn query_aula_f75_keyboard(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeSt
     let handle = HidHandle::open_rw_overlapped(&dev.path)?;
     handle.flush_queue();
 
-    let mut req = [0u8; 20];
-    req[0] = 0x13;
-    req[1] = 0x4A;
-    req[19] = req[..19].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    let req = build_cdev_request(0x4A, 0x00);
 
     if !handle.write_overlapped(&req, 250) {
         return None;
@@ -578,9 +588,49 @@ fn query_aula_f75_keyboard(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeSt
     None
 }
 
+fn query_mchose_g98_keyboard(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+
+    let in_len = (dev.input_len as usize).max(20);
+    let mut resp = vec![0u8; in_len];
+
+    // Wake / signature step before querying battery on MCHOSE G98 V2.
+    let wake = build_cdev_request(0x05, 0x00);
+    if handle.write_overlapped(&wake, 250) {
+        let _ = handle.read_overlapped(&mut resp, 40);
+    }
+
+    for (idx, tag) in [0x00u8, 0x00, 0x01].into_iter().enumerate() {
+        if poll_stopped() {
+            return None;
+        }
+        if idx > 0 && !crate::hid_util::sleep_for_poll(25) {
+            return None;
+        }
+        let req = build_cdev_request(0x4A, tag);
+        if !handle.write_overlapped(&req, 250) {
+            continue;
+        }
+        for _ in 0..4 {
+            if poll_stopped() {
+                return None;
+            }
+            let Some(n) = handle.read_overlapped(&mut resp, 200) else {
+                break;
+            };
+            if let Some(parsed) = parse_aula_f75_packet(&resp[..n]) {
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ReceiverProtocol {
     Aula,
+    MchoseG98,
     Glorious(bool),
     CompX,
     Aurora,
@@ -597,9 +647,19 @@ fn is_aula_f75(dev: &HidDeviceEntry, product: &str) -> bool {
             || product.contains("f75"))
 }
 
+fn is_mchose_g98_v2(dev: &HidDeviceEntry) -> bool {
+    dev.vid == MCHOSE_G98_VID
+        && dev.pid == MCHOSE_G98_V2_PID
+        && dev.usage_page == USAGE_PAGE_COMPX
+        && dev.usage == 2
+        && dev.output_len == 20
+        && dev.input_len == 20
+}
+
 pub fn poll_compx(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
     poll_compx_with(hid_devices, |dev, protocol| match protocol {
         ReceiverProtocol::Aula => query_aula_f75_keyboard(dev),
+        ReceiverProtocol::MchoseG98 => query_mchose_g98_keyboard(dev),
         ReceiverProtocol::Glorious(is_wired) => query_glorious(dev, is_wired),
         ReceiverProtocol::CompX => query_compx(dev),
         ReceiverProtocol::Aurora => query_aurora(dev),
@@ -613,12 +673,12 @@ fn poll_compx_with(
     let mut out = Vec::new();
     let mut resolved = HashSet::new();
     let mut pending = HashMap::new();
-    let aula_keys: HashSet<_> = hid_devices
+    let keyboard_keys: HashSet<_> = hid_devices
         .iter()
         .filter(|dev| {
             !super::oem::claims_collection(dev)
                 && !super::sonix::matches(dev)
-                && is_aula_f75(dev, &dev.product.to_ascii_lowercase())
+                && (is_aula_f75(dev, &dev.product.to_ascii_lowercase()) || is_mchose_g98_v2(dev))
         })
         .map(HidDeviceEntry::physical_key)
         .collect();
@@ -675,7 +735,28 @@ fn poll_compx_with(
             continue;
         }
 
-        if aula_keys.contains(key) || is_non_mouse_product(&prod_lower) {
+        if is_mchose_g98_v2(dev) {
+            let (percent, status) =
+                query(dev, ReceiverProtocol::MchoseG98).unwrap_or((None, ChargeStatus::Sleeping));
+            let device = DeviceBattery {
+                id: dev.stable_id(format!("mchose:{:04x}:{:04x}", dev.vid, dev.pid)),
+                name: "MCHOSE G98 V2".to_string(),
+                kind: DeviceKind::Keyboard,
+                connection: ConnectionType::Wireless24G,
+                percent,
+                status,
+                container_id: dev.container_id.clone(),
+                eta_minutes: None,
+                since_charge_mins: None,
+                battery_parts: None,
+                history_points: Vec::new(),
+                last_seen: Instant::now(),
+            };
+            store_reading(key, device, &mut resolved, &mut pending, &mut out);
+            continue;
+        }
+
+        if keyboard_keys.contains(key) || is_non_mouse_product(&prod_lower) {
             continue;
         }
 
@@ -1052,6 +1133,52 @@ mod tests {
             parse_aula_f75_packet(&pkt),
             Some((Some(77), ChargeStatus::Charging))
         );
+
+        pkt[5] = 101; // out of range
+        pkt[19] = pkt[..19].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+        assert_eq!(parse_aula_f75_packet(&pkt), None);
+    }
+
+    #[test]
+    fn mchose_g98_v2_routes_as_keyboard_and_decodes_issue_71_capture() {
+        assert_eq!(build_cdev_request(0x05, 0x00)[19], 0x18);
+        assert_eq!(build_cdev_request(0x4A, 0x00)[19], 0x5D);
+        assert_eq!(build_cdev_request(0x4A, 0x01)[19], 0x5E);
+
+        // Exact reply captured from issue #71 (100%, Discharging).
+        let capture = [
+            0x13, 0x4A, 0x01, 0x00, 0x02, 0x64, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0xC5,
+        ];
+        assert_eq!(
+            parse_aula_f75_packet(&capture),
+            Some((Some(100), ChargeStatus::Discharging))
+        );
+
+        let entry = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: r"\\?\hid#vid_41e4&pid_2004&mi_01&col01#test".into(),
+            vid: MCHOSE_G98_VID,
+            pid: MCHOSE_G98_V2_PID,
+            usage_page: USAGE_PAGE_COMPX,
+            usage: 2,
+            input_len: 20,
+            output_len: 20,
+            feature_len: 0,
+            product: "MCHOSE G98 V2".into(),
+            container_id: Some("mchose-g98".into()),
+        };
+        let mut protocols = Vec::new();
+        let devices = poll_compx_with(std::slice::from_ref(&entry), |_, protocol| {
+            protocols.push(protocol);
+            Some((Some(100), ChargeStatus::Discharging))
+        });
+        assert_eq!(protocols, [ReceiverProtocol::MchoseG98]);
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, "MCHOSE G98 V2");
+        assert_eq!(devices[0].kind, DeviceKind::Keyboard);
+        assert_eq!(devices[0].connection, ConnectionType::Wireless24G);
+        assert_eq!(devices[0].percent, Some(100));
     }
 
     #[test]

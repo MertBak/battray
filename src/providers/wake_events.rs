@@ -11,6 +11,9 @@ pub fn supported(entry: &HidDeviceEntry) -> bool {
     if super::razer::is_barracuda_x_2022(entry) {
         return true;
     }
+    if oem::rapoo_receiver(entry) {
+        return true;
+    }
     match (
         entry.vid,
         entry.pid,
@@ -20,7 +23,6 @@ pub fn supported(entry: &HidDeviceEntry) -> bool {
     ) {
         (0x093A, 0x522C, ..) => oem::sc900_receiver(entry),
         (0x1EA7, 0x0064 | 0x0066, 0xFFB5, 1, 8) => entry.output_len == 8,
-        (0x24AE, 0x1414 | 0x1417, 0xFF00, 2, 13 | 16 | 19) => entry.output_len == entry.input_len,
         (0x046D, _, 0xFF00 | 0xFF43, _, 7 | 20) => entry.output_len == entry.input_len,
         _ => false,
     }
@@ -54,6 +56,7 @@ struct Reader {
     finished: JoinHandle<()>,
     sc900: Option<Arc<Sc900Stream>>,
     barracuda: Option<Arc<BarracudaStream>>,
+    rapoo: Option<Arc<RapooStream>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -244,6 +247,41 @@ impl Sc900Stream {
     }
 }
 
+// Passive Rapoo receivers push battery report 0x07 roughly every 10 s while idle.
+// Caching the latest frame avoids missing it during a short active read window.
+#[derive(Default)]
+pub(super) struct RapooStream(Mutex<Option<(Instant, u8, u8)>>);
+
+pub(super) const RAPOO_MAX_AGE: Duration = Duration::from_secs(15 * 60);
+
+impl RapooStream {
+    fn receive(&self, data: &[u8], now: Instant) -> bool {
+        let Ok(mut latest) = self.0.lock() else {
+            return false;
+        };
+        let Some((Some(level), _)) = oem::parse_rapoo(data, true) else {
+            return latest
+                .take_if(|(at, _, _)| now.saturating_duration_since(*at) >= RAPOO_MAX_AGE)
+                .is_some();
+        };
+        let state = data[7];
+        let changed = latest.is_none_or(|(at, prev_state, prev_level)| {
+            prev_state != state
+                || prev_level != level
+                || now.saturating_duration_since(at) >= RAPOO_MAX_AGE
+        });
+        *latest = Some((now, state, level));
+        changed
+    }
+
+    pub(super) fn latest(&self, now: Instant) -> Option<(Instant, u8, u8)> {
+        self.0
+            .lock()
+            .ok()?
+            .filter(|(at, _, _)| now.saturating_duration_since(*at) < RAPOO_MAX_AGE)
+    }
+}
+
 impl Drop for Reader {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -275,6 +313,14 @@ impl Watchers {
         reader.barracuda.as_deref()
     }
 
+    pub(super) fn rapoo_stream(&self, device: &HidDeviceEntry) -> Option<&RapooStream> {
+        let reader = self.readers.get(&device.path)?;
+        if reader.finished.is_finished() {
+            return None;
+        }
+        reader.rapoo.as_deref()
+    }
+
     pub fn reconcile(&mut self, inventory: Vec<HidDeviceEntry>, notify: Arc<Notify>) {
         self.readers.retain(|path, reader| {
             !reader.finished.is_finished() && inventory.iter().any(|dev| &dev.path == path)
@@ -301,12 +347,15 @@ impl Watchers {
             let barracuda = super::razer::is_barracuda_x_2022(&device)
                 .then(|| Arc::new(BarracudaStream::new(device.pid)));
             let b_stream = barracuda.clone();
+            let rapoo = oem::rapoo_receiver(&device).then(|| Arc::new(RapooStream::default()));
+            let r_stream = rapoo.clone();
             let Ok(finished) = thread::Builder::new()
                 .name("battray-hid-events".into())
                 .spawn(move || {
                     let Some(handle) = HidHandle::open_read(&device.path, true) else {
                         if stream.is_none()
                             && b_stream.is_none()
+                            && r_stream.is_none()
                             && let Ok(mut failed) = failed_set.lock()
                         {
                             failed.insert(device.path);
@@ -344,6 +393,14 @@ impl Watchers {
                             }
                             continue;
                         }
+                        if let Some(receiver) = &r_stream {
+                            if receiver.receive(&report[..len], Instant::now())
+                                && !running.load(Ordering::Relaxed)
+                            {
+                                notify(&device);
+                            }
+                            continue;
+                        }
                         let Some(status) = status_event(&device, &report[..len]) else {
                             continue;
                         };
@@ -367,6 +424,7 @@ impl Watchers {
                     finished,
                     sc900,
                     barracuda,
+                    rapoo,
                 },
             );
         }
@@ -437,6 +495,7 @@ mod tests {
                 finished,
                 sc900: Some(Arc::clone(&stream)),
                 barracuda: None,
+                rapoo: None,
             },
         );
         let hid = std::slice::from_ref(&entry);
@@ -663,5 +722,27 @@ mod tests {
         assert_eq!(s6.linked, Some(true));
         assert_eq!(s6.percent, Some(57));
         assert!(s6.needs_refresh);
+    }
+
+    #[test]
+    fn rapoo_stream_caches_and_expires_passive_reports() {
+        let stream = RapooStream::default();
+        let now = Instant::now();
+        let frame = [
+            0x07, 0x10, 0x02, 0x80, 0x0C, 0x80, 0x0C, 0x01, 0x64, 0x00, 0x03, 0x01, 0x00, 0x13,
+            0x46, 0x11, 0x00, 0x01, 0xAD,
+        ];
+        let refreshed = now + Duration::from_secs(10);
+        assert!(stream.receive(&frame, now));
+        assert!(!stream.receive(&frame, refreshed));
+        assert_eq!(
+            stream.latest(now + Duration::from_secs(300)),
+            Some((refreshed, 1, 100))
+        );
+        let expired = refreshed + RAPOO_MAX_AGE;
+        assert_eq!(stream.latest(expired), None);
+        assert!(stream.receive(&[], expired));
+        assert!(!stream.receive(&[], expired));
+        assert!(stream.receive(&frame, expired));
     }
 }

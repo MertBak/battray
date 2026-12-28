@@ -180,6 +180,7 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
             if dev.pid == 0xFF4C { Wireless24G } else { Usb },
             Machenike,
         ),
+        (0x24AE, 0x1413) => ("Rapoo VT7", Mouse, Wireless24G, Rapoo),
         (0x24AE, 0x1417 | 0x1414) => ("Rapoo VT Wireless", Mouse, Wireless24G, Rapoo),
         (0x24AE, 0x4617 | 0x4614) => ("Rapoo VT", Mouse, Usb, Rapoo),
         (0x3151, 0x4011)
@@ -927,7 +928,15 @@ fn read_machenike(handle: &HidHandle, receiver: bool) -> Option<Reading> {
     parse_machenike(&feature_query(handle, query, 10)?, receiver)
 }
 
-fn parse_rapoo(report: &[u8], receiver: bool) -> Option<Reading> {
+pub(super) fn rapoo_receiver(dev: &HidDeviceEntry) -> bool {
+    dev.vid == 0x24AE
+        && matches!(dev.pid, 0x1413 | 0x1414 | 0x1417)
+        && (dev.usage_page, dev.usage) == (0xFF00, 2)
+        && matches!(dev.input_len, 13 | 16 | 19)
+        && dev.input_len == dev.output_len
+}
+
+pub(super) fn parse_rapoo(report: &[u8], receiver: bool) -> Option<Reading> {
     let [7, mode, _, _, _, _, _, state, level @ 0..=100, ..] = report else {
         return None;
     };
@@ -1475,6 +1484,26 @@ pub fn poll(
             let (at, value, _) = sample?;
             return Some((spec.name, decode_packed_percent(value)?, at));
         }
+        if rapoo_receiver(entry)
+            && let Some(stream) = watchers.rapoo_stream(entry)
+        {
+            let now = Instant::now();
+            let sample = stream.latest(now);
+            crate::diagnostics::listener_result(&entry.path, || match sample {
+                Some((at, state, level)) => format!(
+                    "Rapoo input=07 state={state} level={level}% age={}s",
+                    now.saturating_duration_since(at).as_secs()
+                ),
+                None => "Rapoo waiting for input 07".into(),
+            });
+            let (at, state, level) = sample?;
+            let reading = match state {
+                1 => (Some(level), ChargeStatus::Discharging),
+                2 => (Some(level), powered(level)),
+                _ => return None,
+            };
+            return Some((spec.name, reading, at));
+        }
         let result = read_device(entry, spec, entries);
         // CLI probes have no in-memory listener. Never write the tray's history
         // or pass a previous sample off as a live discharging measurement.
@@ -1719,6 +1748,38 @@ mod tests {
             Some((Some(25), ChargeStatus::Discharging))
         );
         assert_eq!(parse_rapoo(&rapoo, false), None);
+    }
+
+    #[test]
+    fn rapoo_vt7_matches_receiver_and_decodes_issue_70_capture() {
+        let entry = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: r"\\?\hid#vid_24ae&pid_1413&mi_01&col09#test".into(),
+            vid: 0x24AE,
+            pid: 0x1413,
+            usage_page: 0xFF00,
+            usage: 2,
+            input_len: 19,
+            output_len: 19,
+            feature_len: 0,
+            product: "Rapoo Gaming Device".into(),
+            container_id: Some("rapoo-vt7".into()),
+        };
+        assert!(rapoo_receiver(&entry));
+        let spec = profile(&entry).unwrap();
+        assert_eq!(spec.name, "Rapoo VT7");
+        assert_eq!(spec.kind, DeviceKind::Mouse);
+        assert_eq!(spec.connection, ConnectionType::Wireless24G);
+
+        // Exact passive report captured from issue #70 (100%, Discharging).
+        let capture = [
+            0x07, 0x10, 0x02, 0x80, 0x0C, 0x80, 0x0C, 0x01, 0x64, 0x00, 0x03, 0x01, 0x00, 0x13,
+            0x46, 0x11, 0x00, 0x01, 0xAD,
+        ];
+        assert_eq!(
+            parse_rapoo(&capture, true),
+            Some((Some(100), ChargeStatus::Discharging))
+        );
     }
 
     #[test]
