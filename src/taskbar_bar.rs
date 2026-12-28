@@ -450,6 +450,9 @@ impl TaskbarWidget {
             let mut st = unsafe { (*self.state).borrow_mut() };
             st.animations = config.animations;
             st.enabled = config.show_taskbar_bar;
+            if !config.taskbar_draggable && st.floating.pressed() {
+                floating::cancel(self.hwnd, &mut st);
+            }
             st.floating.draggable = config.taskbar_draggable;
             st.floating.center = config.taskbar_floating;
             st.floating.show_over_fullscreen = config.taskbar_show_over_fullscreen;
@@ -681,8 +684,14 @@ impl TaskbarWidget {
         if self.dragging() {
             return;
         }
-        if unsafe { (*self.state).borrow() }.floating.center.is_some() {
-            self.tick_anchor();
+        if let Some((x, y)) = unsafe { (*self.state).borrow() }.floating.center {
+            let mut st = unsafe { (*self.state).borrow_mut() };
+            if st.enabled
+                && floating::place(self.hwnd, &mut st, POINT { x, y }, None, false).is_none()
+            {
+                drop(st);
+                self.hide_single();
+            }
             return;
         }
         let need_snapshot = unsafe { (*self.state).borrow() }.docked_parent.is_null()
@@ -2075,7 +2084,7 @@ unsafe extern "system" fn bar_wnd_proc(
             }
             0
         }
-        WM_LBUTTONUP if state.floating.draggable => {
+        WM_LBUTTONUP if state.floating.pressed() => {
             floating::track(hwnd, state, Some(lparam));
             0
         }

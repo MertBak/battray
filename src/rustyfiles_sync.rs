@@ -122,7 +122,7 @@ fn load_from_dir(dir: &Path, system_dark: bool) -> Option<RustyFilesTheme> {
     let settings_path = dir.join("settings.toml");
     let settings = fs::read_to_string(&settings_path).ok()?;
 
-    let theme_mode = extract_toml_string(&settings, "theme").unwrap_or_default();
+    let theme_mode = extract_toml_root_string(&settings, "theme").unwrap_or_default();
     let dark = match theme_mode.to_ascii_lowercase().as_str() {
         "light" => false,
         "dark" => true,
@@ -134,11 +134,11 @@ fn load_from_dir(dir: &Path, system_dark: bool) -> Option<RustyFilesTheme> {
     } else {
         "light_theme_folder"
     };
-    let theme_folder = extract_toml_string(&settings, folder_key)
-        .or_else(|| extract_toml_string(&settings, "theme_folder"));
+    let theme_folder = extract_toml_root_string(&settings, folder_key)
+        .or_else(|| extract_toml_root_string(&settings, "theme_folder"));
 
-    let font = extract_toml_string(&settings, "font_family")
-        .or_else(|| extract_toml_string(&settings, "ui_font"));
+    let font = extract_toml_root_string(&settings, "font_family")
+        .or_else(|| extract_toml_root_string(&settings, "ui_font"));
 
     let theme_toml = theme_folder
         .as_deref()
@@ -187,8 +187,8 @@ fn parse_theme_palette(
     };
 
     let colors = extract_section(content, "colors").unwrap_or(content);
-    let font = extract_toml_string(content, "font_family")
-        .or_else(|| extract_toml_string(content, "font"))
+    let font = extract_toml_root_string(content, "font_family")
+        .or_else(|| extract_toml_root_string(content, "font"))
         .or(settings_font);
 
     let window_bg = first_hex(colors, &["window_bg", "background", "bg_primary", "bg"]);
@@ -235,32 +235,46 @@ fn extract_section<'a>(toml: &'a str, section: &str) -> Option<&'a str> {
     start.map(|s| &toml[s..])
 }
 
-fn extract_toml_string(toml: &str, key: &str) -> Option<String> {
+fn extract_toml_root_string(toml: &str, key: &str) -> Option<String> {
     for line in toml.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            break;
         }
-        let Some((k, rest)) = trimmed.split_once('=') else {
-            continue;
-        };
-        if !k.trim().eq_ignore_ascii_case(key) {
-            continue;
-        }
-        let val = rest.trim();
-        let unquoted = if let Some(inner) = val.strip_prefix('"') {
-            inner.split('"').next()?
-        } else if let Some(inner) = val.strip_prefix('\'') {
-            inner.split('\'').next()?
-        } else {
-            val.split('#').next()?.trim()
-        };
-        let cleaned = unquoted.trim();
-        if !cleaned.is_empty() {
-            return Some(cleaned.to_owned());
+        if let Some(value) = parse_toml_kv_string(trimmed, key) {
+            return Some(value);
         }
     }
     None
+}
+
+fn extract_toml_string(toml: &str, key: &str) -> Option<String> {
+    for line in toml.lines() {
+        if let Some(value) = parse_toml_kv_string(line.trim(), key) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn parse_toml_kv_string(trimmed: &str, key: &str) -> Option<String> {
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let (k, rest) = trimmed.split_once('=')?;
+    if !k.trim().eq_ignore_ascii_case(key) {
+        return None;
+    }
+    let val = rest.trim();
+    let unquoted = if let Some(inner) = val.strip_prefix('"') {
+        inner.split('"').next()?
+    } else if let Some(inner) = val.strip_prefix('\'') {
+        inner.split('\'').next()?
+    } else {
+        val.split('#').next()?.trim()
+    };
+    let cleaned = unquoted.trim();
+    (!cleaned.is_empty()).then(|| cleaned.to_owned())
 }
 
 fn first_hex(toml: &str, keys: &[&str]) -> Option<(u8, u8, u8)> {
@@ -335,6 +349,17 @@ accent = "#ff0000"
         assert_eq!(parsed.surface_bg, Some((0x1c, 0x1f, 0x29)));
         assert_eq!(parsed.accent, Some((0x38, 0xbd, 0xf8)));
         assert_eq!(parsed.text_primary, Some((0xf4, 0xf4, 0xf7)));
+    }
+
+    #[test]
+    fn root_toml_keys_ignore_nested_sections() {
+        let settings =
+            "theme = \"dark\"\n\n[terminal]\ntheme = \"light\"\nfont_family = \"Consolas\"\n";
+        assert_eq!(
+            extract_toml_root_string(settings, "theme").as_deref(),
+            Some("dark")
+        );
+        assert_eq!(extract_toml_root_string(settings, "font_family"), None);
     }
 
     #[test]

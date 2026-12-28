@@ -3,6 +3,15 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.31.1] - 2026-12-28
+
+### Fixed
+- **Context Menu Soundness & Exit Hygiene:** Boxed `MenuState` instead of storing a stack pointer in `GWLP_USERDATA`, narrowed `&mut MenuState` borrows so Win32 callbacks never alias `BeginPaint`/`DefWindowProcW`, preserved `WM_QUIT` across modal loops, and added `WM_CLOSE`/`WM_DESTROY`/`WM_MOUSELEAVE` handling.
+- **AirPods BLE Alignment & Matching:** Aligned `HSTRING_HEADER` buffer to 8 bytes (`[u64; 3]`), removed the cross-model fallback that could hijack a Beats headset card with a nearby AirPods broadcast, and retained cached readings for up to 10 minutes when in-ear AirPods stop advertising.
+- **Barracuda X 2022, `RapooStream`, `wake_events` & `unknown_probe`:** Stopped busy-spinning at 100% CPU on fast HID read errors in Barracuda X 2022, prevented `RapooStream` cached reads from polluting battery history, added a 60 s open-failure retry backoff for streaming readers (removing the dead `0x24AE` `status_event` branch), and aligned `unknown_probe` BLK states (`3` Charging, `0x1A` Sleeping).
+- **Taskbar Widget & Floating Edge Cases:** Fixed swapped-button dragging (`SM_SWAPBUTTON`), scaled `Stacked`/`Bar` caption columns by `effective_scale` (`sf`), fixed pre-threshold `draggable=false` double-click/capture leak, added lightweight `recheck_floating()` on focus changes (skipping redundant `AnchorSnapshot::capture()` and pulse flips), skipped 0×0 windows in `fullscreen_window`, supported initial drop-band hits for auto-hidden docks, and guarded null `HFONT` in `render_text_mask`.
+- **Settings DPI Height Drift & Core Lifecycle Races:** Computed `settings_content_height` per exact scaled row (tested at 96 / 120 / 144 DPI with zero scroll void or rounding skew), prevented post-`CMD_EXIT` replay of queued messages, fixed `reset_device_history` racing with in-flight polls via a generation counter, upgraded silent startup update checks when manually triggered, refreshed UI after BT idle auto-disconnect, scoped root TOML reads in `rustyfiles_sync`, and deduplicated `device_order` after legacy ID migration.
+
 ## [2.31.0] - 2026-12-28
 
 ### Added

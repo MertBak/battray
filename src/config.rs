@@ -601,6 +601,10 @@ impl AppConfig {
                 changed = true;
             }
         }
+        if changed {
+            let mut seen = HashSet::new();
+            self.device_order.retain(|id| seen.insert(id.clone()));
+        }
         changed
     }
 

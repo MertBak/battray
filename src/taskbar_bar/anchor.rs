@@ -130,6 +130,13 @@ impl AnchorSnapshot {
         self.monitors.len().max(1)
     }
 
+    pub(super) fn monitor_index(&self, monitor: HMONITOR) -> Option<u8> {
+        self.monitors
+            .iter()
+            .position(|m| m.monitor == monitor)
+            .map(|i| i as u8)
+    }
+
     pub(super) fn match_primary_size(&self, target: TaskbarAnchor, scale: f32) -> f32 {
         let Some(primary) = self.for_monitor(0, true) else {
             return scale;
@@ -1175,7 +1182,10 @@ fn fullscreen_window(fg: HWND, target: HMONITOR) -> Option<bool> {
             size_of::<RECT>() as u32,
         ) == 0
             || GetWindowRect(fg, &mut fg_rc) != 0;
-        got_bounds.then(|| covers_monitor(fg_rc, mi.rcMonitor))
+        if !got_bounds || fg_rc.right <= fg_rc.left || fg_rc.bottom <= fg_rc.top {
+            return None;
+        }
+        Some(covers_monitor(fg_rc, mi.rcMonitor))
     }
 }
 

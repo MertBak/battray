@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::transmute;
 use std::ptr::null_mut;
@@ -187,13 +186,7 @@ fn select_best_reading(
                 !is_beats_model(r.model_id)
             }
         })
-        .max_by_key(|r| r.rssi)
-        .or_else(|| {
-            readings
-                .iter()
-                .filter(|r| r.rssi >= MIN_RSSI_DBM)
-                .max_by_key(|r| r.rssi)
-        })?;
+        .max_by_key(|r| r.rssi)?;
     Some((best.percent, best.status, best.parts))
 }
 
@@ -368,7 +361,7 @@ unsafe extern "system" fn handler_invoke(
 type RoInitFn = unsafe extern "system" fn(i32) -> i32;
 type RoUninitFn = unsafe extern "system" fn();
 type CreateStrRefFn =
-    unsafe extern "system" fn(*const u16, u32, *mut [u8; 24], *mut *mut c_void) -> i32;
+    unsafe extern "system" fn(*const u16, u32, *mut [u64; 3], *mut *mut c_void) -> i32;
 type RoActivateFn = unsafe extern "system" fn(*mut c_void, *mut *mut ComObject) -> i32;
 
 struct CombaseApi {
@@ -425,7 +418,7 @@ fn scan_apple_ble_once() -> Vec<AppleBleReading> {
             "Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher\0"
                 .encode_utf16()
                 .collect();
-        let mut hstring_header = [0u8; 24];
+        let mut hstring_header = [0u64; 3];
         let mut hstring: *mut c_void = null_mut();
         let hr = (api.create_str_ref)(
             class_name.as_ptr(),
@@ -508,11 +501,12 @@ fn scan_apple_ble_once() -> Vec<AppleBleReading> {
 
 struct CachedScan {
     checked_at: Instant,
+    readings_at: Instant,
     readings: Vec<AppleBleReading>,
 }
 
 thread_local! {
-    static SCAN_CACHE: RefCell<HashMap<u8, CachedScan>> = RefCell::new(HashMap::new());
+    static SCAN_CACHE: RefCell<Option<CachedScan>> = const { RefCell::new(None) };
 }
 
 pub(super) fn read(name: &str) -> Option<(u8, ChargeStatus, Option<BatteryParts>)> {
@@ -522,20 +516,31 @@ pub(super) fn read(name: &str) -> Option<(u8, ChargeStatus, Option<BatteryParts>
     let now = Instant::now();
     let readings = SCAN_CACHE.with_borrow_mut(|cache| {
         if let Some(entry) = cache
-            .get(&0)
+            .as_ref()
             .filter(|e| now.saturating_duration_since(e.checked_at) < Duration::from_secs(45))
         {
             return entry.readings.clone();
         }
         let fresh = scan_apple_ble_once();
-        cache.insert(
-            0,
-            CachedScan {
-                checked_at: Instant::now(),
-                readings: fresh.clone(),
-            },
-        );
-        fresh
+        let after = Instant::now();
+        let retained = if fresh.is_empty() {
+            cache
+                .as_ref()
+                .filter(|e| {
+                    !e.readings.is_empty()
+                        && after.saturating_duration_since(e.readings_at) < Duration::from_secs(600)
+                })
+                .map(|e| (e.readings_at, e.readings.clone()))
+        } else {
+            None
+        };
+        let (readings_at, readings) = retained.unwrap_or((after, fresh));
+        *cache = Some(CachedScan {
+            checked_at: after,
+            readings_at,
+            readings: readings.clone(),
+        });
+        readings
     });
     select_best_reading(&readings, name)
 }
@@ -564,6 +569,8 @@ mod tests {
         // Charging bits: 0x01 = broadcasting (right), 0x02 = other (left), 0x04 = case.
         let frame = make_frame(0x1420, 0x00, 0x68, 0x77);
         let reading = parse_continuity_proximity(&frame, -55).expect("airpods pro 2");
+        assert_eq!(select_best_reading(&[reading], "Beats Studio Pro"), None);
+        assert!(select_best_reading(&[reading], "AirPods Pro").is_some());
         assert_eq!(reading.percent, 60);
         assert_eq!(reading.status, ChargeStatus::Charging);
         assert_eq!(

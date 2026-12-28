@@ -580,7 +580,7 @@ impl DevicePoller {
             }
             // Repainting the same receiver sample must not advance history or
             // reset its age. Other providers timestamp each new measurement.
-            if dev.name == oem::SC900_NAME
+            if (dev.name == oem::SC900_NAME || dev.name.starts_with("Rapoo VT"))
                 && dev.connection == ConnectionType::Wireless24G
                 && let Some(previous) = self.last_observed.get(&dev.id)
                 && previous.last_seen == dev.last_seen

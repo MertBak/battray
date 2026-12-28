@@ -13,14 +13,19 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GWLP_USERDATA, GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW, IDC_ARROW,
-    IDC_HAND, LoadCursorW, MSG, RegisterClassW, SW_SHOW, SetCursor, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindow, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    IDC_HAND, LoadCursorW, MSG, PostQuitMessage, RegisterClassW, SW_SHOW, SetCursor,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WA_INACTIVE, WM_ACTIVATE,
+    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 use super::canvas::{PopupCanvas, PopupSurface};
 use super::icons::{ChromeIcon, draw_chrome_icon};
@@ -234,6 +239,7 @@ struct MenuState {
     selected: Option<usize>,
     result_cmd: u32,
     closed: bool,
+    tracking_mouse: bool,
     theme: ThemeColors,
     ui_font: String,
 }
@@ -320,16 +326,17 @@ pub fn show_context_menu(
         let h = cur_y + pad_v;
         let (x, y) = compute_menu_pos(mi.rcWork, pt, w, h, s(6));
 
-        let mut state = MenuState {
+        let state_ptr = Box::into_raw(Box::new(MenuState {
             rows,
             row_rects,
             selected: None,
             result_cmd: 0,
             closed: false,
+            tracking_mouse: false,
             theme,
             ui_font,
-        };
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut state as *mut MenuState) as isize);
+        }));
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
 
         let corner: i32 = DWMWCP_ROUNDSMALL;
         DwmSetWindowAttribute(
@@ -359,14 +366,30 @@ pub fn show_context_menu(
         InvalidateRect(hwnd, null(), 0);
 
         let mut msg: MSG = zeroed();
-        while !state.closed && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+        let mut quit_wparam: Option<WPARAM> = None;
+        loop {
+            if (*state_ptr).closed {
+                break;
+            }
+            let ret = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if ret == 0 {
+                quit_wparam = Some(msg.wParam);
+                break;
+            }
+            if ret < 0 {
+                break;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         DestroyWindow(hwnd);
-        state.result_cmd
+        let result_cmd = Box::from_raw(state_ptr).result_cmd;
+        if let Some(wparam) = quit_wparam {
+            PostQuitMessage(wparam as i32);
+        }
+        result_cmd
     }
 }
 
@@ -580,60 +603,112 @@ unsafe extern "system" fn menu_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_ERASEBKGND {
+        return 1;
+    }
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut MenuState };
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
-    let state = unsafe { &mut *ptr };
     match msg {
-        WM_ERASEBKGND => 1,
+        WM_CLOSE | WM_DESTROY => {
+            unsafe {
+                (*ptr).closed = true;
+            }
+            0
+        }
         WM_ACTIVATE => {
             if (wparam & 0xFFFF) == WA_INACTIVE as usize {
-                state.closed = true;
+                unsafe {
+                    (*ptr).closed = true;
+                }
             }
             0
         }
         WM_KEYDOWN => {
-            match wparam {
-                VK_ESCAPE => state.closed = true,
-                VK_DOWN => {
-                    move_selection(state, 1);
-                    unsafe { InvalidateRect(hwnd, null(), 0) };
-                }
-                VK_UP => {
-                    move_selection(state, -1);
-                    unsafe { InvalidateRect(hwnd, null(), 0) };
-                }
-                VK_RETURN => {
-                    if let Some(idx) = state.selected {
-                        let cmd = state.rows[idx].cmd_id();
-                        if cmd != 0 {
-                            state.result_cmd = cmd;
-                            state.closed = true;
+            let need_redraw = {
+                let state = unsafe { &mut *ptr };
+                let mut redraw = false;
+                match wparam {
+                    VK_ESCAPE => state.closed = true,
+                    VK_DOWN => {
+                        move_selection(state, 1);
+                        redraw = true;
+                    }
+                    VK_UP => {
+                        move_selection(state, -1);
+                        redraw = true;
+                    }
+                    VK_RETURN => {
+                        if let Some(idx) = state.selected {
+                            let cmd = state.rows[idx].cmd_id();
+                            if cmd != 0 {
+                                state.result_cmd = cmd;
+                                state.closed = true;
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
+                redraw
+            };
+            if need_redraw {
+                unsafe { InvalidateRect(hwnd, null(), 0) };
             }
             0
         }
         WM_MOUSEMOVE => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            let next = state
-                .row_rects
-                .iter()
-                .enumerate()
-                .find(|(i, rc)| pt_in_rect(rc, x, y) && state.rows[*i].is_selectable())
-                .map(|(i, _)| i);
+            let (need_track, next, changed) = {
+                let state = unsafe { &mut *ptr };
+                let need_track = !state.tracking_mouse;
+                if need_track {
+                    state.tracking_mouse = true;
+                }
+                let next = state
+                    .row_rects
+                    .iter()
+                    .enumerate()
+                    .find(|(i, rc)| pt_in_rect(rc, x, y) && state.rows[*i].is_selectable())
+                    .map(|(i, _)| i);
+                let changed = next != state.selected;
+                if changed {
+                    state.selected = next;
+                }
+                (need_track, next, changed)
+            };
+            if need_track {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe {
+                    TrackMouseEvent(&mut tme);
+                }
+            }
             unsafe {
                 SetCursor(LoadCursorW(
                     null_mut(),
                     if next.is_some() { IDC_HAND } else { IDC_ARROW },
                 ));
             }
-            if next != state.selected {
-                state.selected = next;
+            if changed {
+                unsafe { InvalidateRect(hwnd, null(), 0) };
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            let changed = {
+                let state = unsafe { &mut *ptr };
+                state.tracking_mouse = false;
+                let had = state.selected.is_some();
+                state.selected = None;
+                had
+            };
+            if changed {
                 unsafe { InvalidateRect(hwnd, null(), 0) };
             }
             0
@@ -641,6 +716,7 @@ unsafe extern "system" fn menu_wnd_proc(
         WM_LBUTTONUP => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let state = unsafe { &mut *ptr };
             if let Some((i, _)) = state
                 .row_rects
                 .iter()
@@ -666,6 +742,7 @@ unsafe extern "system" fn menu_wnd_proc(
                         SetBkMode(canvas.hdc(), TRANSPARENT as i32);
                         let dpi = GetDpiForWindow(hwnd).max(96);
                         let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
+                        let state = &*ptr;
                         paint_menu(&mut canvas, w, h, &s, state);
                         BitBlt(hdc, 0, 0, w, h, canvas.hdc(), 0, 0, SRCCOPY);
                     }

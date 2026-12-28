@@ -17,10 +17,17 @@ fn should_auto_install_update(
 
 impl AppState {
     pub(super) fn start_update_check(&mut self, hwnd: HWND, manual: bool, delay_secs: u64) {
-        if self.update_checking || self.update_installing {
+        if self.update_installing {
+            return;
+        }
+        if self.update_checking {
+            if manual {
+                self.manual_update_requested = true;
+            }
             return;
         }
         self.update_checking = true;
+        self.manual_update_requested = manual;
         self.apply_latest_to_ui();
         let slot = Arc::clone(&self.update_slot);
         let hwnd_raw = hwnd as usize;
@@ -45,18 +52,23 @@ impl AppState {
             .lock()
             .ok()
             .and_then(|mut guard| guard.take());
-        let Some((manual, result)) = payload else {
+        let Some((check_manual, result)) = payload else {
+            self.manual_update_requested = false;
             return;
         };
+        let manual = check_manual || std::mem::take(&mut self.manual_update_requested);
 
         let s = tr();
         match result {
             UpdateCheckResult::UpdateAvailable(info) => {
                 self.config.last_update_check_unix = unix_now_secs();
                 self.save_config();
-                let title = format!("{} ({})", s.update_avail_title, info.tag);
+                let tag = info.tag.clone();
+                let release_url = info.release_url.clone();
+                let title = format!("{} ({})", s.update_avail_title, tag);
                 self.update_retry_at = None;
-                let will_auto_install = !manual && self.can_auto_install_tag(&info.tag);
+                let will_auto_install = !manual && self.can_auto_install_tag(&tag);
+                self.available_update = Some(info);
                 if manual {
                     if let Some(popup) = &mut self.popup {
                         popup.show_settings();
@@ -64,10 +76,9 @@ impl AppState {
                 } else if !will_auto_install
                     && !(self.config.quiet_in_games && taskbar_bar::is_fullscreen_game_active())
                 {
-                    self.last_balloon_release_url = Some(info.release_url.clone());
+                    self.last_balloon_release_url = Some(release_url);
                     self.tray.show_info_balloon(&title, s.update_avail_body);
                 }
-                self.available_update = Some(info);
             }
             UpdateCheckResult::UpToDate { current, .. } => {
                 self.config.last_update_check_unix = unix_now_secs();

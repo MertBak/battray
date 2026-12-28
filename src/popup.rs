@@ -1217,56 +1217,99 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
 }
 
 fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
+    let chrome = s(46) + s(32) + s(44);
     let floating = state.config.taskbar_floating.is_some();
-    let mut extra_mon = if floating {
-        0
-    } else {
-        match state.monitor_count {
-            0 | 1 => 0,
-            2 | 3 => s(34),
-            4..=7 => s(62),
-            _ => s(90),
-        }
-    };
-    if !floating
-        && state.monitor_count > 1
-        && state.config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL
-    {
-        extra_mon += s(30);
-    }
-    let extra_ring = if state.config.taskbar_style == TaskbarStyle::Ring {
-        s(30)
-    } else {
-        0
-    };
-    let extra_auto_install = if state.config.auto_check_updates {
-        s(30)
-    } else {
-        0
-    };
-    let extra_hidden = if state.config.hidden_devices.is_empty() {
-        0
-    } else {
-        s(36)
-    };
-    match state.settings_tab {
+    let body = match state.settings_tab {
         SettingsTab::Appearance => {
-            let base = if state.appearance_advanced {
-                s(968) - if floating { s(32) } else { 0 } // Dock offset row
-            } else {
-                s(416)
-            };
-            base + extra_ring + extra_mon + s(60) // Allow dragging and fullscreen overlay
-        }
-        SettingsTab::Notifications => s(404),
-        SettingsTab::System => {
-            if state.system_advanced {
-                s(616) + extra_auto_install + extra_hidden
-            } else {
-                s(340) + extra_auto_install + extra_hidden
+            let mut h = s(32) // theme
+                + s(32) // accent
+                + s(30) // taskbar bar toggle
+                + s(60) // style 2x3 grid
+                + s(30) // scale
+                + s(30) // spacing
+                + s(32) // position
+                + s(30) // allow dragging
+                + s(30) // show floating over fullscreen
+                + s(34); // advanced toggle
+            if state.config.taskbar_style == TaskbarStyle::Ring {
+                h += s(30);
             }
+            if !floating && state.monitor_count > 1 {
+                let mcount = state
+                    .monitor_count
+                    .min((CMD_MONITOR_MAX - CMD_MONITOR_BASE + 1) as usize);
+                let total_pills = mcount + 1;
+                let mon_row_h = if total_pills > 8 {
+                    88
+                } else if total_pills > 4 {
+                    60
+                } else {
+                    32
+                };
+                h += s(mon_row_h);
+                if state.config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL {
+                    h += s(30);
+                }
+            }
+            if state.appearance_advanced {
+                let font_rows = (crate::font::PRESETS.len() as i32 + 2) / 3;
+                h += s(34 + font_rows * 29 + 8) // font panel
+                    + s(30) // taskbar tone
+                    + s(32) // animations
+                    + s(30) // bar pill
+                    + s(30) // bar opacity
+                    + s(30) // glass effect
+                    + s(30) // monochrome
+                    + s(30) // brand colors
+                    + s(30) // color levels
+                    + s(30) // hide tray icons
+                    + s(30) // hide sleeping
+                    + s(30) // hide disconnected
+                    + s(30); // only low or charging
+                if !floating {
+                    h += s(32); // offset
+                }
+            }
+            h
         }
-    }
+        SettingsTab::Notifications => {
+            s(34) // low notify
+                + s(34) // full notify
+                + s(30) // quiet games
+                + s(30) // low sound
+                + s(30) // repeat critical
+                + s(30) // connect notify
+                + s(14) // divider gap
+                + s(32) // custom sound
+                + s(32) // low action
+        }
+        SettingsTab::System => {
+            let mut h = s(32) // interval
+                + s(58) // language 2x6 grid
+                + s(30) // hotkey
+                + s(30) // autostart
+                + s(30) // auto update
+                + s(34); // advanced toggle
+            if state.config.auto_check_updates {
+                h += s(30);
+            }
+            if !state.config.hidden_devices.is_empty() {
+                h += s(2) + s(32);
+            }
+            if state.system_advanced {
+                h += s(30) // sys battery
+                    + s(30) // export json
+                    + s(32) // backup
+                    + s(32) // history export
+                    + s(30) // probe unknown
+                    + s(32) // bt idle
+                    + s(20) // providers header
+                    + s(60); // providers 2x4 grid
+            }
+            h
+        }
+    };
+    chrome + body
 }
 
 fn compute_popup_rect_pos(
@@ -2787,59 +2830,66 @@ mod tests {
         st.view = PopupView::Settings;
         let theme = ThemeColors::for_pref(st.config.theme, st.config.accent);
 
-        for floating in [false, true] {
-            for adv in [false, true] {
-                for style in [
-                    TaskbarStyle::Full,
-                    TaskbarStyle::Ring,
-                    TaskbarStyle::Stacked,
-                    TaskbarStyle::Bar,
-                ] {
-                    for mon in [1usize, 2, 4, 8] {
-                        st.settings_tab = SettingsTab::Appearance;
-                        st.appearance_advanced = adv;
-                        st.config.taskbar_style = style;
-                        st.config.taskbar_floating = floating.then_some((-1920, 1080));
-                        st.monitor_count = mon;
-                        let dims = compute_popup_size(&st, 96, 1400);
-                        let bottom = unsafe {
-                            let dc = CreateCompatibleDC(null_mut());
-                            assert!(!dc.is_null());
-                            let mut canvas = PopupCanvas::headless(dc);
-                            let b = paint_settings_view(
-                                &mut canvas,
-                                dims.0,
-                                dims.1,
-                                &|n| n,
-                                &theme,
-                                &mut st,
+        for dpi in [96u32, 120, 144] {
+            let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
+            for floating in [false, true] {
+                for adv in [false, true] {
+                    for style in [
+                        TaskbarStyle::Full,
+                        TaskbarStyle::Ring,
+                        TaskbarStyle::Stacked,
+                        TaskbarStyle::Bar,
+                    ] {
+                        for mon in [1usize, 2, 4, 8] {
+                            st.settings_tab = SettingsTab::Appearance;
+                            st.appearance_advanced = adv;
+                            st.config.taskbar_style = style;
+                            st.config.taskbar_floating = floating.then_some((-1920, 1080));
+                            st.monitor_count = mon;
+                            let dims = compute_popup_size(&st, dpi, 2000);
+                            let bottom = unsafe {
+                                let dc = CreateCompatibleDC(null_mut());
+                                assert!(!dc.is_null());
+                                let mut canvas = PopupCanvas::headless(dc);
+                                let b = paint_settings_view(
+                                    &mut canvas,
+                                    dims.0,
+                                    dims.1,
+                                    &s,
+                                    &theme,
+                                    &mut st,
+                                );
+                                DeleteDC(dc);
+                                b
+                            };
+                            let expected_h = settings_content_height(&st, &s);
+                            assert_eq!(
+                                bottom,
+                                expected_h - s(44),
+                                "Appearance (dpi={dpi}, floating={floating}, adv={adv}, style={style:?}, monitors={mon}) bottom={bottom} != body_bottom ({})",
+                                expected_h - s(44)
                             );
-                            DeleteDC(dc);
-                            b
-                        };
-                        let expected_h = settings_content_height(&st, &|n| n);
-                        assert!(
-                            bottom <= expected_h - 44,
-                            "Appearance (floating={floating}, adv={adv}, style={style:?}, monitors={mon}) bottom={bottom} exceeds body_bottom ({expected_h} - 44)"
-                        );
-                        assert!(
-                            st.setting_hits
-                                .iter()
-                                .any(|hit| hit.cmd_id == CMD_LOCAL_TOGGLE_APPEARANCE_ADV),
-                            "Appearance missing Advanced toggle"
-                        );
-                        assert_eq!(
-                            st.setting_hits
-                                .iter()
-                                .any(|hit| hit.cmd_id == CMD_TOGGLE_THIN_RING),
-                            style == TaskbarStyle::Ring,
-                            "Thin Ring toggle should only show for Ring style"
-                        );
-                        if !adv && mon == 1 && style == TaskbarStyle::Full {
-                            assert!(
-                                expected_h <= 480,
-                                "Collapsed Appearance should be compact (got {expected_h})"
-                            );
+                            if dpi == 96 {
+                                assert!(
+                                    st.setting_hits
+                                        .iter()
+                                        .any(|hit| hit.cmd_id == CMD_LOCAL_TOGGLE_APPEARANCE_ADV),
+                                    "Appearance missing Advanced toggle"
+                                );
+                                assert_eq!(
+                                    st.setting_hits
+                                        .iter()
+                                        .any(|hit| hit.cmd_id == CMD_TOGGLE_THIN_RING),
+                                    style == TaskbarStyle::Ring,
+                                    "Thin Ring toggle should only show for Ring style"
+                                );
+                                if !adv && mon == 1 && style == TaskbarStyle::Full {
+                                    assert!(
+                                        expected_h <= 480,
+                                        "Collapsed Appearance should be compact (got {expected_h})"
+                                    );
+                                }
+                            }
                         }
                     }
                 }

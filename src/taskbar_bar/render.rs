@@ -690,6 +690,9 @@ pub(super) fn render_text_mask(
             let create =
                 |px| crate::font::create(face, px, weight as i32, ANTIALIASED_QUALITY as u32);
             let mut font = create(font_px);
+            if font.is_null() {
+                return;
+            }
             let old_f = SelectObject(hdc, font);
             let mut width: SIZE = zeroed();
             if fit_number
@@ -1099,6 +1102,47 @@ fn paint_horizontal_battery_cell(
             );
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_horizontal_caption(
+    canvas: &mut Canvas,
+    state: &BarState,
+    r: RECT,
+    avail_h: i32,
+    caption: Option<&str>,
+    sf: f32,
+    font_px: i32,
+    rgba: (u8, u8, u8, u8),
+    s: &dyn Fn(i32) -> i32,
+) -> i32 {
+    let Some(cap) = caption else {
+        return r.left;
+    };
+    let cap_space = ((s(34) as f32) * sf).round() as i32;
+    let cw = (cap_space - s(2)).max(14);
+    let ch = (avail_h - s(2)).max(s(12));
+    let cmask = render_text_mask(
+        cw,
+        ch,
+        (font_px - s(2)).max(9),
+        cap,
+        true,
+        &state.ui_font,
+        true,
+    );
+    canvas.blit_mask_rect(
+        &cmask,
+        cw,
+        ch,
+        r.left + s(2),
+        r.top + s(1),
+        rgba.0,
+        rgba.1,
+        rgba.2,
+        rgba.3,
+    );
+    r.left + cap_space
 }
 
 struct BarLayout<'a> {
@@ -1677,23 +1721,17 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
 
         if style == TaskbarStyle::Stacked {
             let avail_h = (r.bottom - r.top).max(16);
-            let col_left = if let Some(cap) = caption {
-                let cw = s(32).max(14);
-                let ch = (avail_h - s(2)).max(s(12));
-                let cmask = render_text_mask(
-                    cw,
-                    ch,
-                    (font_px - s(2)).max(9),
-                    cap,
-                    true,
-                    &state.ui_font,
-                    true,
-                );
-                canvas.blit_mask_rect(&cmask, cw, ch, r.left + s(2), r.top + s(1), tr, tg, tb, ta);
-                r.left + s(34)
-            } else {
-                r.left
-            };
+            let col_left = paint_horizontal_caption(
+                canvas,
+                state,
+                r,
+                avail_h,
+                caption,
+                sf,
+                font_px,
+                (tr, tg, tb, ta),
+                s,
+            );
             let col_w = (r.right - col_left).max(12);
             let stack_icon_sz =
                 ((avail_h as f32 * 0.46).round() as i32).clamp(10, (avail_h - 11).max(10));
@@ -1733,23 +1771,17 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
 
         if style == TaskbarStyle::Bar {
             let avail_h = (r.bottom - r.top).max(16);
-            let col_left = if let Some(cap) = caption {
-                let cw = s(32).max(14);
-                let ch = (avail_h - s(2)).max(s(12));
-                let cmask = render_text_mask(
-                    cw,
-                    ch,
-                    (font_px - s(2)).max(9),
-                    cap,
-                    true,
-                    &state.ui_font,
-                    true,
-                );
-                canvas.blit_mask_rect(&cmask, cw, ch, r.left + s(2), r.top + s(1), tr, tg, tb, ta);
-                r.left + s(34)
-            } else {
-                r.left
-            };
+            let col_left = paint_horizontal_caption(
+                canvas,
+                state,
+                r,
+                avail_h,
+                caption,
+                sf,
+                font_px,
+                (tr, tg, tb, ta),
+                s,
+            );
             let cell_w = (s(8) as f32 * sf).round().clamp(6.0, 12.0);
             let cell_h = (avail_h as f32 * 0.62).round().clamp(14.0, 28.0);
             let gap = s(4).max(2);

@@ -34,11 +34,6 @@ fn status_event(entry: &HidDeviceEntry, data: &[u8]) -> Option<(u8, u8)> {
     }
     match (entry.vid, data) {
         (0x1EA7, [0xB5, 0x67, _, _, _, _, state, level @ 1..=100]) => Some((*state, *level)),
-        (0x24AE, [7, mode, _, _, _, _, _, state @ 1..=2, level @ 0..=100, ..])
-            if (mode & 0x0F) == 0 =>
-        {
-            Some((*state, *level))
-        }
         // Logitech HID++ 1.0 Device Connection notification (0x41): bit 6 (0x40) of flags is link status.
         (0x046D, [0x10 | 0x11, slot @ 1..=6, 0x41, _, flags, ..]) => Some((*slot, flags & 0x40)),
         // Logitech HID++ 2.0 WirelessDeviceStatus (0x1D4B) reconnection broadcast (sw_id == 0).
@@ -292,6 +287,7 @@ impl Drop for Reader {
 pub struct Watchers {
     readers: HashMap<Vec<u16>, Reader>,
     open_failed: Arc<Mutex<HashSet<Vec<u16>>>>,
+    stream_retry_after: Arc<Mutex<HashMap<Vec<u16>, Instant>>>,
 }
 
 pub type Notify = dyn Fn(&HidDeviceEntry) + Send + Sync;
@@ -328,12 +324,20 @@ impl Watchers {
         if let Ok(mut failed) = self.open_failed.lock() {
             failed.retain(|path| inventory.iter().any(|dev| &dev.path == path));
         }
+        let now = Instant::now();
+        if let Ok(mut retries) = self.stream_retry_after.lock() {
+            retries.retain(|path, _| inventory.iter().any(|dev| &dev.path == path));
+        }
         for device in inventory {
             if self.readers.contains_key(&device.path)
                 || self
                     .open_failed
                     .lock()
                     .is_ok_and(|failed| failed.contains(&device.path))
+                || self
+                    .stream_retry_after
+                    .lock()
+                    .is_ok_and(|retries| retries.get(&device.path).is_some_and(|&at| now < at))
             {
                 continue;
             }
@@ -342,6 +346,7 @@ impl Watchers {
             let running = Arc::clone(&stop);
             let notify = Arc::clone(&notify);
             let failed_set = Arc::clone(&self.open_failed);
+            let retry_map = Arc::clone(&self.stream_retry_after);
             let sc900 = oem::sc900_receiver(&device).then(|| Arc::new(Sc900Stream::default()));
             let stream = sc900.clone();
             let barracuda = super::razer::is_barracuda_x_2022(&device)
@@ -353,12 +358,12 @@ impl Watchers {
                 .name("battray-hid-events".into())
                 .spawn(move || {
                     let Some(handle) = HidHandle::open_read(&device.path, true) else {
-                        if stream.is_none()
-                            && b_stream.is_none()
-                            && r_stream.is_none()
-                            && let Ok(mut failed) = failed_set.lock()
-                        {
-                            failed.insert(device.path);
+                        if stream.is_none() && b_stream.is_none() && r_stream.is_none() {
+                            if let Ok(mut failed) = failed_set.lock() {
+                                failed.insert(device.path);
+                            }
+                        } else if let Ok(mut retries) = retry_map.lock() {
+                            retries.insert(device.path, Instant::now() + Duration::from_secs(60));
                         }
                         return;
                     };

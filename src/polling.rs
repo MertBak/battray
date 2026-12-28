@@ -34,6 +34,7 @@ pub(super) struct PollControl {
     pub(super) refresh_now: bool,
     pub(super) popup_refresh: bool,
     pub(super) stop: bool,
+    history_reset_gen: u64,
     history: Option<Arc<Mutex<history::BatteryHistory>>>,
     show_system_battery: bool,
     quiet_in_games: bool,
@@ -92,6 +93,7 @@ pub(super) fn reset_device_history(shared: &SharedPoll, device_id: &str) -> bool
         false
     };
     if removed && let Ok(mut ctrl) = shared.0.lock() {
+        ctrl.history_reset_gen = ctrl.history_reset_gen.wrapping_add(1);
         ctrl.latest_stats.remove(device_id);
         for dev in &mut ctrl.latest_devices {
             if dev.id == device_id {
@@ -100,6 +102,8 @@ pub(super) fn reset_device_history(shared: &SharedPoll, device_id: &str) -> bool
                 dev.history_points.clear();
             }
         }
+        ctrl.refresh_now = true;
+        shared.1.notify_all();
     }
     removed
 }
@@ -190,7 +194,15 @@ pub(super) fn spawn(
         });
         poller.watch_events(wake);
         loop {
-            let (include_sys, probe_unknown, paused, disabled, report_requested, popup_refresh) = {
+            let (
+                include_sys,
+                probe_unknown,
+                paused,
+                disabled,
+                report_requested,
+                popup_refresh,
+                reset_gen,
+            ) = {
                 let (lock, _) = &*worker_shared;
                 let Ok(mut ctrl) = lock.lock() else { break };
                 if ctrl.stop {
@@ -208,6 +220,7 @@ pub(super) fn spawn(
                     ctrl.report_requested.take(),
                     // A click during a running poll belongs to the next poll.
                     std::mem::take(&mut ctrl.popup_refresh),
+                    ctrl.history_reset_gen,
                 )
             };
             let (mut devices, report) = if let Some(target) = report_requested {
@@ -250,14 +263,16 @@ pub(super) fn spawn(
                     if let Some(report) = report {
                         ctrl.report = Some(report);
                     }
-                    for dev in &mut devices {
-                        if ctrl.paused_devices.contains_key(&dev.id) {
-                            dev.status = ChargeStatus::Paused;
+                    if ctrl.history_reset_gen == reset_gen {
+                        for dev in &mut devices {
+                            if ctrl.paused_devices.contains_key(&dev.id) {
+                                dev.status = ChargeStatus::Paused;
+                            }
                         }
+                        ctrl.latest_devices = devices;
+                        ctrl.latest_stats = stats;
+                        ctrl.latest_time = ts;
                     }
-                    ctrl.latest_devices = devices;
-                    ctrl.latest_stats = stats;
-                    ctrl.latest_time = ts;
                     ctrl.legacy_ids = legacy_ids;
                 }
             }

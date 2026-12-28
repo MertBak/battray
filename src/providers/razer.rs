@@ -420,7 +420,11 @@ fn poll_barracuda_x_2022(
                 .saturating_duration_since(Instant::now())
                 .as_millis()
                 .min(1000) as u32;
+            let read_started = Instant::now();
             let Some(n) = handle.read_overlapped(&mut rbuf, rem.max(1)) else {
+                if read_started.elapsed() < Duration::from_millis(15) {
+                    break;
+                }
                 continue;
             };
             if n >= 3 && rbuf[0] == report_id && rbuf[1] == 0xFE {

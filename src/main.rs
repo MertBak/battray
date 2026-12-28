@@ -183,6 +183,8 @@ struct AppState {
     update_installing: bool,
     update_retry_at: Option<Instant>,
     update_checking: bool,
+    manual_update_requested: bool,
+    exiting: bool,
     auto_install_failed_tag: Option<String>,
     report_pending: bool,
     hotkey_registered: bool,
@@ -198,6 +200,7 @@ struct HostState {
     app: RefCell<AppState>,
     pending: RefCell<Vec<(u32, WPARAM, LPARAM)>>,
     taskbar_created: u32,
+    exiting: std::cell::Cell<bool>,
 }
 
 fn should_hide_tray_icons(
@@ -973,6 +976,8 @@ fn main() {
             update_installing: false,
             update_retry_at: None,
             update_checking: false,
+            manual_update_requested: false,
+            exiting: false,
             auto_install_failed_tag: None,
             report_pending: false,
             hotkey_registered,
@@ -1003,6 +1008,7 @@ fn main() {
             app: RefCell::new(app),
             pending: RefCell::new(Vec::new()),
             taskbar_created: wm_taskbar_created,
+            exiting: std::cell::Cell::new(false),
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&host) as isize);
         host.app.borrow_mut().acknowledge_update_ready();
@@ -1094,6 +1100,7 @@ unsafe extern "system" fn host_wnd_proc(
                     | WM_APP_BAR_ZORDER
                     | WM_APP_BAR_DRAG
                     | WM_APP_BAR_PROTOCOL
+                    | WM_APP_BAR_FOLLOW
                     | WM_DEVICECHANGE
                     | WM_POWERBROADCAST
                     | WM_SETTINGCHANGE
@@ -1111,9 +1118,16 @@ unsafe extern "system" fn host_wnd_proc(
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
     let result = dispatch_host_message(&mut app, hwnd, msg, wparam, lparam, taskbar_created);
+    if app.exiting {
+        host.exiting.set(true);
+    }
     drop(app);
-    for (msg, wparam, lparam) in host.pending.take() {
-        unsafe { PostMessageW(hwnd, msg, wparam, lparam) };
+    if host.exiting.get() {
+        host.pending.borrow_mut().clear();
+    } else {
+        for (msg, wparam, lparam) in host.pending.take() {
+            unsafe { PostMessageW(hwnd, msg, wparam, lparam) };
+        }
     }
     result
 }
@@ -1404,10 +1418,21 @@ fn dispatch_host_message(
                     && !app.config.disabled_providers.contains("controllers")
                     && app.has_active_bt_gamepad();
                 if app.bt_idle.tick(idle_mins, track_gamepad) {
-                    std::thread::spawn(|| {
+                    let shared = Arc::clone(&app.shared);
+                    std::thread::spawn(move || {
+                        let mut disconnected = false;
                         for (_name, addr) in providers::bluetooth::connected_bt_gamepad_addresses()
                         {
                             providers::bluetooth::disconnect_bt_device(addr);
+                            disconnected = true;
+                        }
+                        if disconnected {
+                            std::thread::sleep(Duration::from_millis(300));
+                            let (lock, cv) = &*shared;
+                            if let Ok(mut ctrl) = lock.lock() {
+                                ctrl.refresh_now = true;
+                                cv.notify_all();
+                            }
                         }
                     });
                 }
@@ -1423,6 +1448,7 @@ fn dispatch_host_message(
         WM_QUERYENDSESSION => 1,
         WM_ENDSESSION => {
             if wparam != 0 {
+                app.exiting = true;
                 if let Some(ref mut bar) = app.bar {
                     bar.hide();
                     bar.shutdown_protocol();

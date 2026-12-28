@@ -2,9 +2,11 @@ use super::*;
 use windows_sys::Win32::Graphics::Gdi::MonitorFromPoint;
 use windows_sys::Win32::UI::HiDpi::{GetSystemMetricsForDpi, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_ESCAPE, VK_LBUTTON,
+    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SM_CXDRAG, SM_CYDRAG};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetSystemMetrics, SM_CXDRAG, SM_CYDRAG, SM_SWAPBUTTON,
+};
 
 #[derive(Default)]
 pub(super) struct FloatingState {
@@ -103,13 +105,17 @@ fn contains(rc: RECT, pt: POINT) -> bool {
 fn taskbar_at(pt: POINT, initial: &[(HMONITOR, RECT)]) -> Option<u8> {
     let monitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
     let snapshot = AnchorSnapshot::capture();
-    (0..snapshot.monitor_count().min(8) as u8).find(|&idx| {
-        snapshot.for_monitor(idx, true).is_some_and(|a| {
-            a.monitor == monitor
-                && ((!a.hwnd.is_null() && contains(a.tb_rc, pt))
-                    || in_initial_band(initial, monitor, pt))
-        })
-    })
+    let live = (0..snapshot.monitor_count().min(8) as u8).find(|&idx| {
+        snapshot
+            .for_monitor(idx, true)
+            .is_some_and(|a| a.monitor == monitor && !a.hwnd.is_null() && contains(a.tb_rc, pt))
+    });
+    if live.is_some() {
+        return live;
+    }
+    in_initial_band(initial, monitor, pt)
+        .then(|| snapshot.monitor_index(monitor).filter(|&idx| idx < 8))
+        .flatten()
 }
 
 fn in_initial_band(initial: &[(HMONITOR, RECT)], monitor: HMONITOR, pt: POINT) -> bool {
@@ -230,7 +236,12 @@ pub(super) fn track(hwnd: HWND, st: &mut BarState, button_up: Option<LPARAM>) {
         cancel(hwnd, st);
         return;
     };
-    let released = button_up.is_some() || unsafe { GetAsyncKeyState(VK_LBUTTON.into()) >= 0 };
+    let primary_vk = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        VK_RBUTTON
+    } else {
+        VK_LBUTTON
+    };
+    let released = button_up.is_some() || unsafe { GetAsyncKeyState(primary_vk.into()) >= 0 };
     if !drag.moving {
         let click = !drag.crossed_threshold(pt);
         if click || drag.dock.is_some_and(|rc| contains(rc, pt)) {

@@ -97,9 +97,11 @@ pub(crate) fn parse_blk_probe_reply(report: &[u8]) -> Option<(u8, ChargeStatus)>
         return None;
     }
     let status = match pkt[3] {
-        1 => ChargeStatus::Charging,
+        0x1A => return None,
+        1 | 3 => ChargeStatus::Charging,
         4 if pct >= 100 => ChargeStatus::Full,
-        _ => ChargeStatus::Discharging,
+        0 | 2 => ChargeStatus::Discharging,
+        _ => return None,
     };
     Some((pct, status))
 }
@@ -322,6 +324,15 @@ mod tests {
         assert_eq!(
             parse_blk_probe_reply(&[0x55, 0x65, 62, 2]),
             Some((62, ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            parse_blk_probe_reply(&[0x55, 0x65, 62, 3]),
+            Some((62, ChargeStatus::Charging))
+        );
+        assert_eq!(parse_blk_probe_reply(&[0x55, 0x65, 62, 0x1A]), None);
+        assert_eq!(
+            parse_blk_probe_reply(&[0x55, 0x65, 100, 4]),
+            Some((100, ChargeStatus::Full))
         );
         assert_eq!(parse_blk_probe_reply(&[0x55, 0x65, 0, 0]), None);
 
