@@ -3,6 +3,14 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.30.3] - 2026-12-28
+
+### Added
+- **Show Floating Widget Over Fullscreen Apps (#68):** Added opt-in **Settings → Appearance → Show floating widget over fullscreen apps** (`taskbar_show_over_fullscreen`, off by default) in all 11 languages; affects only the floating widget while docked widgets remain under taskbar control. Thanks to `@jeremygold02`.
+
+### Fixed
+- **Native Taskbar Re-Docking & Multi-Monitor Fullscreen Visibility (#68):** Cleared `WS_EX_TOPMOST` via `SetWindowPos(HWND_NOTOPMOST)` before re-attaching to Explorer, verified actual parent attachment via `GetAncestor`, remembered initial taskbar drop bands when Start closes mid-drag, and checked per-monitor fullscreen coverage so a fullscreen app hides a floating widget on its display even when another display has focus. Thanks to `@jeremygold02`.
+
 ## [2.30.2] - 2026-12-28
 
 ### Added
