@@ -191,6 +191,9 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         {
             ("MonsGeek Wireless Keyboard", Keyboard, Wireless24G, Royuan)
         }
+        (0x3151, 0x5009) if dev.product.trim().eq_ignore_ascii_case("RT80") => {
+            ("EPOMAKER RT80", Keyboard, Wireless24G, Royuan)
+        }
         (0x1E71, 0x2101) => ("NZXT Lift Elite Wireless", Mouse, Wireless24G, Nzxt),
         (0x1E71, 0x2129) => ("NZXT Lift Elite Wireless", Mouse, Usb, Nzxt),
         (0x3710, 0x5405) => ("Pulsar PRO Dongle", Mouse, Wireless24G, PulsarB4),
@@ -962,15 +965,24 @@ fn read_rapoo(dev: &HidDeviceEntry, receiver: bool) -> Option<Reading> {
     )
 }
 
-fn read_royuan(handle: &HidHandle) -> Option<Reading> {
+pub(super) fn parse_royuan(report: &[u8]) -> Option<Reading> {
+    let [0, response, percent @ 1..=100, _, _, _, 1, ..] = report else {
+        return None;
+    };
+    (*response != 0).then_some((Some(*percent), ChargeStatus::Unknown))
+}
+
+fn read_royuan(path: &[u16], handle: &HidHandle) -> Option<Reading> {
     let mut query = [0; 65];
     query[1] = 0xF7;
     query[8] = 8;
     let report = feature_query(handle, query, 20)?;
-    let [0, response, percent @ 1..=100, _, _, _, 1, ..] = report else {
-        return None;
-    };
-    (response != 0).then_some((Some(percent), ChargeStatus::Unknown))
+    let parsed = parse_royuan(&report);
+    if parsed.is_none() {
+        let hex: Vec<String> = report.iter().take(10).map(|b| format!("{b:02X}")).collect();
+        crate::diagnostics::protocol_result(path, || format!("Royuan rx={}", hex.join(" ")));
+    }
+    parsed
 }
 
 fn parse_nzxt(report: &[u8]) -> Option<Reading> {
@@ -1398,7 +1410,7 @@ fn read_device(
         Areson => read_areson(dev, entries),
         Rapoo => read_rapoo(dev, receiver),
         Machenike => read_machenike(&HidHandle::open_feature(&dev.path)?, receiver),
-        Royuan => read_royuan(&HidHandle::open_feature(&dev.path)?),
+        Royuan => read_royuan(&dev.path, &HidHandle::open_feature(&dev.path)?),
         PulsarFeinmann => read_pulsar_feinmann(&HidHandle::open_feature(&dev.path)?),
         PulseExplore => read_pulse_explore(&HidHandle::open_feature(&dev.path)?, dev.feature_len),
         Vaxee => read_vaxee(&HidHandle::open_feature(&dev.path)?),
@@ -1780,6 +1792,36 @@ mod tests {
             parse_rapoo(&capture, true),
             Some((Some(100), ChargeStatus::Discharging))
         );
+    }
+
+    #[test]
+    fn epomaker_rt80_matches_royuan_profile_and_decodes_reply() {
+        let entry = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: r"\\?\hid#vid_3151&pid_5009&mi_02#test".into(),
+            vid: 0x3151,
+            pid: 0x5009,
+            usage_page: 0xFFFF,
+            usage: 2,
+            input_len: 0,
+            output_len: 0,
+            feature_len: 65,
+            product: "RT80".into(),
+            container_id: Some("rt80".into()),
+        };
+        let spec = profile(&entry).unwrap();
+        assert_eq!(spec.name, "EPOMAKER RT80");
+        assert_eq!(spec.kind, DeviceKind::Keyboard);
+        assert_eq!(spec.connection, ConnectionType::Wireless24G);
+
+        let mut reply = [0u8; 65];
+        reply[..7].copy_from_slice(&[0x00, 0x01, 82, 0x00, 0x00, 0x00, 0x01]);
+        assert_eq!(
+            parse_royuan(&reply),
+            Some((Some(82), ChargeStatus::Unknown))
+        );
+        reply[6] = 0;
+        assert_eq!(parse_royuan(&reply), None);
     }
 
     #[test]

@@ -424,8 +424,8 @@ pub(super) fn poll_finalmouse(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
     })
 }
 
-/// The AJAZZ 2.4G 8K receiver (`3151:5007`, shared by the AJ179APEX / AM Infinity 8K AJ-series
-/// docks) exposes a vendor feature collection `FFFF:0002`.
+/// The AJAZZ 2.4G 8K receiver (`3151:5007` / `3151:402D`, shared by the AJ179APEX / AM Infinity 8K
+/// AJ-series docks) exposes a vendor feature collection `FFFF:0002`.
 pub(super) fn poll_ajazz_8k_receiver(entry: &HidDeviceEntry) -> Option<DeviceBattery> {
     if (entry.usage_page, entry.usage) != (0xFFFF, 0x0002) || entry.feature_len < 8 {
         return None;
@@ -437,12 +437,40 @@ pub(super) fn poll_ajazz_8k_receiver(entry: &HidDeviceEntry) -> Option<DeviceBat
     wake[0] = 0xF7;
     handle.set_feature(&wake);
 
+    let mut last_raw: Option<Vec<u8>> = None;
+    let mut reading = None;
     let mut buf = vec![0u8; len];
     buf[0] = 0x05;
-    if !handle.get_feature(&mut buf) {
-        return None;
+    if handle.get_feature(&mut buf) {
+        reading = parse_ajazz_8k_reply(&buf);
+        if reading.is_none() {
+            last_raw = Some(buf.iter().take(10).copied().collect());
+        }
     }
-    let (pct, status) = parse_ajazz_8k_reply(&buf)?;
+    if reading.is_none() && len == 65 {
+        let mut query = [0u8; 65];
+        query[1] = 0xF7;
+        query[8] = 8;
+        if handle.set_feature(&query) && crate::hid_util::sleep_for_poll(20) {
+            let mut reply = [0u8; 65];
+            if handle.get_feature(&mut reply) {
+                reading = super::super::oem::parse_royuan(&reply)
+                    .and_then(|(pct, status)| pct.map(|p| (p, status)));
+                if reading.is_none() && last_raw.is_none() {
+                    last_raw = Some(reply.iter().take(10).copied().collect());
+                }
+            }
+        }
+    }
+    let Some((pct, status)) = reading else {
+        if let Some(raw) = last_raw {
+            let hex: Vec<String> = raw.iter().map(|b| format!("{b:02X}")).collect();
+            crate::diagnostics::protocol_result(&entry.path, || {
+                format!("AJAZZ 8K rx={}", hex.join(" "))
+            });
+        }
+        return None;
+    };
     let name = if entry.product.trim().is_empty() {
         "AJAZZ Wireless Mouse".to_string()
     } else {
@@ -790,6 +818,14 @@ mod tests {
         assert_eq!(parse_ajazz_8k_reply(&[0x05, 0, 0, 0, 1, 1, 1, 2]), None);
         assert_eq!(parse_ajazz_8k_reply(&[0xF7, 0, 0, 0x64, 1, 1, 1, 2]), None);
         assert_eq!(parse_ajazz_8k_reply(&[0x05, 0, 0]), None);
+
+        // Royuan fallback format (report ID 0, status=1, percent=74, linked=1).
+        let mut royuan = [0u8; 65];
+        royuan[..7].copy_from_slice(&[0x00, 0x01, 74, 0x00, 0x00, 0x00, 0x01]);
+        assert_eq!(
+            super::super::super::oem::parse_royuan(&royuan),
+            Some((Some(74), ChargeStatus::Unknown))
+        );
     }
 
     #[test]

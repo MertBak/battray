@@ -3,6 +3,14 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.31.2] - 2026-12-28
+
+### Added
+- **AJAZZ 2.4G 8K (`3151:402D`) & EPOMAKER RT80 (`3151:5009`) Support (#74):** Routed `3151:402D` (`AJAZZ 2.4G 8K`, `UP=0xFFFF`, `usage=2`, 65-byte feature report) to the AJAZZ 8K receiver reader (with a Royuan `0xF7` fallback), and added `3151:5009` (`RT80`) to the Royuan keyboard profile. Both readers now log the first 10 bytes of unrecognized replies in Diagnostics. Thanks to `@exopken`.
+
+### Fixed
+- **rustyfiles Add-on Self-Update Cleanup & `current` Junction (#73):** `apply_store_update` and startup `cleanup_update_artifacts` now update the `current` NTFS directory junction to point to the active installed version and prune old semver version folders (only after verifying `installed.json` matches the running executable, skipping reparse points, and preserving any folder containing non-BatTray files). Thanks to `@KeremKuyucu`.
+
 ## [2.31.1] - 2026-12-28
 
 ### Fixed

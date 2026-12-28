@@ -48,7 +48,9 @@ pub fn poll_community(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 mice::poll_finalmouse(entry)
             }
             VID_YICHIP_AKKO if entry.usage_page == 0xFFFF => {
-                if entry.pid == 0x5007 {
+                if matches!(entry.pid, 0x5007 | 0x402D)
+                    || entry.product.to_ascii_lowercase().contains("ajazz 2.4g 8k")
+                {
                     mice::poll_ajazz_8k_receiver(entry)
                 } else {
                     keyboards::poll_yichip_3151(entry)

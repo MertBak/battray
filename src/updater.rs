@@ -3,6 +3,7 @@ use std::fs;
 use std::io::Write;
 use std::mem::size_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,9 @@ use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_SUCCESS, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_DISABLE_REDIRECTS,
     WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_QUERY_FLAG_NUMBER,
@@ -24,8 +27,11 @@ use windows_sys::Win32::Security::Cryptography::{
     BCryptImportKeyPair, BCryptOpenAlgorithmProvider, BCryptVerifySignature,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    CreateFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, OPEN_EXISTING,
 };
+use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateEventW, EVENT_MODIFY_STATE, OpenEventW, OpenProcess,
@@ -954,6 +960,9 @@ fn apply_store_update(
             && fs::read_to_string(&manifest).ok().as_deref() == Some(before.as_str())
             && crate::config::write_atomic(&manifest, metadata.as_bytes()).is_ok()
         {
+            if let Some(target_dir) = target.parent() {
+                let _ = sync_store_current_junction(addon, target_dir);
+            }
             return Some(());
         }
         let _ = child.kill();
@@ -1199,17 +1208,187 @@ pub fn cleanup_current_update_artifacts() {
     }
 }
 
+const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+
+fn sync_store_current_junction(addon: &Path, target: &Path) -> bool {
+    let Ok(canonical) = fs::canonicalize(target) else {
+        return false;
+    };
+    let canonical_str = canonical.to_string_lossy();
+    let print_str = canonical_str
+        .strip_prefix(r"\\?\")
+        .unwrap_or(canonical_str.as_ref());
+    if print_str.starts_with(r"UNC\") || print_str.starts_with(r"\\") {
+        return false;
+    }
+
+    let current = addon.join("current");
+    if let Ok(meta) = fs::symlink_metadata(&current) {
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0 {
+            return false;
+        }
+        if fs::canonicalize(&current).ok().as_ref() == Some(&canonical) {
+            return true;
+        }
+        if fs::remove_dir(&current).is_err() {
+            return false;
+        }
+    }
+
+    if fs::create_dir(&current).is_err() {
+        return false;
+    }
+
+    let substitute_str = format!(r"\??\{print_str}");
+    let sub_u16: Vec<u16> = substitute_str.encode_utf16().collect();
+    let prn_u16: Vec<u16> = print_str.encode_utf16().collect();
+    let (Some(sub_bytes), Some(prn_bytes)) = (
+        u16::try_from(sub_u16.len().saturating_mul(2)).ok(),
+        u16::try_from(prn_u16.len().saturating_mul(2)).ok(),
+    ) else {
+        let _ = fs::remove_dir(&current);
+        return false;
+    };
+    let (Some(prn_offset), Some(reparse_data_len)) = (
+        sub_bytes.checked_add(2),
+        8u16.checked_add(sub_bytes)
+            .and_then(|v| v.checked_add(2))
+            .and_then(|v| v.checked_add(prn_bytes))
+            .and_then(|v| v.checked_add(2)),
+    ) else {
+        let _ = fs::remove_dir(&current);
+        return false;
+    };
+
+    let mut buf = Vec::with_capacity(8 + reparse_data_len as usize);
+    buf.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_le_bytes());
+    buf.extend_from_slice(&reparse_data_len.to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes()); // ReparseDataLength + Reserved
+    buf.extend_from_slice(&0u16.to_le_bytes()); // SubstituteNameOffset
+    buf.extend_from_slice(&sub_bytes.to_le_bytes()); // SubstituteNameLength
+    buf.extend_from_slice(&prn_offset.to_le_bytes()); // PrintNameOffset
+    buf.extend_from_slice(&prn_bytes.to_le_bytes()); // PrintNameLength
+    for unit in sub_u16 {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());
+    for unit in prn_u16 {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+    buf.extend_from_slice(&0u16.to_le_bytes());
+
+    let current_w = to_wide(&current.to_string_lossy());
+    let ok = unsafe {
+        let handle = CreateFileW(
+            current_w.as_ptr(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            false
+        } else {
+            let mut returned = 0u32;
+            let res = DeviceIoControl(
+                handle,
+                FSCTL_SET_REPARSE_POINT,
+                buf.as_ptr().cast(),
+                buf.len() as u32,
+                null_mut(),
+                0,
+                &mut returned,
+                null_mut(),
+            );
+            CloseHandle(handle);
+            res != 0
+        }
+    };
+    if !ok {
+        let _ = fs::remove_dir(&current);
+    }
+    ok
+}
+
+fn is_allowed_store_file(name: &str) -> bool {
+    if name.eq_ignore_ascii_case("battray.exe") {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("battray.exe.update-") else {
+        return false;
+    };
+    let token = rest
+        .strip_suffix(".stage.exe")
+        .or_else(|| rest.strip_suffix(".setup.exe"))
+        .or_else(|| rest.strip_suffix(".replacement"));
+    token.is_some_and(is_valid_update_token)
+}
+
+fn remove_old_store_version_dir(dir: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(dir) else {
+        return false;
+    };
+    if !meta.is_dir() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(entry_meta) = fs::symlink_metadata(&path) else {
+            return false;
+        };
+        if !entry_meta.is_file()
+            || (entry_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        {
+            return false;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            return false;
+        };
+        if !is_allowed_store_file(&name) {
+            return false;
+        }
+        files.push(path);
+    }
+    for file in files {
+        if fs::remove_file(&file).is_err() {
+            return false;
+        }
+    }
+    fs::remove_dir(dir).is_ok()
+}
+
 fn cleanup_update_artifacts(exe: &Path) {
     cleanup_update_stages(exe);
-    if let Some(addon) = store_addon_dir(exe)
-        && let Ok(entries) = fs::read_dir(addon)
-    {
+    let Some(addon) = store_addon_dir(exe) else {
+        return;
+    };
+    let active_verified = managed_store_dir(exe).is_some()
+        && fs::read_to_string(addon.join("installed.json"))
+            .ok()
+            .as_deref()
+            .and_then(|json| installed_store_version(json, exe))
+            .is_some();
+    if active_verified && let Some(active_dir) = exe.parent() {
+        let _ = sync_store_current_junction(addon, active_dir);
+    }
+    if let Ok(entries) = fs::read_dir(addon) {
         for entry in entries.flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_dir())
                 && entry.file_name().to_str().and_then(parse_semver).is_some()
                 && Some(entry.path().as_path()) != exe.parent()
             {
                 cleanup_update_stages(&entry.path().join("battray.exe"));
+                if active_verified {
+                    let _ = remove_old_store_version_dir(&entry.path());
+                }
             }
         }
     }
@@ -1472,6 +1651,91 @@ mod tests {
         assert!(!replacement.exists());
         assert!(backup.exists());
         assert!(invalid.exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn store_cleanup_updates_current_junction_and_prunes_old_versions() {
+        let root = std::env::temp_dir().join(format!(
+            "battray-store-prune-{}",
+            unique_update_token().unwrap()
+        ));
+        let addon = root.join("rustyfiles-addons").join("battray");
+        let old_dir = addon.join("2.30.3");
+        let user_dir = addon.join("2.30.5");
+        let new_dir = addon.join("2.31.2");
+        for dir in [&old_dir, &user_dir, &new_dir] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("battray.exe"), b"fixture").unwrap();
+        }
+        fs::write(user_dir.join("config.ini"), b"keep=1\n").unwrap();
+        fs::write(
+            addon.join("installed.json"),
+            br#"{"version":"2.31.2","exe":"battray.exe"}"#,
+        )
+        .unwrap();
+        assert!(sync_store_current_junction(&addon, &old_dir));
+
+        cleanup_update_artifacts(&new_dir.join("battray.exe"));
+
+        assert!(!old_dir.exists());
+        assert!(user_dir.exists());
+        assert!(new_dir.exists());
+        assert_eq!(
+            fs::canonicalize(addon.join("current")).ok(),
+            fs::canonicalize(&new_dir).ok()
+        );
+        let _ = fs::remove_dir(addon.join("current"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn store_cleanup_skips_pruning_when_running_stale_version() {
+        let root = std::env::temp_dir().join(format!(
+            "battray-store-stale-{}",
+            unique_update_token().unwrap()
+        ));
+        let addon = root.join("rustyfiles-addons").join("battray");
+        let old_dir = addon.join("2.30.3");
+        let new_dir = addon.join("2.31.2");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&new_dir).unwrap();
+        fs::write(old_dir.join("battray.exe"), b"old").unwrap();
+        fs::write(new_dir.join("battray.exe"), b"new").unwrap();
+        fs::write(
+            addon.join("installed.json"),
+            br#"{"version":"2.31.2","exe":"battray.exe"}"#,
+        )
+        .unwrap();
+        assert!(sync_store_current_junction(&addon, &new_dir));
+
+        cleanup_update_artifacts(&old_dir.join("battray.exe"));
+
+        assert!(old_dir.exists());
+        assert!(new_dir.exists());
+        assert_eq!(
+            fs::canonicalize(addon.join("current")).ok(),
+            fs::canonicalize(&new_dir).ok()
+        );
+        let _ = fs::remove_dir(addon.join("current"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn store_junction_never_overwrites_regular_current_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "battray-store-regular-{}",
+            unique_update_token().unwrap()
+        ));
+        let addon = root.join("rustyfiles-addons").join("battray");
+        let current = addon.join("current");
+        let new_dir = addon.join("2.31.2");
+        fs::create_dir_all(&current).unwrap();
+        fs::create_dir_all(&new_dir).unwrap();
+        fs::write(current.join("keep.txt"), b"user-data").unwrap();
+
+        assert!(!sync_store_current_junction(&addon, &new_dir));
+        assert!(current.join("keep.txt").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 }
