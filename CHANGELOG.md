@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.30.2] - 2026-12-28
+
+### Added
+- **Cooler Master MM731 / MM712 Support & Brand Color (#67):** Added 2.4 GHz receiver (`2516:01B7`, `mi_03`, `0xFF0A:0x0001`, 33-byte reports) and wired USB (`2516:0167` / `0169`, 65-byte reports) battery and charging support (`46 81 00` → `47 81`), plus Cooler Master purple brand colors on dark and light taskbars. Thanks to `@MrCjxer`.
+
 ## [2.30.1] - 2026-12-28
 
 ### Added

@@ -1670,6 +1670,13 @@ pub(crate) fn brand_color_rgb(name: &str, light: bool) -> Option<(u8, u8, u8)> {
         ((74, 222, 128), (16, 124, 16))
     } else if l.contains("8bitdo") || l.contains("lamzu") || l.contains("pulsar") {
         ((192, 132, 252), (126, 34, 206))
+    } else if l.contains("cooler master")
+        || l.contains("coolermaster")
+        || l.contains("mm731")
+        || l.contains("mm712")
+        || l.contains("2516:")
+    {
+        ((168, 85, 247), (126, 34, 206))
     } else if l.contains("apple") || l.contains("airpods") || l.contains("magic ") {
         ((226, 232, 240), (51, 65, 85))
     } else if l.contains("jbl") || l.contains("jabra") {
@@ -1760,6 +1767,18 @@ mod tests {
         assert_eq!(
             brand_color_rgb_for_device("My Mouse", "razer:1532:00C0", false),
             Some((68, 214, 44))
+        );
+        assert_eq!(
+            brand_color_rgb("Cooler Master MM731", false),
+            Some((168, 85, 247))
+        );
+        assert_eq!(
+            brand_color_rgb("Cooler Master MM731", true),
+            Some((126, 34, 206))
+        );
+        assert_eq!(
+            brand_color_rgb_for_device("My Mouse", "oem:2516:01b7", false),
+            Some((168, 85, 247))
         );
         assert_eq!(brand_color_rgb("Unknown Generic Mouse", false), None);
 

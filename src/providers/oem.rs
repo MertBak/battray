@@ -46,6 +46,7 @@ enum Protocol {
     Raigor,
     AtkNano,
     ZhuAudio,
+    CoolerMaster,
 }
 
 struct Profile {
@@ -244,6 +245,14 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         }
         (0x373B, 0x1178) => ("ATK 8K Nano Mouse", Mouse, Wireless24G, AtkNano),
         (0x3654, 0x5055) => ("ZhuAudio ZG4", Headset, Wireless24G, ZhuAudio),
+        (0x2516, 0x01B7) => (
+            "Cooler Master Wireless Mouse",
+            Mouse,
+            Wireless24G,
+            CoolerMaster,
+        ),
+        (0x2516, 0x0167) => ("Cooler Master MM731", Mouse, Usb, CoolerMaster),
+        (0x2516, 0x0169) => ("Cooler Master MM712", Mouse, Usb, CoolerMaster),
         _ => return None,
     };
 
@@ -334,6 +343,11 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         Raigor => interrupt_collection(dev, 0xFFB5, 1, 8) && dev.feature_len == 0,
         AtkNano => interrupt_collection(dev, 0xFF10, 1, 65) && dev.feature_len == 9,
         ZhuAudio => interrupt_collection(dev, 0xFF05, 1, 64) && dev.feature_len == 0,
+        CoolerMaster => {
+            (dev.usage_page, dev.usage, dev.feature_len) == (0xFF0A, 1, 0)
+                && matches!((dev.input_len, dev.output_len), (33, 33) | (65, 65))
+                && crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_03")
+        }
     };
     qualifies.then_some(Profile {
         name,
@@ -1321,6 +1335,39 @@ fn read_zhuaudio(handle: &HidHandle) -> Option<Reading> {
     interrupt_query(handle, &request, &mut [0; 64], 800, parse_zhuaudio)
 }
 
+fn cooler_master_model_name(pid: u16, model: u8) -> &'static str {
+    match (pid, model) {
+        (0x0167, _) | (0x01B7, 0x70) => "Cooler Master MM731",
+        (0x0169, _) | (0x01B7, 0x50) => "Cooler Master MM712",
+        _ => "Cooler Master Wireless Mouse",
+    }
+}
+
+fn parse_cooler_master(pid: u16, report: &[u8]) -> Option<(&'static str, Reading)> {
+    let payload = report.strip_prefix(&[0x00]).unwrap_or(report);
+    if payload.len() < 13 || payload[0] != 0x47 || payload[1] != 0x81 || payload[10] > 100 {
+        return None;
+    }
+    let percent = (1..=100).contains(&payload[10]).then_some(payload[10]);
+    let charging = payload[11] != 0;
+    let status = match (percent, charging) {
+        (Some(pct), true) => powered(pct),
+        (Some(_), false) => ChargeStatus::Discharging,
+        (None, true) => ChargeStatus::Charging,
+        (None, false) => ChargeStatus::Sleeping,
+    };
+    Some((cooler_master_model_name(pid, payload[2]), (percent, status)))
+}
+
+fn read_cooler_master(dev: &HidDeviceEntry, handle: &HidHandle) -> Option<(&'static str, Reading)> {
+    let mut out_buf = vec![0u8; usize::from(dev.output_len).max(4)];
+    out_buf[..4].copy_from_slice(&[0x00, 0x46, 0x81, 0x00]);
+    let mut in_buf = vec![0u8; usize::from(dev.input_len).max(33)];
+    interrupt_query(handle, &out_buf, &mut in_buf, 600, |report| {
+        parse_cooler_master(dev.pid, report)
+    })
+}
+
 fn read_device(
     dev: &HidDeviceEntry,
     spec: &Profile,
@@ -1332,6 +1379,9 @@ fn read_device(
     }
     if matches!(spec.protocol, AttackSharkX11) {
         return read_attack_shark(dev);
+    }
+    if matches!(spec.protocol, CoolerMaster) {
+        return read_cooler_master(dev, &HidHandle::open_rw_overlapped(&dev.path)?);
     }
     let receiver = spec.connection == ConnectionType::Wireless24G;
     let reading = match spec.protocol {
@@ -2064,5 +2114,81 @@ mod tests {
         reply[10] = 0x46;
         reply[13] = 0x00;
         assert_eq!(parse_zhuaudio(&reply), None);
+    }
+
+    #[test]
+    fn cooler_master_collection_and_reply_decoding() {
+        let mut dev = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: r"\\?\hid#vid_2516&pid_01b7&mi_03#test".into(),
+            vid: 0x2516,
+            pid: 0x01B7,
+            usage_page: 0xFF0A,
+            usage: 0x0001,
+            input_len: 33,
+            output_len: 33,
+            feature_len: 0,
+            product: "Cooler Master Mice Dongle".into(),
+            container_id: None,
+        };
+        let p = profile(&dev).expect("Cooler Master dongle profile");
+        assert_eq!(p.kind, DeviceKind::Mouse);
+        assert_eq!(p.connection, ConnectionType::Wireless24G);
+        assert!(matches!(p.protocol, Protocol::CoolerMaster));
+
+        dev.path_str = r"\\?\hid#vid_2516&pid_01b7&mi_04#test".into();
+        assert!(profile(&dev).is_none());
+
+        dev.path_str = r"\\?\hid#vid_2516&pid_01b7&mi_03#test".into();
+        dev.usage_page = 0x0001;
+        assert!(profile(&dev).is_none());
+
+        dev.usage_page = 0xFF0A;
+        dev.input_len = 65;
+        dev.output_len = 65;
+        dev.pid = 0x0167;
+        assert_eq!(
+            profile(&dev).expect("MM731 USB").connection,
+            ConnectionType::Usb
+        );
+        dev.pid = 0x0169;
+        assert_eq!(
+            profile(&dev).expect("MM712 USB").connection,
+            ConnectionType::Usb
+        );
+
+        let mut report = [0u8; 33];
+        report[..4].copy_from_slice(&[0x00, 0x47, 0x81, 0x70]);
+        report[11..14].copy_from_slice(&[78, 0, 1]);
+        assert_eq!(
+            parse_cooler_master(0x01B7, &report),
+            Some(("Cooler Master MM731", (Some(78), ChargeStatus::Discharging)))
+        );
+
+        report[3] = 0x50;
+        report[11..14].copy_from_slice(&[64, 1, 0]);
+        assert_eq!(
+            parse_cooler_master(0x01B7, &report),
+            Some(("Cooler Master MM712", (Some(64), ChargeStatus::Charging)))
+        );
+
+        report[11] = 100;
+        assert_eq!(
+            parse_cooler_master(0x01B7, &report),
+            Some(("Cooler Master MM712", (Some(100), ChargeStatus::Full)))
+        );
+
+        report[11..13].copy_from_slice(&[0, 0]);
+        assert_eq!(
+            parse_cooler_master(0x01B7, &report),
+            Some(("Cooler Master MM712", (None, ChargeStatus::Sleeping)))
+        );
+
+        report[11] = 101;
+        assert_eq!(parse_cooler_master(0x01B7, &report), None);
+
+        report[1] = 0x46;
+        report[11] = 50;
+        assert_eq!(parse_cooler_master(0x01B7, &report), None);
     }
 }
