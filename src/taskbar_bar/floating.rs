@@ -10,6 +10,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SM_CXDRAG, SM_CY
 pub(super) struct FloatingState {
     pub draggable: bool,
     pub center: Option<(i32, i32)>,
+    pub show_over_fullscreen: bool,
+    drop_bands: Vec<(HMONITOR, RECT)>,
     drag: Option<Drag>,
     pending: Option<DropTarget>,
 }
@@ -98,13 +100,22 @@ fn contains(rc: RECT, pt: POINT) -> bool {
     (rc.left..rc.right).contains(&pt.x) && (rc.top..rc.bottom).contains(&pt.y)
 }
 
-fn taskbar_at(pt: POINT) -> Option<u8> {
+fn taskbar_at(pt: POINT, initial: &[(HMONITOR, RECT)]) -> Option<u8> {
+    let monitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
     let snapshot = AnchorSnapshot::capture();
     (0..snapshot.monitor_count().min(8) as u8).find(|&idx| {
-        snapshot
-            .for_monitor(idx, true)
-            .is_some_and(|a| !a.hwnd.is_null() && contains(a.tb_rc, pt))
+        snapshot.for_monitor(idx, true).is_some_and(|a| {
+            a.monitor == monitor
+                && ((!a.hwnd.is_null() && contains(a.tb_rc, pt))
+                    || in_initial_band(initial, monitor, pt))
+        })
     })
+}
+
+fn in_initial_band(initial: &[(HMONITOR, RECT)], monitor: HMONITOR, pt: POINT) -> bool {
+    initial
+        .iter()
+        .any(|&(m, rc)| m == monitor && contains(rc, pt))
 }
 
 impl Drag {
@@ -133,10 +144,19 @@ pub(super) fn begin(hwnd: HWND, st: &mut BarState, lp: LPARAM) {
     if unsafe { GetWindowRect(hwnd, &mut rc) == 0 } {
         return;
     }
+    // The Windows key can reveal the taskbar only until Start loses focus.
+    // Remember real taskbar bounds, never the synthetic monitor fallback.
+    let snapshot = AnchorSnapshot::capture();
+    st.floating.drop_bands.clear();
+    for idx in 0..snapshot.monitor_count().min(8) as u8 {
+        if let Some(a) = snapshot.for_monitor(idx, true)
+            && !a.hwnd.is_null()
+        {
+            st.floating.drop_bands.push((a.monitor, a.tb_rc));
+        }
+    }
     let dock = if st.floating.center.is_none() {
-        AnchorSnapshot::capture()
-            .for_monitor(st.monitor_idx, false)
-            .map(|a| a.tb_rc)
+        snapshot.for_monitor(st.monitor_idx, false).map(|a| a.tb_rc)
     } else {
         None
     };
@@ -198,10 +218,14 @@ pub(super) fn track(hwnd: HWND, st: &mut BarState, button_up: Option<LPARAM>) {
     let Some(mut drag) = st.floating.drag else {
         return;
     };
-    let pt = button_up.and_then(|lp| mouse_point(hwnd, lp)).or_else(|| {
-        let mut cursor = POINT { x: 0, y: 0 };
-        (unsafe { GetCursorPos(&mut cursor) } != 0).then_some(cursor)
-    });
+    // The window can move between a queued button-up and its dispatch.
+    let pt = button_up
+        .filter(|_| !drag.moving)
+        .and_then(|lp| mouse_point(hwnd, lp))
+        .or_else(|| {
+            let mut cursor = POINT { x: 0, y: 0 };
+            (unsafe { GetCursorPos(&mut cursor) } != 0).then_some(cursor)
+        });
     let Some(pt) = pt.filter(|_| unsafe { GetAsyncKeyState(VK_ESCAPE.into()) >= 0 }) else {
         cancel(hwnd, st);
         return;
@@ -224,15 +248,19 @@ pub(super) fn track(hwnd: HWND, st: &mut BarState, button_up: Option<LPARAM>) {
         st.floating.drag = Some(drag);
         notify(st);
     }
+    if released && let Some(monitor) = taskbar_at(pt, &st.floating.drop_bands) {
+        release(hwnd, st);
+        st.floating.pending = Some(DropTarget::Taskbar(monitor));
+        notify(st);
+        return;
+    }
     let Some(geom) = place(hwnd, st, pt, Some(drag.grab), false) else {
         cancel(hwnd, st);
         return;
     };
     if released {
         release(hwnd, st);
-        let target =
-            taskbar_at(pt).map_or_else(|| DropTarget::Desktop(geom.center()), DropTarget::Taskbar);
-        st.floating.pending = Some(target);
+        st.floating.pending = Some(DropTarget::Desktop(geom.center()));
         notify(st);
     }
 }
@@ -275,7 +303,7 @@ pub(super) fn place(
     let mut info: MONITORINFO = unsafe { zeroed() };
     info.cbSize = size_of::<MONITORINFO>() as u32;
     if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0
-        || (grab.is_none() && is_fullscreen_active(null_mut(), monitor))
+        || (grab.is_none() && !st.floating.show_over_fullscreen && fullscreen_on_monitor(monitor))
     {
         return None;
     }
@@ -353,6 +381,62 @@ pub(super) fn place(
 mod tests {
     use super::*;
     use crate::config::TASKBAR_MONITOR_ALL;
+
+    #[test]
+    fn redocking_clears_topmost_even_after_repeated_moves() {
+        // Hidden test windows exercise the native transition without attaching to Explorer.
+        let parent = TaskbarWidget::new_for_monitor(null_mut(), false, 0, None, false).unwrap();
+        let bar = TaskbarWidget::new_for_monitor(parent.hwnd, false, 0, None, false).unwrap();
+        for _ in 0..3 {
+            unsafe {
+                assert_ne!(
+                    SetWindowPos(
+                        bar.hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE
+                    ),
+                    0
+                );
+                assert_ne!(
+                    GetWindowLongW(bar.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST,
+                    0
+                );
+                assert_eq!(try_dock_into_taskbar(bar.hwnd, parent.hwnd), parent.hwnd);
+                assert_eq!(GetAncestor(bar.hwnd, GA_PARENT), parent.hwnd);
+                assert_ne!(GetWindowLongW(bar.hwnd, GWL_STYLE) as u32 & WS_CHILD, 0);
+                assert_eq!(
+                    GetWindowLongW(bar.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST,
+                    0
+                );
+            }
+            undock_from_taskbar(bar.hwnd);
+        }
+    }
+
+    #[test]
+    fn a_temporary_taskbar_is_a_drop_target_only_on_its_own_monitor() {
+        let monitor = std::ptr::dangling_mut();
+        let rc = RECT {
+            left: -1920,
+            top: 1032,
+            right: 0,
+            bottom: 1080,
+        };
+        let start = [(monitor, rc)];
+        let pt = POINT { x: -500, y: 1040 };
+        assert!(in_initial_band(&start, monitor, pt));
+        assert!(!in_initial_band(&start, null_mut(), pt));
+        assert!(!in_initial_band(
+            &start,
+            monitor,
+            POINT { x: -500, y: 1031 }
+        ));
+        assert!(!in_initial_band(&[], monitor, pt));
+    }
 
     #[test]
     fn click_wobble_stays_below_the_drag_threshold() {

@@ -49,6 +49,8 @@ BatTray ships as a standalone native executable (~1 MB) with one dependency, `wi
 
 Turn on **Settings → Appearance → Allow dragging** to pull the widget off the taskbar and move it between displays. The floating widget stays above ordinary windows and remembers its position after a restart. Drop it on a taskbar to snap it back, or press **Esc** during a drag to cancel. Turn dragging off to lock the widget in place, or choose **Left** or **Right** to dock it again. Dragging is off by default.
 
+By default, a fullscreen game or video hides the floating widget on that display, even when you switch focus to another monitor. Turn on **Show floating widget over fullscreen apps** in Appearance to keep it visible. This preference only applies while floating. A docked widget follows the taskbar.
+
 With **Settings → Appearance → Monitor → All**, turn on **Match primary size** to keep the widget close to the same physical size on each display. BatTray uses the pixel density reported by each monitor and keeps the adjustment within the Small to Large range. The option is off by default. If density information is unavailable, the widget follows Windows scaling. Dragging any copy off the taskbar leaves one floating widget. Dock it again to restore the widget on all displays.
 
 When several visible devices share an icon type, the taskbar adds short labels based on their display names or a number for matching names. Supported Bluetooth earbuds show separate left, right, and case readings when available, explicit receiver link loss shows as disconnected, and sleeping devices retain their last known reading. Supported Fantech and Rapoo receivers can also trigger refreshes from their own HID status events.
