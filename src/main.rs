@@ -663,12 +663,13 @@ fn format_diagnostics(cfg: &AppConfig, devices: &[DeviceBattery], report: &HidRe
     use std::fmt::Write;
 
     let mut out = format!(
-        "=== BatTray {} Diagnostics ===\r\nConfig: interval={}s | bar={} | style={} | scale={} | theme={} | tone={} | accent={} | glass={} | sys_batt={} | storage={}\r\n\r\n",
+        "=== BatTray {} Diagnostics ===\r\nConfig: interval={}s | bar={} | style={} | scale={} | spacing={} | theme={} | tone={} | accent={} | glass={} | sys_batt={} | storage={}\r\n\r\n",
         env!("CARGO_PKG_VERSION"),
         cfg.poll_interval_secs,
         cfg.show_taskbar_bar,
         cfg.taskbar_style.as_str(),
         cfg.taskbar_scale.as_str(),
+        cfg.taskbar_spacing.as_str(),
         cfg.theme.as_str(),
         cfg.taskbar_tone.as_str(),
         cfg.accent.as_str(),

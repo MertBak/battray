@@ -3,6 +3,14 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.31.0] - 2026-12-28
+
+### Added
+- **Adjustable Taskbar Device Spacing (#72):** Added **Settings → Appearance → Spacing** (`Tight` / `Normal` / `Wide`, persisted as `taskbar_spacing` in `config.ini`) in all 11 languages to control both horizontal/vertical gaps between chips and chip padding across all taskbar styles. Thanks to `@MrCjxer`.
+- **New `Stacked` and `Bar` Taskbar Layouts (#72):** Added two new styles in a compact 2×3 **Style** grid (`Full`, `Compact`, `Text`, `Ring`, `Stacked`, `Bar`):
+  - **Stacked (`stacked`):** Compact device icon with the bare percentage number centered underneath.
+  - **Bar (`bar`):** Device icon paired with a crisp battery-cell gauge (vertical on horizontal taskbars, horizontal on vertical taskbars) with smooth fill transitions. Thanks to `@MrCjxer`.
+
 ## [2.30.5] - 2026-12-28
 
 ### Added

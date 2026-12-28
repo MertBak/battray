@@ -50,8 +50,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{
-    AccentPref, AnimationPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, TaskbarTone,
-    ThemePref, is_apps_light_theme, windows_accent_rgb,
+    AccentPref, AnimationPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarSpacing,
+    TaskbarStyle, TaskbarTone, ThemePref, is_apps_light_theme, windows_accent_rgb,
 };
 use crate::history::{BatteryHealthTrend, DeviceStats, ONE_DAY_SECS, SEVEN_DAYS_SECS};
 use crate::i18n::{
@@ -74,7 +74,8 @@ use crate::tray::{
     CMD_OFFSET_M50, CMD_OFFSET_P10, CMD_OFFSET_P50, CMD_OPEN_UPDATE, CMD_PAUSE_DEVICE_POLL,
     CMD_PICK_LOW_CMD, CMD_PICK_SOUND, CMD_POS_LEFT, CMD_POS_RIGHT, CMD_REPORT_DEVICE,
     CMD_REPORT_SELECTED_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL,
-    CMD_STYLE_COMPACT, CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_STYLE_RING, CMD_TEST_NOTIFY,
+    CMD_SPACING_NORMAL, CMD_SPACING_TIGHT, CMD_SPACING_WIDE, CMD_STYLE_BAR, CMD_STYLE_COMPACT,
+    CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_STYLE_RING, CMD_STYLE_STACKED, CMD_TEST_NOTIFY,
     CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_INSTALL,
     CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL,
     CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON,
@@ -1251,9 +1252,9 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
     match state.settings_tab {
         SettingsTab::Appearance => {
             let base = if state.appearance_advanced {
-                s(910) - if floating { s(32) } else { 0 } // Dock offset row
+                s(968) - if floating { s(32) } else { 0 } // Dock offset row
             } else {
-                s(358)
+                s(416)
             };
             base + extra_ring + extra_mon + s(60) // Allow dragging and fullscreen overlay
         }
@@ -2788,7 +2789,12 @@ mod tests {
 
         for floating in [false, true] {
             for adv in [false, true] {
-                for style in [TaskbarStyle::Full, TaskbarStyle::Ring] {
+                for style in [
+                    TaskbarStyle::Full,
+                    TaskbarStyle::Ring,
+                    TaskbarStyle::Stacked,
+                    TaskbarStyle::Bar,
+                ] {
                     for mon in [1usize, 2, 4, 8] {
                         st.settings_tab = SettingsTab::Appearance;
                         st.appearance_advanced = adv;
@@ -2831,7 +2837,7 @@ mod tests {
                         );
                         if !adv && mon == 1 && style == TaskbarStyle::Full {
                             assert!(
-                                expected_h <= 420,
+                                expected_h <= 480,
                                 "Collapsed Appearance should be compact (got {expected_h})"
                             );
                         }
@@ -3180,10 +3186,15 @@ mod tests {
                 ("monitor_primary", s.monitor_primary, 48),
                 ("monitor_all", s.monitor_all, 48),
                 ("lang_auto_short", s.lang_auto_short, 48),
-                ("style_full", s.style_full, 60),
-                ("style_compact", s.style_compact, 64),
-                ("style_percent", s.style_percent, 44),
-                ("style_ring", s.style_ring, 50),
+                ("style_full", s.style_full, 68),
+                ("style_compact", s.style_compact, 68),
+                ("style_percent", s.style_percent, 68),
+                ("style_ring", s.style_ring, 68),
+                ("style_stacked", s.style_stacked, 68),
+                ("style_bar", s.style_bar, 68),
+                ("spacing_tight", s.spacing_tight, 52),
+                ("spacing_normal", s.spacing_normal, 52),
+                ("spacing_wide", s.spacing_wide, 52),
                 ("pos_left", s.pos_left, 62),
                 ("pos_right", s.pos_right, 62),
                 ("btn_disconnect", s.btn_disconnect, 120),

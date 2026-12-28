@@ -52,6 +52,8 @@ pub enum TaskbarStyle {
     Compact,
     PercentOnly,
     Ring,
+    Stacked,
+    Bar,
 }
 
 impl TaskbarStyle {
@@ -61,6 +63,8 @@ impl TaskbarStyle {
             TaskbarStyle::Compact => "compact",
             TaskbarStyle::PercentOnly => "percent",
             TaskbarStyle::Ring => "ring",
+            TaskbarStyle::Stacked => "stacked",
+            TaskbarStyle::Bar => "bar",
         }
     }
 
@@ -71,8 +75,39 @@ impl TaskbarStyle {
             TaskbarStyle::PercentOnly
         } else if s.eq_ignore_ascii_case("ring") {
             TaskbarStyle::Ring
+        } else if s.eq_ignore_ascii_case("stacked") {
+            TaskbarStyle::Stacked
+        } else if s.eq_ignore_ascii_case("bar") {
+            TaskbarStyle::Bar
         } else {
             TaskbarStyle::Full
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskbarSpacing {
+    Tight,
+    Normal,
+    Wide,
+}
+
+impl TaskbarSpacing {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tight => "tight",
+            Self::Normal => "normal",
+            Self::Wide => "wide",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("tight") {
+            Self::Tight
+        } else if s.eq_ignore_ascii_case("wide") {
+            Self::Wide
+        } else {
+            Self::Normal
         }
     }
 }
@@ -276,6 +311,7 @@ pub struct AppConfig {
     pub compact_bar: bool,
     pub taskbar_style: TaskbarStyle,
     pub taskbar_scale: TaskbarScale,
+    pub taskbar_spacing: TaskbarSpacing,
     pub match_primary_size: bool,
     pub taskbar_tone: TaskbarTone,
     pub thin_ring_bar: bool,
@@ -340,6 +376,7 @@ impl Default for AppConfig {
             compact_bar: false,
             taskbar_style: TaskbarStyle::Full,
             taskbar_scale: TaskbarScale::Normal,
+            taskbar_spacing: TaskbarSpacing::Normal,
             match_primary_size: false,
             taskbar_tone: TaskbarTone::Auto,
             thin_ring_bar: false,
@@ -723,6 +760,7 @@ impl AppConfig {
                     }
                 }
                 "taskbar_scale" => cfg.taskbar_scale = TaskbarScale::from_str(v),
+                "taskbar_spacing" => cfg.taskbar_spacing = TaskbarSpacing::from_str(v),
                 "match_primary_size" => {
                     cfg.match_primary_size = v == "1" || v.eq_ignore_ascii_case("true")
                 }
@@ -944,6 +982,10 @@ impl AppConfig {
         ));
         out.push_str(&format!("taskbar_style={}\n", self.taskbar_style.as_str()));
         out.push_str(&format!("taskbar_scale={}\n", self.taskbar_scale.as_str()));
+        out.push_str(&format!(
+            "taskbar_spacing={}\n",
+            self.taskbar_spacing.as_str()
+        ));
         out.push_str(&format!(
             "match_primary_size={}\n",
             u8::from(self.match_primary_size)
@@ -2144,5 +2186,28 @@ mod tests {
         let leftovers = fs::read_dir(&dir).unwrap().count();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn taskbar_style_and_spacing_roundtrip_and_fallback() {
+        for style in [TaskbarStyle::Stacked, TaskbarStyle::Bar] {
+            for spacing in [
+                TaskbarSpacing::Tight,
+                TaskbarSpacing::Normal,
+                TaskbarSpacing::Wide,
+            ] {
+                let cfg = AppConfig {
+                    taskbar_style: style,
+                    taskbar_spacing: spacing,
+                    ..AppConfig::default()
+                };
+                let parsed = AppConfig::parse_ini(&cfg.to_ini());
+                assert_eq!(parsed.taskbar_style, style);
+                assert_eq!(parsed.taskbar_spacing, spacing);
+            }
+        }
+        let fallback = AppConfig::parse_ini("taskbar_style=unknown\ntaskbar_spacing=unknown\n");
+        assert_eq!(fallback.taskbar_style, TaskbarStyle::Full);
+        assert_eq!(fallback.taskbar_spacing, TaskbarSpacing::Normal);
     }
 }

@@ -978,6 +978,129 @@ fn paint_battery_bar(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn paint_vertical_battery_cell(
+    canvas: &mut Canvas,
+    dev: &DeviceBattery,
+    state: &BarState,
+    frame_time: Instant,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    light: bool,
+    bar_rgb: (u8, u8, u8),
+) {
+    let nub_h = 2.0f32.min(h * 0.14);
+    let nub_w = (w * 0.48).max(3.0);
+    let body_y = y + nub_h + 1.0;
+    let body_h = (h - nub_h - 1.0).max(6.0);
+    let (or, og, ob, oa) = if light {
+        (0, 0, 0, 92)
+    } else {
+        (255, 255, 255, 110)
+    };
+    let (tr, tg, tb, ta) = if light {
+        (0, 0, 0, 26)
+    } else {
+        (255, 255, 255, 28)
+    };
+    let nub_x0 = x + (w - nub_w) * 0.5;
+    canvas.fill_rounded_rect(nub_x0, y, nub_x0 + nub_w, y + nub_h, 1.0, or, og, ob, oa);
+    canvas.fill_rounded_rect(x, body_y, x + w, body_y + body_h, 2.0, tr, tg, tb, ta);
+    canvas.stroke_rounded_rect(x, body_y, x + w, body_y + body_h, 2.0, or, og, ob, oa);
+    if let Some(p) = dev.percent {
+        let level = state
+            .fill_transitions
+            .get(&dev.id)
+            .map_or(f32::from(p), |t| t.value(frame_time));
+        let frac = (level / 100.0).clamp(0.0, 1.0);
+        let pad = 1.5f32;
+        let inner_h = (body_h - pad * 2.0).max(1.0);
+        let fill_h = (inner_h * frac).max(if p > 0 { 1.5 } else { 0.0 });
+        if fill_h > 0.1 {
+            let (br, bg, bb) = bar_rgb;
+            canvas.fill_rounded_rect(
+                x + pad,
+                body_y + body_h - pad - fill_h,
+                x + w - pad,
+                body_y + body_h - pad,
+                1.0,
+                br,
+                bg,
+                bb,
+                245,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_horizontal_battery_cell(
+    canvas: &mut Canvas,
+    dev: &DeviceBattery,
+    state: &BarState,
+    frame_time: Instant,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    light: bool,
+    bar_rgb: (u8, u8, u8),
+) {
+    let nub_w = 2.0f32.min(w * 0.14);
+    let nub_h = (h * 0.48).max(3.0);
+    let body_w = (w - nub_w - 1.0).max(6.0);
+    let (or, og, ob, oa) = if light {
+        (0, 0, 0, 92)
+    } else {
+        (255, 255, 255, 110)
+    };
+    let (tr, tg, tb, ta) = if light {
+        (0, 0, 0, 26)
+    } else {
+        (255, 255, 255, 28)
+    };
+    let nub_y0 = y + (h - nub_h) * 0.5;
+    canvas.fill_rounded_rect(
+        x + body_w + 1.0,
+        nub_y0,
+        x + w,
+        nub_y0 + nub_h,
+        1.0,
+        or,
+        og,
+        ob,
+        oa,
+    );
+    canvas.fill_rounded_rect(x, y, x + body_w, y + h, 2.0, tr, tg, tb, ta);
+    canvas.stroke_rounded_rect(x, y, x + body_w, y + h, 2.0, or, og, ob, oa);
+    if let Some(p) = dev.percent {
+        let level = state
+            .fill_transitions
+            .get(&dev.id)
+            .map_or(f32::from(p), |t| t.value(frame_time));
+        let frac = (level / 100.0).clamp(0.0, 1.0);
+        let pad = 1.5f32;
+        let inner_w = (body_w - pad * 2.0).max(1.0);
+        let fill_w = (inner_w * frac).max(if p > 0 { 1.5 } else { 0.0 });
+        if fill_w > 0.1 {
+            let (br, bg, bb) = bar_rgb;
+            canvas.fill_rounded_rect(
+                x + pad,
+                y + pad,
+                x + pad + fill_w,
+                y + h - pad,
+                1.0,
+                br,
+                bg,
+                bb,
+                245,
+            );
+        }
+    }
+}
+
 struct BarLayout<'a> {
     w: i32,
     h: i32,
@@ -1284,6 +1407,67 @@ fn paint_vertical_chips(canvas: &mut Canvas, state: &mut BarState, layout: &BarL
             continue;
         }
 
+        if style == TaskbarStyle::Stacked {
+            let icon_x = (layout.w - icon_sz) / 2;
+            let icon_y = r.top + s(2);
+            let icon_mask = render_icon_mask(icon_sz, dev.kind, &dev.name);
+            let (ir, ig, ib, ia) = palette.icon_rgba;
+            canvas.blit_mask_rect(&icon_mask, icon_sz, icon_sz, icon_x, icon_y, ir, ig, ib, ia);
+            let num_label = dev
+                .percent
+                .map_or_else(|| "—".to_string(), |p| p.to_string());
+            let txt_y = icon_y + icon_sz;
+            let txt_w = (r.right - r.left - s(4)).max(s(20));
+            let txt_h = (r.bottom - txt_y).max(s(10));
+            let num_font = font_px.clamp(9, txt_h);
+            let txt_mask = render_text_mask(
+                txt_w,
+                txt_h,
+                num_font,
+                &num_label,
+                true,
+                &state.ui_font,
+                true,
+            );
+            canvas.blit_mask_rect(
+                &txt_mask,
+                txt_w,
+                txt_h,
+                r.left + s(2),
+                txt_y,
+                tr,
+                tg,
+                tb,
+                ta,
+            );
+            continue;
+        }
+
+        if style == TaskbarStyle::Bar {
+            let icon_x = (layout.w - icon_sz) / 2;
+            let icon_y = r.top + s(3);
+            let icon_mask = render_icon_mask(icon_sz, dev.kind, &dev.name);
+            let (ir, ig, ib, ia) = palette.icon_rgba;
+            canvas.blit_mask_rect(&icon_mask, icon_sz, icon_sz, icon_x, icon_y, ir, ig, ib, ia);
+            let bw = ((r.right - r.left - s(12)).max(14)) as f32;
+            let bh = s(8).max(6) as f32;
+            let bx = r.left as f32 + ((r.right - r.left) as f32 - bw) * 0.5;
+            let by = (icon_y + icon_sz + s(3)) as f32;
+            paint_horizontal_battery_cell(
+                canvas,
+                dev,
+                state,
+                layout.frame_time,
+                bx,
+                by,
+                bw,
+                bh,
+                layout.light,
+                palette.bar_rgb,
+            );
+            continue;
+        }
+
         if style == TaskbarStyle::PercentOnly {
             let txt_w = (r.right - r.left - s(4)).max(s(22));
             let txt_h = (r.bottom - r.top - s(2)).max(s(14));
@@ -1378,7 +1562,7 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
 
     for (i, dev) in state.devices.iter().take(layout.count).enumerate() {
         let caption = state.device_captions[i].as_deref();
-        let chip_w = chip_width_for(dev, caption.is_some(), layout.dpi, style, sf);
+        let chip_w = chip_width_for(dev, caption.is_some(), layout.dpi, style, state.spacing, sf);
         let r = RECT {
             left: cursor_x,
             top: s(1),
@@ -1449,11 +1633,17 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
             } else {
                 r.left as f32 + avail_w as f32 * 0.5
             };
-            let rad = (avail_h as f32 * 0.39).max(8.0);
             let thick = if state.thin_ring {
                 (1.25 * (layout.dpi as f32 / 96.0) * sf).max(1.25)
             } else {
                 (s(2) as f32 * sf).max(2.0)
+            };
+            let rad = if caption.is_some() {
+                (avail_h as f32 * 0.39).max(8.0)
+            } else {
+                (avail_h as f32 * 0.39)
+                    .min(avail_w as f32 * 0.5 - thick * 0.5 - 0.5)
+                    .max(8.0)
             };
             paint_ring_chip_content(
                 canvas,
@@ -1482,6 +1672,108 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
                 );
                 canvas.blit_mask_rect(&cmask, cw, ch, r.left + s(2), r.top + s(1), tr, tg, tb, ta);
             }
+            continue;
+        }
+
+        if style == TaskbarStyle::Stacked {
+            let avail_h = (r.bottom - r.top).max(16);
+            let col_left = if let Some(cap) = caption {
+                let cw = s(32).max(14);
+                let ch = (avail_h - s(2)).max(s(12));
+                let cmask = render_text_mask(
+                    cw,
+                    ch,
+                    (font_px - s(2)).max(9),
+                    cap,
+                    true,
+                    &state.ui_font,
+                    true,
+                );
+                canvas.blit_mask_rect(&cmask, cw, ch, r.left + s(2), r.top + s(1), tr, tg, tb, ta);
+                r.left + s(34)
+            } else {
+                r.left
+            };
+            let col_w = (r.right - col_left).max(12);
+            let stack_icon_sz =
+                ((avail_h as f32 * 0.46).round() as i32).clamp(10, (avail_h - 11).max(10));
+            let icon_x = col_left + (col_w - stack_icon_sz) / 2;
+            let icon_y = r.top + s(1).max(1);
+            let icon_mask = render_icon_mask(stack_icon_sz, dev.kind, &dev.name);
+            let (ir, ig, ib, ia) = palette.icon_rgba;
+            canvas.blit_mask_rect(
+                &icon_mask,
+                stack_icon_sz,
+                stack_icon_sz,
+                icon_x,
+                icon_y,
+                ir,
+                ig,
+                ib,
+                ia,
+            );
+            let num_label = dev
+                .percent
+                .map_or_else(|| "—".to_string(), |p| p.to_string());
+            let txt_y = icon_y + stack_icon_sz;
+            let txt_h = (r.bottom - txt_y).max(s(10));
+            let num_font_px = ((avail_h as f32 * 0.36).round() as i32).clamp(9, txt_h);
+            let txt_mask = render_text_mask(
+                col_w,
+                txt_h,
+                num_font_px,
+                &num_label,
+                true,
+                &state.ui_font,
+                true,
+            );
+            canvas.blit_mask_rect(&txt_mask, col_w, txt_h, col_left, txt_y, tr, tg, tb, ta);
+            continue;
+        }
+
+        if style == TaskbarStyle::Bar {
+            let avail_h = (r.bottom - r.top).max(16);
+            let col_left = if let Some(cap) = caption {
+                let cw = s(32).max(14);
+                let ch = (avail_h - s(2)).max(s(12));
+                let cmask = render_text_mask(
+                    cw,
+                    ch,
+                    (font_px - s(2)).max(9),
+                    cap,
+                    true,
+                    &state.ui_font,
+                    true,
+                );
+                canvas.blit_mask_rect(&cmask, cw, ch, r.left + s(2), r.top + s(1), tr, tg, tb, ta);
+                r.left + s(34)
+            } else {
+                r.left
+            };
+            let cell_w = (s(8) as f32 * sf).round().clamp(6.0, 12.0);
+            let cell_h = (avail_h as f32 * 0.62).round().clamp(14.0, 28.0);
+            let gap = s(4).max(2);
+            let content_w = icon_sz + gap + cell_w.round() as i32;
+            let col_w = (r.right - col_left).max(12);
+            let icon_x = col_left + (col_w - content_w) / 2;
+            let icon_y = r.top + (avail_h - icon_sz) / 2;
+            let icon_mask = render_icon_mask(icon_sz, dev.kind, &dev.name);
+            let (ir, ig, ib, ia) = palette.icon_rgba;
+            canvas.blit_mask_rect(&icon_mask, icon_sz, icon_sz, icon_x, icon_y, ir, ig, ib, ia);
+            let bx = (icon_x + icon_sz + gap) as f32;
+            let by = r.top as f32 + (avail_h as f32 - cell_h) * 0.5;
+            paint_vertical_battery_cell(
+                canvas,
+                dev,
+                state,
+                layout.frame_time,
+                bx,
+                by,
+                cell_w,
+                cell_h,
+                layout.light,
+                palette.bar_rgb,
+            );
             continue;
         }
 
@@ -1571,6 +1863,7 @@ pub(super) fn paint_layered_bar(
         state.pill_bg,
         state.glass_effect,
         state.style,
+        state.spacing,
         &s,
     );
     let capsule_radius = if metrics.use_unified_capsule && metrics.is_floating_island {
@@ -1824,6 +2117,7 @@ mod tests {
             offset_px: 0,
             monitor_idx: 0,
             bar_scale: TaskbarScale::Normal,
+            spacing: TaskbarSpacing::Normal,
             match_primary_size: false,
             taskbar_tone: TaskbarTone::Auto,
             thin_ring: false,
@@ -1859,5 +2153,91 @@ mod tests {
         let light = resolve_chip_palette(&dev, &state, false, true);
         assert_eq!(light.icon_rgba, (2, 132, 199, 255));
         assert_eq!(light.text_rgba, (2, 132, 199, 255));
+    }
+
+    #[test]
+    fn stacked_and_bar_layouts_paint_nonzero_alpha() {
+        let dev = DeviceBattery {
+            id: "test:mouse".into(),
+            name: "Wireless Mouse".into(),
+            kind: DeviceKind::Mouse,
+            connection: crate::model::ConnectionType::Wireless24G,
+            percent: Some(39),
+            status: ChargeStatus::Discharging,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
+        };
+        let s = |v: i32| v;
+        for style in [TaskbarStyle::Stacked, TaskbarStyle::Bar] {
+            let mut state = BarState {
+                owner_hwnd: std::ptr::null_mut(),
+                docked_parent: std::ptr::null_mut(),
+                floating: Default::default(),
+                devices: vec![dev.clone()],
+                device_captions: vec![None],
+                layout_count: 1,
+                enabled: true,
+                style,
+                monochrome: false,
+                brand_colors: false,
+                low_battery_threshold: 20,
+                device_thresholds: std::collections::HashMap::new(),
+                position: TaskbarPosition::Right,
+                offset_px: 0,
+                monitor_idx: 0,
+                bar_scale: TaskbarScale::Normal,
+                spacing: TaskbarSpacing::Normal,
+                match_primary_size: false,
+                taskbar_tone: TaskbarTone::Auto,
+                thin_ring: false,
+                bar_opacity_pct: 100,
+                color_red_pct: 20,
+                color_yellow_pct: 50,
+                ui_font: crate::font::DEFAULT_FACE.to_owned(),
+                effective_scale: 1.0,
+                has_backdrop: true,
+                dock_edge: DockEdge::Bottom,
+                pill_bg: false,
+                glass_effect: false,
+                pulse_phase: false,
+                animations: crate::config::AnimationPref::Off,
+                fill_transitions: std::collections::HashMap::new(),
+                charge_breath_epoch: None,
+                visible: false,
+                hovered_chip: None,
+                tracking_mouse: false,
+                chip_rects: Vec::new(),
+                last_geom: None,
+                follow: None,
+                island_missing_since: None,
+                last_appearance: None,
+                tip_hwnd: std::ptr::null_mut(),
+                tip_visible: false,
+            };
+            let w = chip_width_for(&dev, false, 96, style, state.spacing, 1.0) + 8;
+            let h = 38;
+            let mut canvas = Canvas::new(w, h).expect("canvas");
+            let metrics = BarMetrics::compute(true, true, false, false, style, state.spacing, &s);
+            let layout = BarLayout {
+                w,
+                h,
+                dpi: 96,
+                count: 1,
+                metrics,
+                radius: 4.0,
+                light: false,
+                frame_time: Instant::now(),
+                s: &s,
+            };
+            paint_horizontal_chips(&mut canvas, &mut state, &layout);
+            assert!(
+                canvas.buf.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
+                "{style:?} horizontal render produced empty canvas"
+            );
+        }
     }
 }

@@ -756,41 +756,8 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
             false,
             &mut state.setting_hits,
         );
-        y = ctx.draw_pill_row(
-            canvas,
-            y,
-            32,
-            s_tr.style_label,
-            234,
-            true,
-            &[
-                (
-                    CMD_STYLE_RING,
-                    state.config.taskbar_style == TaskbarStyle::Ring,
-                    s_tr.style_ring,
-                    50,
-                ),
-                (
-                    CMD_STYLE_PERCENT,
-                    state.config.taskbar_style == TaskbarStyle::PercentOnly,
-                    s_tr.style_percent,
-                    44,
-                ),
-                (
-                    CMD_STYLE_COMPACT,
-                    state.config.taskbar_style == TaskbarStyle::Compact,
-                    s_tr.style_compact,
-                    64,
-                ),
-                (
-                    CMD_STYLE_FULL,
-                    state.config.taskbar_style == TaskbarStyle::Full,
-                    s_tr.style_full,
-                    60,
-                ),
-            ],
-            &mut state.setting_hits,
-        );
+        ctx.draw_row_divider(canvas, y);
+        y = paint_style_row(ctx, canvas, state, y);
         if state.config.taskbar_style == TaskbarStyle::Ring {
             y = ctx.draw_toggle_row(
                 canvas,
@@ -827,6 +794,35 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
                     CMD_SCALE_SMALL,
                     state.config.taskbar_scale == TaskbarScale::Small,
                     s_tr.scale_small,
+                    56,
+                ),
+            ],
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_pill_row(
+            canvas,
+            y,
+            30,
+            s_tr.spacing_label,
+            184,
+            true,
+            &[
+                (
+                    CMD_SPACING_WIDE,
+                    state.config.taskbar_spacing == TaskbarSpacing::Wide,
+                    s_tr.spacing_wide,
+                    56,
+                ),
+                (
+                    CMD_SPACING_NORMAL,
+                    state.config.taskbar_spacing == TaskbarSpacing::Normal,
+                    s_tr.spacing_normal,
+                    56,
+                ),
+                (
+                    CMD_SPACING_TIGHT,
+                    state.config.taskbar_spacing == TaskbarSpacing::Tight,
+                    s_tr.spacing_tight,
                     56,
                 ),
             ],
@@ -1122,6 +1118,70 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
             y
         }
     }
+}
+
+unsafe fn paint_style_row<S: Fn(i32) -> i32>(
+    ctx: &SettingsTabCtx<'_, S>,
+    canvas: &mut PopupCanvas<'_>,
+    state: &mut PopupState,
+    y: i32,
+) -> i32 {
+    let s = ctx.s;
+    let s_tr = ctx.s_tr;
+    let gap = s(4);
+    let right = ctx.w - ctx.pad_x;
+    let left = (ctx.pad_x + s(100)).min(right - s(120));
+    let bw = (right - left - 2 * gap) / 3;
+    unsafe {
+        SelectObject(canvas.hdc(), ctx.font_row);
+        let mut l_rc = RECT {
+            left: ctx.pad_x,
+            top: y,
+            right: (left - s(6)).max(ctx.pad_x),
+            bottom: y + s(32),
+        };
+        draw_text(
+            canvas.hdc(),
+            s_tr.style_label,
+            &mut l_rc,
+            ctx.theme.text_primary,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+        SelectObject(canvas.hdc(), ctx.font_pill);
+        let items = [
+            (CMD_STYLE_FULL, TaskbarStyle::Full, s_tr.style_full),
+            (CMD_STYLE_COMPACT, TaskbarStyle::Compact, s_tr.style_compact),
+            (
+                CMD_STYLE_PERCENT,
+                TaskbarStyle::PercentOnly,
+                s_tr.style_percent,
+            ),
+            (CMD_STYLE_RING, TaskbarStyle::Ring, s_tr.style_ring),
+            (CMD_STYLE_STACKED, TaskbarStyle::Stacked, s_tr.style_stacked),
+            (CMD_STYLE_BAR, TaskbarStyle::Bar, s_tr.style_bar),
+        ];
+        for (slot, (cmd, style, lbl)) in items.into_iter().enumerate() {
+            let bx = left + (slot % 3) as i32 * (bw + gap);
+            let by = y + s(5) + (slot / 3) as i32 * s(27);
+            let pr = RECT {
+                left: bx,
+                right: bx + bw,
+                top: by,
+                bottom: by + s(23),
+            };
+            let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+            draw_pill_btn(
+                canvas,
+                &pr,
+                lbl,
+                state.config.taskbar_style == style,
+                ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
+                ctx.theme,
+                s,
+            );
+        }
+    }
+    y + s(60)
 }
 
 unsafe fn paint_monitor_row<S: Fn(i32) -> i32>(

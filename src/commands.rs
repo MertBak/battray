@@ -13,11 +13,18 @@ impl AppState {
 
     fn handle_appearance_command(&mut self, hwnd: HWND, cmd: u32) -> bool {
         match cmd {
-            CMD_STYLE_FULL | CMD_STYLE_COMPACT | CMD_STYLE_PERCENT | CMD_STYLE_RING => {
+            CMD_STYLE_FULL
+            | CMD_STYLE_COMPACT
+            | CMD_STYLE_PERCENT
+            | CMD_STYLE_RING
+            | tray::CMD_STYLE_STACKED
+            | tray::CMD_STYLE_BAR => {
                 self.config.taskbar_style = match cmd {
                     CMD_STYLE_COMPACT => TaskbarStyle::Compact,
                     CMD_STYLE_PERCENT => TaskbarStyle::PercentOnly,
                     CMD_STYLE_RING => TaskbarStyle::Ring,
+                    tray::CMD_STYLE_STACKED => TaskbarStyle::Stacked,
+                    tray::CMD_STYLE_BAR => TaskbarStyle::Bar,
                     _ => TaskbarStyle::Full,
                 };
                 self.config.compact_bar = cmd == CMD_STYLE_COMPACT;
@@ -131,6 +138,13 @@ impl AppState {
                     CMD_SCALE_SMALL => TaskbarScale::Small,
                     CMD_SCALE_LARGE => TaskbarScale::Large,
                     _ => TaskbarScale::Normal,
+                };
+            }
+            tray::CMD_SPACING_TIGHT | tray::CMD_SPACING_NORMAL | tray::CMD_SPACING_WIDE => {
+                self.config.taskbar_spacing = match cmd {
+                    tray::CMD_SPACING_TIGHT => crate::config::TaskbarSpacing::Tight,
+                    tray::CMD_SPACING_WIDE => crate::config::TaskbarSpacing::Wide,
+                    _ => crate::config::TaskbarSpacing::Normal,
                 };
             }
             CMD_POS_RIGHT | CMD_POS_LEFT => {

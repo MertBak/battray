@@ -64,7 +64,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::config::{AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, TaskbarTone};
+use crate::config::{
+    AppConfig, TaskbarPosition, TaskbarScale, TaskbarSpacing, TaskbarStyle, TaskbarTone,
+};
 use crate::i18n::{format_charge_eta, format_duration_short, format_eta, format_percent, tr};
 use crate::icon::battery_bar_rgb;
 use crate::model::{ChargeStatus, DeviceBattery, DeviceKind};
@@ -104,6 +106,7 @@ struct BarAppearance {
     light: bool,
     style: TaskbarStyle,
     scale: TaskbarScale,
+    spacing: TaskbarSpacing,
     effective_scale_pct: i32,
     has_backdrop: bool,
     dock_edge: DockEdge,
@@ -129,6 +132,7 @@ impl BarAppearance {
             light: st.taskbar_tone.effective_light_taskbar(),
             style: st.style,
             scale: st.bar_scale,
+            spacing: st.spacing,
             effective_scale_pct: (st.effective_scale * 100.0).round() as i32,
             has_backdrop: st.has_backdrop,
             dock_edge: st.dock_edge,
@@ -171,6 +175,7 @@ struct BarState {
     offset_px: i32,
     monitor_idx: u8,
     bar_scale: TaskbarScale,
+    spacing: TaskbarSpacing,
     match_primary_size: bool,
     taskbar_tone: TaskbarTone,
     ui_font: String,
@@ -313,6 +318,7 @@ impl TaskbarWidget {
                 offset_px: 0,
                 monitor_idx,
                 bar_scale: TaskbarScale::Normal,
+                spacing: TaskbarSpacing::Normal,
                 match_primary_size: false,
                 taskbar_tone: TaskbarTone::Auto,
                 thin_ring: false,
@@ -449,6 +455,7 @@ impl TaskbarWidget {
             st.floating.show_over_fullscreen = config.taskbar_show_over_fullscreen;
             st.style = config.taskbar_style;
             st.bar_scale = config.taskbar_scale;
+            st.spacing = config.taskbar_spacing;
             st.match_primary_size = config.match_primary_size
                 && config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL
                 && monitor_idx != 0;
@@ -907,6 +914,7 @@ impl TaskbarWidget {
                 st.pill_bg,
                 st.glass_effect,
                 st.style,
+                st.spacing,
                 &scale,
             );
             let count = st.devices.len().min(5);
@@ -1004,7 +1012,7 @@ impl TaskbarWidget {
                     .iter()
                     .zip(&st.device_captions)
                     .map(|(device, caption)| {
-                        chip_width_for(device, caption.is_some(), dpi, style, eff)
+                        chip_width_for(device, caption.is_some(), dpi, style, st.spacing, eff)
                     })
                     .collect();
                 let first_chip = chip_widths
@@ -1219,6 +1227,7 @@ impl BarMetrics {
         pill_bg: bool,
         glass_effect: bool,
         style: TaskbarStyle,
+        spacing: TaskbarSpacing,
         scale: &impl Fn(i32) -> i32,
     ) -> Self {
         let is_floating_island = !is_docked && !has_backdrop;
@@ -1227,12 +1236,30 @@ impl BarMetrics {
             scale(11)
         } else if use_unified_capsule {
             scale(6)
+        } else if spacing == TaskbarSpacing::Tight {
+            scale(1)
         } else {
             scale(2)
         };
         let pad_y = scale(if use_unified_capsule { 9 } else { 4 });
-        let h_gap = scale(if style == TaskbarStyle::Full { 6 } else { 4 });
-        let v_gap = scale(4);
+        let (h_gap, v_gap) = match spacing {
+            TaskbarSpacing::Tight => (
+                scale(if pill_bg {
+                    if style == TaskbarStyle::Full { 2 } else { 1 }
+                } else {
+                    0
+                }),
+                scale(if pill_bg { 2 } else { 0 }),
+            ),
+            TaskbarSpacing::Normal => (
+                scale(if style == TaskbarStyle::Full { 6 } else { 4 }),
+                scale(4),
+            ),
+            TaskbarSpacing::Wide => (
+                scale(if style == TaskbarStyle::Full { 12 } else { 10 }),
+                scale(8),
+            ),
+        };
         Self {
             is_floating_island,
             use_unified_capsule,
@@ -1296,7 +1323,10 @@ fn update_fill_transitions(state: &mut BarState, devices: &[DeviceBattery]) {
     let previous = std::mem::take(&mut state.fill_transitions);
     if !state.visible
         || !state.enabled
-        || !matches!(state.style, TaskbarStyle::Full | TaskbarStyle::Ring)
+        || !matches!(
+            state.style,
+            TaskbarStyle::Full | TaskbarStyle::Ring | TaskbarStyle::Bar
+        )
         || !state.animations.enabled()
     {
         return;
@@ -1490,6 +1520,8 @@ fn vertical_chip_metrics(
         TaskbarStyle::Compact => 38,
         TaskbarStyle::Full => 44,
         TaskbarStyle::Ring => 38,
+        TaskbarStyle::Stacked => 36,
+        TaskbarStyle::Bar => 36,
     };
     let scaled = |v| ((scale(v) as f32) * effective_scale).round() as i32;
     let caption_h = if captions.iter().any(Option::is_some) {
@@ -1505,14 +1537,40 @@ fn chip_width_for(
     has_caption: bool,
     dpi: u32,
     style: TaskbarStyle,
+    spacing: TaskbarSpacing,
     scale_factor: f32,
 ) -> i32 {
     let sf = scale_factor;
     let caption_space = if has_caption { 34 } else { 0 };
     if style == TaskbarStyle::Ring {
-        let base = 36;
+        let base = match spacing {
+            TaskbarSpacing::Tight => 32,
+            TaskbarSpacing::Normal => 36,
+            TaskbarSpacing::Wide => 40,
+        };
         return ((((base + caption_space) as f32) * sf) * (dpi as f32) / 96.0).round() as i32;
     }
+    if style == TaskbarStyle::Stacked {
+        let base = match spacing {
+            TaskbarSpacing::Tight => 26,
+            TaskbarSpacing::Normal => 30,
+            TaskbarSpacing::Wide => 34,
+        };
+        return ((((base + caption_space) as f32) * sf) * (dpi as f32) / 96.0).round() as i32;
+    }
+    if style == TaskbarStyle::Bar {
+        let base = match spacing {
+            TaskbarSpacing::Tight => 32,
+            TaskbarSpacing::Normal => 38,
+            TaskbarSpacing::Wide => 42,
+        };
+        return ((((base + caption_space) as f32) * sf) * (dpi as f32) / 96.0).round() as i32;
+    }
+    let spacing_adj = match spacing {
+        TaskbarSpacing::Tight => -4,
+        TaskbarSpacing::Normal => 0,
+        TaskbarSpacing::Wide => 4,
+    };
     if style == TaskbarStyle::PercentOnly {
         let base = match dev.percent {
             Some(p) if p >= 100 => 48,
@@ -1521,8 +1579,8 @@ fn chip_width_for(
             None => 32,
         };
         let extra = if dev.is_charging() { 14 } else { 0 };
-        return ((((base + extra + caption_space) as f32) * sf) * (dpi as f32) / 96.0).round()
-            as i32;
+        return ((((base + spacing_adj + extra + caption_space) as f32) * sf) * (dpi as f32) / 96.0)
+            .round() as i32;
     }
     let base = match dev.percent {
         Some(p) if p >= 100 => 78,
@@ -1536,8 +1594,9 @@ fn chip_width_for(
         0
     };
     let extra = if dev.is_charging() { 16 } else { 0 };
-    ((((base + compact_adj + extra + caption_space) as f32) * sf) * (dpi as f32) / 96.0).round()
-        as i32
+    ((((base + compact_adj + spacing_adj + extra + caption_space) as f32) * sf) * (dpi as f32)
+        / 96.0)
+        .round() as i32
 }
 
 pub(crate) fn animations_enabled() -> bool {
@@ -2195,9 +2254,41 @@ mod tests {
             TaskbarStyle::Compact,
             TaskbarStyle::Full,
             TaskbarStyle::Ring,
+            TaskbarStyle::Stacked,
+            TaskbarStyle::Bar,
         ] {
-            let bare = chip_width_for(&devices[0], false, 144, style, 0.8);
-            assert!(chip_width_for(&devices[0], true, 144, style, 0.8) > bare);
+            let tight = chip_width_for(&devices[0], false, 144, style, TaskbarSpacing::Tight, 0.8);
+            let bare = chip_width_for(&devices[0], false, 144, style, TaskbarSpacing::Normal, 0.8);
+            let wide = chip_width_for(&devices[0], false, 144, style, TaskbarSpacing::Wide, 0.8);
+            assert!(
+                tight < bare && bare < wide,
+                "{style:?}: {tight} < {bare} < {wide}"
+            );
+            assert!(
+                chip_width_for(&devices[0], true, 144, style, TaskbarSpacing::Normal, 0.8) > bare
+            );
+            let m_tight = BarMetrics::compute(
+                true,
+                true,
+                true,
+                false,
+                style,
+                TaskbarSpacing::Tight,
+                &|v| v,
+            );
+            let m_normal = BarMetrics::compute(
+                true,
+                true,
+                true,
+                false,
+                style,
+                TaskbarSpacing::Normal,
+                &|v| v,
+            );
+            let m_wide =
+                BarMetrics::compute(true, true, true, false, style, TaskbarSpacing::Wide, &|v| v);
+            assert!(m_tight.h_gap < m_normal.h_gap && m_normal.h_gap < m_wide.h_gap);
+            assert!(m_tight.v_gap < m_normal.v_gap && m_normal.v_gap < m_wide.v_gap);
             let (no_caption, base_height) = vertical_chip_metrics(style, &[None], |v| v * 2, 0.8);
             let (caption_height, labelled_height) =
                 vertical_chip_metrics(style, &device_captions(&devices), |v| v * 2, 0.8);
