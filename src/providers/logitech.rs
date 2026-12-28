@@ -575,27 +575,45 @@ fn guess_logi_kind(name: &str) -> DeviceKind {
     }
 }
 
-/// Direct HID++ 20-byte headset voltage fallback for G533 (`0x0A66`), G535 (`0x0AC4`),
-/// G933/G935/G733/G Pro X Wireless when standard `IRoot` feature lookup does not reply.
-fn read_legacy_headset_battery(handle: &HidHandle, pid: u16) -> Option<(u8, ChargeStatus)> {
-    let (feat_idx, func_sw) = match pid {
-        0x0A66 => (0x07u8, 0x1Du8), // G533
-        0x0AC4 => (0x05u8, 0x0Du8), // G535
-        0x0A5B | 0x0A89 | 0x0A87 | 0x0AB5 | 0x0AAA | 0x0AF7 | 0x0B1A | 0x0B1F => (0x08u8, 0x0Au8),
-        _ => return None,
-    };
-    let r = hidpp_exchange(handle, 0x11, 20, 0xFF, feat_idx, func_sw, &[]).ok()?;
-    let mv = u16::from_be_bytes([r[4], r[5]]);
+/// HID++ feature index and function/software byte for the direct-voltage headset query.
+/// G533 (`0x0A66`) and G535 (`0x0AC4`) answer on different feature indices; the
+/// G633 family (G933/G935/G733/G Pro X Wireless) uses feature `0x08`, function 0.
+fn legacy_headset_query(pid: u16) -> Option<(u8, u8)> {
+    match pid {
+        0x0A66 => Some((0x07, 0x1D)), // G533
+        0x0AC4 => Some((0x05, 0x0D)), // G535
+        // G733 `0x0AB5`, variant 2 `0x0AFE`, variant 3 `0x0B1F`
+        0x0A5B | 0x0A89 | 0x0A87 | 0x0AB5 | 0x0AFE | 0x0AAA | 0x0AF7 | 0x0B1A | 0x0B1F => {
+            Some((0x08, 0x0A))
+        }
+        _ => None,
+    }
+}
+
+/// Decodes a 20-byte legacy headset voltage reply: big-endian millivolts at bytes 4..6
+/// and the charge state byte at index 6 (`0x03` charging, `0x07` full).
+fn decode_legacy_headset_battery(resp: &[u8]) -> Option<(u8, ChargeStatus)> {
+    if resp.len() < 7 {
+        return None;
+    }
+    let mv = u16::from_be_bytes([resp[4], resp[5]]);
     if !(3000..=4500).contains(&mv) {
         return None;
     }
-    let pct = voltage_to_percent(mv);
-    let status = match r[6] {
+    let status = match resp[6] {
         3 => ChargeStatus::Charging,
         7 => ChargeStatus::Full,
         _ => ChargeStatus::Discharging,
     };
-    Some((pct, status))
+    Some((voltage_to_percent(mv), status))
+}
+
+/// Direct HID++ 20-byte headset voltage fallback for G533 (`0x0A66`), G535 (`0x0AC4`),
+/// G933/G935/G733/G Pro X Wireless when standard `IRoot` feature lookup does not reply.
+fn read_legacy_headset_battery(handle: &HidHandle, pid: u16) -> Option<(u8, ChargeStatus)> {
+    let (feat_idx, func_sw) = legacy_headset_query(pid)?;
+    let r = hidpp_exchange(handle, 0x11, 20, 0xFF, feat_idx, func_sw, &[]).ok()?;
+    decode_legacy_headset_battery(&r)
 }
 
 fn read_hidpp_device_name_and_kind(
@@ -1170,6 +1188,48 @@ mod tests {
         assert_eq!(voltage_to_percent(4200), 100);
         assert_eq!(voltage_to_percent(3811), 50);
         assert_eq!(voltage_to_percent(3400), 0);
+    }
+
+    #[test]
+    fn legacy_headset_query_covers_g733_variant_0afe() {
+        // G733 variant 2 (`046D:0AFE`) answers the same feature 0x08 query as 0x0AB5/0x0B1F.
+        assert_eq!(legacy_headset_query(0x0AFE), Some((0x08, 0x0A)));
+        assert_eq!(legacy_headset_query(0x0AB5), Some((0x08, 0x0A)));
+        assert_eq!(legacy_headset_query(0x0B1F), Some((0x08, 0x0A)));
+        assert_eq!(legacy_headset_query(0xC54D), None);
+    }
+
+    #[test]
+    fn decodes_legacy_headset_voltage_reply() {
+        // Captured from a G733 (`046D:0AFE`, `FF43:0202`) replying to `11 FF 08 0A ...`:
+        // 0x0EF0 = 3824 mV, state 0x01 = discharging.
+        let captured = [0x11, 0xFF, 0x08, 0x0A, 0x0E, 0xF0, 0x01, 0x00];
+        assert_eq!(
+            decode_legacy_headset_battery(&captured),
+            Some((52, ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            decode_legacy_headset_battery(&[0x11, 0xFF, 0x08, 0x0A, 0x0F, 0x55, 0x03]),
+            Some((70, ChargeStatus::Charging))
+        );
+        assert_eq!(
+            decode_legacy_headset_battery(&[0x11, 0xFF, 0x08, 0x0A, 0x0F, 0x55, 0x07]),
+            Some((70, ChargeStatus::Full))
+        );
+        // Offline, out-of-range voltage and short replies must not become a percentage.
+        assert_eq!(
+            decode_legacy_headset_battery(&[0x11, 0xFF, 0xFF, 0x08, 0x0A, 0x05, 0x00]),
+            None
+        );
+        assert_eq!(
+            decode_legacy_headset_battery(&[0x11, 0xFF, 0x08, 0x0A, 0x0B, 0x00, 0x01]),
+            None
+        );
+        assert_eq!(
+            decode_legacy_headset_battery(&[0x11, 0xFF, 0x08, 0x0A, 0x17, 0x70, 0x01]),
+            None
+        );
+        assert_eq!(decode_legacy_headset_battery(&captured[..6]), None);
     }
 
     #[test]
