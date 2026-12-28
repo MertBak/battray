@@ -3,6 +3,14 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.30.1] - 2026-12-28
+
+### Added
+- **Optional Draggable Floating Battery Widget (#66):** Added opt-in **Settings → Appearance → Allow dragging** (`taskbar_draggable`, off by default). Pull the widget off the taskbar to float it above normal windows across mixed-DPI displays, press **Esc** to cancel a move, or drop it onto a taskbar (or select **Left** / **Right**) to re-dock. Persists position in `config.ini` (`taskbar_floating`), clamps to work area on display changes, opens the battery popup anchored to the floating widget, hides automatically during fullscreen games, and includes translations in all 11 languages. Thanks to `@jeremygold02`.
+
+### Changed
+- **Website & README Badges:** Redesigned the landing page (`docs/index.html`) with the Hallmark Vantage layout, interactive `SplashCursor`, `LogoLoop`, `Magnet`, `GlareHover`, and `ClickSpark` animations, and replaced external README shields with self-hosted SVGs (`docs/badges/`).
+
 ## [2.30.0] - 2026-12-27
 
 ### Added
