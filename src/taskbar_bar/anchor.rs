@@ -3,7 +3,7 @@ use windows_sys::Win32::UI::HiDpi::{
     GetDpiForMonitor, MDT_EFFECTIVE_DPI, MDT_RAW_DPI, MONITOR_DPI_TYPE,
 };
 
-fn monitor_dpi(monitor: HMONITOR, kind: MONITOR_DPI_TYPE) -> Option<(u32, u32)> {
+pub(super) fn monitor_dpi(monitor: HMONITOR, kind: MONITOR_DPI_TYPE) -> Option<(u32, u32)> {
     let (mut x, mut y) = (0, 0);
     if monitor.is_null()
         || unsafe { GetDpiForMonitor(monitor, kind, &mut x, &mut y) } != 0

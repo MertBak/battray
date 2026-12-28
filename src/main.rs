@@ -78,8 +78,8 @@ use popup::{
 use providers::DevicePoller;
 use status_export::{StatusExport, devices_to_json};
 use taskbar_bar::{
-    TaskbarWidget, WM_APP_BAR_FOLLOW, WM_APP_BAR_LEFT_CLICK, WM_APP_BAR_MIDDLE_CLICK,
-    WM_APP_BAR_PROTOCOL, WM_APP_BAR_RIGHT_CLICK,
+    TaskbarWidget, WM_APP_BAR_DRAG, WM_APP_BAR_FOLLOW, WM_APP_BAR_LEFT_CLICK,
+    WM_APP_BAR_MIDDLE_CLICK, WM_APP_BAR_PROTOCOL, WM_APP_BAR_RIGHT_CLICK,
 };
 use tray::{
     CMD_ACCENT_AUTO, CMD_ACCENT_CYAN, CMD_ACCENT_GREEN, CMD_ACCENT_ORANGE, CMD_ACCENT_PURPLE,
@@ -1091,6 +1091,7 @@ unsafe extern "system" fn host_wnd_proc(
                     | WM_APP_POPUP_PIN_DEVICE
                     | WM_APP_POPUP_COMMAND
                     | WM_APP_BAR_ZORDER
+                    | WM_APP_BAR_DRAG
                     | WM_APP_BAR_PROTOCOL
                     | WM_DEVICECHANGE
                     | WM_POWERBROADCAST
@@ -1249,9 +1250,22 @@ fn dispatch_host_message(
             }
             0
         }
+        WM_APP_BAR_DRAG => {
+            if let Some(popup) = &mut app.popup {
+                popup.hide();
+            }
+            if let Some(target) = app.bar.as_mut().and_then(TaskbarWidget::handle_drag) {
+                if target.apply(&mut app.config) {
+                    app.save_and_refresh();
+                } else {
+                    app.apply_latest_to_ui();
+                }
+            }
+            0
+        }
         WM_APP_BAR_LEFT_CLICK => {
             if let Some(ref mut popup) = app.popup {
-                popup.toggle();
+                popup.toggle_at_bar(app.bar.as_ref().and_then(TaskbarWidget::floating_rect));
             }
             if app.last_poll_completed.elapsed() > Duration::from_secs(5) {
                 app.trigger_refresh();

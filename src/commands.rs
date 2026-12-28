@@ -139,6 +139,10 @@ impl AppState {
                 } else {
                     TaskbarPosition::Right
                 };
+                self.config.taskbar_floating = None;
+            }
+            tray::CMD_TOGGLE_TASKBAR_DRAGGABLE => {
+                self.config.taskbar_draggable = !self.config.taskbar_draggable;
             }
             CMD_OFFSET_M50 | CMD_OFFSET_M10 | CMD_OFFSET_0 | CMD_OFFSET_P10 | CMD_OFFSET_P50 => {
                 let next = match cmd {

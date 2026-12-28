@@ -842,20 +842,22 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
             &[
                 (
                     CMD_POS_RIGHT,
-                    state.config.taskbar_position == TaskbarPosition::Right,
+                    state.config.taskbar_floating.is_none()
+                        && state.config.taskbar_position == TaskbarPosition::Right,
                     s_tr.pos_right,
                     62,
                 ),
                 (
                     CMD_POS_LEFT,
-                    state.config.taskbar_position == TaskbarPosition::Left,
+                    state.config.taskbar_floating.is_none()
+                        && state.config.taskbar_position == TaskbarPosition::Left,
                     s_tr.pos_left,
                     62,
                 ),
             ],
             &mut state.setting_hits,
         );
-        if state.monitor_count > 1 {
+        if state.monitor_count > 1 && state.config.taskbar_floating.is_none() {
             ctx.draw_row_divider(canvas, y);
             y = paint_monitor_row(ctx, canvas, state, y);
             if state.config.taskbar_monitor == crate::config::TASKBAR_MONITOR_ALL {
@@ -871,6 +873,17 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
                 );
             }
         }
+
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.allow_dragging_label,
+            state.config.taskbar_draggable,
+            crate::tray::CMD_TOGGLE_TASKBAR_DRAGGABLE,
+            true,
+            &mut state.setting_hits,
+        );
 
         // Progressive disclosure: Advanced Appearance
         y = ctx.draw_advanced_toggle_row(
@@ -1072,28 +1085,32 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
             true,
             &mut state.setting_hits,
         );
-        let off = state.config.taskbar_offset_px;
-        let cur_lbl = if off > 0 {
-            format!("+{off}")
+        if state.config.taskbar_floating.is_none() {
+            let off = state.config.taskbar_offset_px;
+            let cur_lbl = if off > 0 {
+                format!("+{off}")
+            } else {
+                off.to_string()
+            };
+            ctx.draw_pill_row(
+                canvas,
+                y,
+                32,
+                s_tr.offset_label,
+                204,
+                true,
+                &[
+                    (CMD_OFFSET_P50, false, "+50", 34),
+                    (CMD_OFFSET_P10, false, "+10", 34),
+                    (CMD_OFFSET_0, off != 0, cur_lbl.as_str(), 44),
+                    (CMD_OFFSET_M10, false, "-10", 34),
+                    (CMD_OFFSET_M50, false, "-50", 34),
+                ],
+                &mut state.setting_hits,
+            )
         } else {
-            off.to_string()
-        };
-        ctx.draw_pill_row(
-            canvas,
-            y,
-            32,
-            s_tr.offset_label,
-            204,
-            true,
-            &[
-                (CMD_OFFSET_P50, false, "+50", 34),
-                (CMD_OFFSET_P10, false, "+10", 34),
-                (CMD_OFFSET_0, off != 0, cur_lbl.as_str(), 44),
-                (CMD_OFFSET_M10, false, "-10", 34),
-                (CMD_OFFSET_M50, false, "-50", 34),
-            ],
-            &mut state.setting_hits,
-        )
+            y
+        }
     }
 }
 
