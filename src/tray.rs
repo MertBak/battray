@@ -287,6 +287,7 @@ pub const CMD_STYLE_BAR: u32 = 1222;
 pub const CMD_SPACING_TIGHT: u32 = 1223;
 pub const CMD_SPACING_NORMAL: u32 = 1224;
 pub const CMD_SPACING_WIDE: u32 = 1225;
+pub const CMD_TOGGLE_ADDON_LOOK: u32 = 1226;
 pub const CMD_TOGGLE_PROVIDER_BASE: u32 = 1190;
 pub const CMD_TOGGLE_PROVIDER_MAX: u32 =
     CMD_TOGGLE_PROVIDER_BASE + crate::config::PROVIDER_GROUPS.len() as u32 - 1;

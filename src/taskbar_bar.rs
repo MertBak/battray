@@ -12,6 +12,7 @@ mod floating;
 mod render;
 mod widgets_protocol;
 
+use crate::popup::palette::TaskbarTheme;
 pub(crate) use render::brand_color_rgb_for_device;
 #[cfg(test)]
 use render::downsample_mask;
@@ -129,7 +130,7 @@ struct BarAppearance {
 impl BarAppearance {
     fn from_state(st: &BarState, dpi: u32) -> Self {
         Self {
-            light: st.taskbar_tone.effective_light_taskbar(),
+            light: st.effective_light(),
             style: st.style,
             scale: st.bar_scale,
             spacing: st.spacing,
@@ -198,6 +199,17 @@ struct BarState {
     last_appearance: Option<BarAppearance>,
     tip_hwnd: HWND,
     tip_visible: bool,
+    addon_theme: Option<TaskbarTheme>,
+    addon_generation: u64,
+}
+
+impl BarState {
+    fn effective_light(&self) -> bool {
+        self.addon_theme.map_or_else(
+            || self.taskbar_tone.effective_light_taskbar(),
+            |theme| theme.light,
+        )
+    }
 }
 
 pub struct TaskbarWidget {
@@ -345,6 +357,8 @@ impl TaskbarWidget {
                 last_appearance: None,
                 tip_hwnd,
                 tip_visible: false,
+                addon_theme: None,
+                addon_generation: 0,
             })));
 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
@@ -442,12 +456,26 @@ impl TaskbarWidget {
         exact_monitor: bool,
         desired: &mut HashMap<String, widgets_protocol::DesiredMonitor>,
     ) {
+        let (addon_theme, addon_generation) = if crate::addon_look::follows_look() {
+            let (look, generation) = crate::addon_look::current();
+            (Some(TaskbarTheme::for_look(&look)), generation)
+        } else {
+            (None, 0)
+        };
         let effective_font = crate::rustyfiles_sync::effective_ui_font(
             &config.ui_font,
-            !config.taskbar_tone.effective_light_taskbar(),
+            !addon_theme.map_or_else(
+                || config.taskbar_tone.effective_light_taskbar(),
+                |theme| theme.light,
+            ),
         );
         {
             let mut st = unsafe { (*self.state).borrow_mut() };
+            if st.addon_generation != addon_generation {
+                st.addon_generation = addon_generation;
+                st.last_appearance = None;
+            }
+            st.addon_theme = addon_theme;
             st.animations = config.animations;
             st.enabled = config.show_taskbar_bar;
             if !config.taskbar_draggable && st.floating.pressed() {
@@ -661,7 +689,7 @@ impl TaskbarWidget {
             if !st.enabled {
                 return;
             }
-            let light = st.taskbar_tone.effective_light_taskbar();
+            let light = st.effective_light();
             let theme_changed = st.last_appearance.as_ref().is_none_or(|a| a.light != light);
             let has_critical = st.devices.iter().take(st.layout_count).any(|d| {
                 !d.is_charging() && !d.is_inactive() && matches!(d.percent, Some(p) if p <= 10)
@@ -1289,7 +1317,7 @@ fn repaint_cached(hwnd: HWND, state: &mut BarState) {
             || {
                 (
                     unsafe { GetDpiForWindow(hwnd).max(96) },
-                    state.taskbar_tone.effective_light_taskbar(),
+                    state.effective_light(),
                 )
             },
             |a| (a.dpi, a.light),
@@ -1760,46 +1788,37 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
     let w = title_need.max(sub_need).clamp(s(170), s(320));
     let h = s(60);
 
-    let light = state
-        .last_appearance
-        .as_ref()
-        .map_or_else(|| state.taskbar_tone.effective_light_taskbar(), |a| a.light);
+    let addon_theme = state.addon_theme;
+    let light = addon_theme.map_or_else(
+        || {
+            state
+                .last_appearance
+                .as_ref()
+                .map_or_else(|| state.taskbar_tone.effective_light_taskbar(), |a| a.light)
+        },
+        |theme| theme.light,
+    );
     let Some(mut canvas) = Canvas::new(w, h) else {
         hide_hover_tooltip(bar_hwnd, state);
         return;
     };
-    let (bg_r, bg_g, bg_b, bg_a) = if light {
+    let radius = s(if addon_theme.is_some() { 8 } else { 4 }) as f32;
+    let (bg_r, bg_g, bg_b, bg_a) = if let Some(theme) = addon_theme {
+        theme.tooltip_bg
+    } else if light {
         (244, 243, 239, 248)
     } else {
         (15, 15, 17, 248)
     };
-    let (bd_r, bd_g, bd_b, bd_a) = if light {
+    let (bd_r, bd_g, bd_b, bd_a) = if let Some(theme) = addon_theme {
+        theme.tooltip_border
+    } else if light {
         (199, 195, 183, 235)
     } else {
         (48, 48, 54, 235)
     };
-    canvas.fill_rounded_rect(
-        0.0,
-        0.0,
-        w as f32,
-        h as f32,
-        s(4) as f32,
-        bg_r,
-        bg_g,
-        bg_b,
-        bg_a,
-    );
-    canvas.stroke_rounded_rect(
-        0.0,
-        0.0,
-        w as f32,
-        h as f32,
-        s(4) as f32,
-        bd_r,
-        bd_g,
-        bd_b,
-        bd_a,
-    );
+    canvas.fill_rounded_rect(0.0, 0.0, w as f32, h as f32, radius, bg_r, bg_g, bg_b, bg_a);
+    canvas.stroke_rounded_rect(0.0, 0.0, w as f32, h as f32, radius, bd_r, bd_g, bd_b, bd_a);
 
     let dev_low_thresh = state
         .device_thresholds
@@ -1809,10 +1828,25 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
     let is_low = !dev.is_charging()
         && !dev.is_inactive()
         && matches!(dev.percent, Some(p) if p <= dev_low_thresh);
-    let (ar, ag, ab) = (state.brand_colors && !is_low && !dev.is_inactive())
-        .then(|| brand_color_rgb_for_device(&dev.name, &dev.id, light))
-        .flatten()
-        .unwrap_or_else(|| battery_bar_rgb(dev.percent, dev.status));
+    let (ar, ag, ab) = if let Some(theme) = addon_theme {
+        if is_low {
+            theme.danger
+        } else if dev.is_inactive() {
+            theme.text_muted
+        } else {
+            theme.tooltip_meter_rgb(
+                dev.percent,
+                dev.status,
+                state.color_red_pct,
+                state.color_yellow_pct,
+            )
+        }
+    } else {
+        (state.brand_colors && !is_low && !dev.is_inactive())
+            .then(|| brand_color_rgb_for_device(&dev.name, &dev.id, light))
+            .flatten()
+            .unwrap_or_else(|| battery_bar_rgb(dev.percent, dev.status))
+    };
     canvas.fill_rounded_rect(
         s(6) as f32,
         s(8) as f32,
@@ -1831,8 +1865,20 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
     let sub_w = (w - txt_x - s(10)).max(s(60));
     let m1 = render_text_mask(name_w, s(18), s(12), &line1, false, &state.ui_font, false);
     let m2 = render_text_mask(sub_w, s(16), s(11), &line2, false, &state.ui_font, false);
-    let (t1r, t1g, t1b) = if light { (20, 20, 19) } else { (243, 242, 238) };
-    let (t2r, t2g, t2b) = if light { (89, 87, 80) } else { (154, 152, 145) };
+    let (t1r, t1g, t1b) = if let Some(theme) = addon_theme {
+        theme.tooltip_text
+    } else if light {
+        (20, 20, 19)
+    } else {
+        (243, 242, 238)
+    };
+    let (t2r, t2g, t2b) = if let Some(theme) = addon_theme {
+        theme.tooltip_secondary
+    } else if light {
+        (89, 87, 80)
+    } else {
+        (154, 152, 145)
+    };
     canvas.blit_mask_rect(&m1, name_w, s(18), txt_x, s(7), t1r, t1g, t1b, 255);
     if let Some(pct) = dev.percent {
         let pct_txt = format_percent(pct);
@@ -1868,15 +1914,21 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
     let gap = 1.5_f32;
     let total_w = (bar_x1 - bar_x0).max(SEGMENTS as f32);
     let seg_w = ((total_w - gap * (SEGMENTS - 1) as f32) / SEGMENTS as f32).max(1.0);
-    let (tkr, tkg, tkb, tka) = if light {
+    let (tkr, tkg, tkb, tka) = if let Some(theme) = addon_theme {
+        theme.track
+    } else if light {
         (0, 0, 0, 34)
     } else {
         (255, 255, 255, 38)
     };
-    let filled = dev.percent.map_or(0, |p| {
-        let count = ((p as f32 / 100.0) * SEGMENTS as f32).round() as usize;
-        count.clamp(usize::from(p > 0), SEGMENTS)
-    });
+    let filled = if dev.is_inactive() {
+        0
+    } else {
+        dev.percent.map_or(0, |p| {
+            let count = ((p as f32 / 100.0) * SEGMENTS as f32).round() as usize;
+            count.clamp(usize::from(p > 0), SEGMENTS)
+        })
+    };
     for i in 0..SEGMENTS {
         let sx0 = bar_x0 + i as f32 * (seg_w + gap);
         let sx1 = (sx0 + seg_w).min(bar_x1);

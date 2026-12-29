@@ -1,8 +1,15 @@
 pub(crate) mod canvas;
 mod context_menu;
 mod device_view;
+pub(crate) mod glass;
 pub(crate) mod icons;
 mod motion;
+pub(crate) mod palette;
+#[cfg(feature = "rustyfiles-glass")]
+mod presenter;
+#[cfg(not(feature = "rustyfiles-glass"))]
+#[path = "popup/presenter_stub.rs"]
+mod presenter;
 mod settings_view;
 
 use canvas::{PopupCanvas, PopupSurface};
@@ -12,7 +19,7 @@ use icons::{ChromeIcon, draw_chrome_icon, draw_device_icon};
 use motion::{CardTransition, HoverBlend, HoverTransition, Slide, ThemeTransition};
 use settings_view::paint_settings_view;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::mem::{size_of, zeroed};
@@ -29,11 +36,12 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWCP_ROUND, DwmFlush, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CLEARTYPE_QUALITY, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FW_BOLD, FW_NORMAL,
-    FW_SEMIBOLD, GetMonitorInfoW, GetTextExtentPoint32W, HDC, IntersectClipRect, InvalidateRect,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow,
-    PAINTSTRUCT, RestoreDC, SRCCOPY, SaveDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BeginPaint, BitBlt, CLEARTYPE_QUALITY, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, DeleteObject,
+    DrawTextW, EndPaint, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, GetMonitorInfoW, GetTextExtentPoint32W,
+    HDC, IntersectClipRect, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint, MonitorFromRect, MonitorFromWindow, PAINTSTRUCT, RestoreDC, SRCCOPY, SaveDC,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -45,10 +53,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetCursor,
     SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, SetWindowLongW,
     SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WNDCLASSW,
-    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
+    WM_PAINT, WNDCLASSW, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_WINDOWEDGE, WS_POPUP,
 };
 
+use crate::addon_look::{self, GlassLook, Look, Material};
 use crate::config::{
     AccentPref, AnimationPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarSpacing,
     TaskbarStyle, TaskbarTone, ThemePref, is_apps_light_theme, windows_accent_rgb,
@@ -93,6 +103,28 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_TIMER: u32 = 0x0113;
 const POPUP_MOTION_TIMER: usize = 103;
 const POPUP_PIN_TIMER: usize = 104;
+const POPUP_GLASS_TIMER: usize = 105;
+const POPUP_PRESENTER_TIMER: usize = 106;
+
+thread_local! {
+    /// Frozen clock for the two compositing paint passes of one frame, so both
+    /// passes see identical animation phases.
+    static PAINT_CLOCK: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+pub(crate) fn paint_now() -> Instant {
+    PAINT_CLOCK
+        .with(|clock| clock.get())
+        .unwrap_or_else(Instant::now)
+}
+
+fn freeze_paint_clock(now: Instant) -> Option<Instant> {
+    PAINT_CLOCK.with(|clock| clock.replace(Some(now)))
+}
+
+fn restore_paint_clock(previous: Option<Instant>) {
+    PAINT_CLOCK.with(|clock| clock.set(previous));
+}
 
 pub const WM_APP_POPUP_REFRESH: u32 = 0x8000 + 20;
 pub const WM_APP_POPUP_TOGGLE_BAR: u32 = 0x8000 + 21;
@@ -242,11 +274,18 @@ pub(crate) struct ThemeColors {
     track_bg: COLORREF,
     pub(crate) divider: COLORREF,
     pub(crate) btn_hover: COLORREF,
-    pill_bg: COLORREF,
+    pub(crate) pill_bg: COLORREF,
     pub(crate) pill_active_bg: COLORREF,
     pub(crate) pill_active_fg: COLORREF,
     pub(crate) accent: COLORREF,
-    eta_fg: COLORREF,
+    pub(crate) accent_text: COLORREF,
+    pub(crate) eta_fg: COLORREF,
+    pub(crate) selection: COLORREF,
+    pub(crate) pressed: COLORREF,
+    pub(crate) danger: COLORREF,
+    /// True in RustyFiles add-on mode; views use it to pick RustyFiles radii,
+    /// fills and control shapes while legacy mode stays pixel-compatible.
+    pub(crate) addon: bool,
 }
 
 fn resolve_accent_rgb(pref: AccentPref, is_light: bool) -> (u8, u8, u8) {
@@ -340,7 +379,12 @@ impl ThemeColors {
                 pill_active_bg: rgb(20, 20, 19),
                 pill_active_fg: rgb(244, 243, 239),
                 accent,
+                accent_text: rgb(244, 243, 239),
                 eta_fg: rgb(22, 163, 74),
+                selection: rgb(229, 227, 219),
+                pressed: rgb(226, 223, 214),
+                danger: rgb(220, 38, 38),
+                addon: false,
             }
         } else if pref == ThemePref::Oled {
             // True Obsidian Hardware Instrument
@@ -361,7 +405,12 @@ impl ThemeColors {
                 pill_active_bg: rgb(243, 242, 238),
                 pill_active_fg: rgb(5, 5, 6),
                 accent,
+                accent_text: rgb(5, 5, 6),
                 eta_fg: rgb(34, 197, 94),
+                selection: rgb(22, 22, 26),
+                pressed: rgb(28, 28, 34),
+                danger: rgb(239, 68, 68),
+                addon: false,
             }
         } else {
             // Matte Carbon (Swiss / Teenage Engineering dark)
@@ -382,7 +431,12 @@ impl ThemeColors {
                 pill_active_bg: rgb(243, 242, 238),
                 pill_active_fg: rgb(15, 15, 17),
                 accent,
+                accent_text: rgb(15, 15, 17),
                 eta_fg: rgb(34, 197, 94),
+                selection: rgb(29, 29, 33),
+                pressed: rgb(34, 34, 39),
+                danger: rgb(239, 68, 68),
+                addon: false,
             }
         };
         if let Some(rf) = rf {
@@ -484,6 +538,24 @@ impl Default for CardHitRects {
     }
 }
 
+/// State of the RustyFiles add-on look on the flyout (materials, HyperGlass).
+struct AddonState {
+    look_generation: u64,
+    requested: Material,
+    effective: Material,
+    dark: bool,
+    glass_attached: bool,
+    glass_shown: bool,
+    glass_failed: bool,
+    glass_timer_ms: u32,
+    glass_look: Option<GlassLook>,
+    /// The popup window was created as a DirectComposition window. Once true
+    /// it stays true even while a lost presenter is being rebuilt, so the
+    /// paint path never mistakes device loss for the layered-window fallback.
+    dcomp_mode: bool,
+    presenter_retry_at: Option<Instant>,
+}
+
 struct PopupState {
     owner_hwnd: HWND,
     view: PopupView,
@@ -535,6 +607,9 @@ struct PopupState {
     cards_clip_bottom: i32,
     appearance_advanced: bool,
     system_advanced: bool,
+    addon: Option<AddonState>,
+    presenter: Option<presenter::DcompPresenter>,
+    paint_buf: Vec<u8>,
 }
 
 struct PopupInner {
@@ -579,7 +654,7 @@ impl PopupState {
     fn hover_blend(&self) -> HoverBlend {
         self.hover_transition.as_ref().map_or_else(
             || HoverBlend::immediate(self.hover),
-            |transition| transition.blend(self.hover, Instant::now()),
+            |transition| transition.blend(self.hover, paint_now()),
         )
     }
 
@@ -611,7 +686,7 @@ impl PopupState {
     fn animated_theme(&mut self) -> ThemeColors {
         let (pref, accent) = preview_preferences(self);
         let target = ThemeColors::for_pref(pref, accent);
-        let now = Instant::now();
+        let now = paint_now();
         if !self.config.animations.enabled() {
             self.theme_transition = None;
         } else if self
@@ -641,6 +716,12 @@ impl PopupState {
             && self.config.animations.enabled()
     }
 
+    fn dark_for_style(&self) -> bool {
+        self.addon
+            .as_ref()
+            .map_or(!is_apps_light_theme(), |addon| addon.dark)
+    }
+
     fn has_motion(&self) -> bool {
         self.slide.is_some()
             || self.refresh_animating()
@@ -653,10 +734,14 @@ impl PopupState {
 }
 
 fn apply_popup_opacity(hwnd: HWND, state: &PopupState, now: Instant) {
-    let target = if state.config.glass_effect {
-        232.0f32
-    } else {
+    if state.addon.is_some() && state.presenter.is_some() {
+        // DirectComposition mode folds the slide opacity into the presented pixels.
+        return;
+    }
+    let target = if state.addon.is_some() || !state.config.glass_effect {
         255.0f32
+    } else {
+        232.0f32
     };
     let alpha = state
         .slide
@@ -715,7 +800,7 @@ fn start_popup_motion(hwnd: HWND, state: &RefCell<PopupState>) {
 }
 
 fn charge_progress(start: Option<Instant>) -> Option<f32> {
-    start.map(|start| (start.elapsed().as_secs_f32() / 1.25).fract())
+    start.map(|start| (paint_now().saturating_duration_since(start).as_secs_f32() / 1.25).fract())
 }
 
 fn cancel_pending_pin(hwnd: HWND, state: &mut PopupState) {
@@ -759,8 +844,10 @@ fn tick_popup_motion(hwnd: HWND, cell: &RefCell<PopupState>) {
         };
         let now = Instant::now();
         let enabled = state.config.animations.enabled();
-        let geometry = state.slide.is_some() || state.card_transition.is_some();
-        let needs_repaint = state.card_transition.is_some()
+        let had_slide = state.slide.is_some();
+        let geometry = had_slide || state.card_transition.is_some();
+        let needs_repaint = had_slide
+            || state.card_transition.is_some()
             || state.hover_transition.is_some()
             || state.theme_transition.is_some()
             || state.refresh_animating()
@@ -892,11 +979,23 @@ impl PopupWindow {
             };
             RegisterClassW(&wc);
 
-            let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            let addon_mode = addon_look::follows_look();
+            // RustyFiles/GPUI popup recipe: WS_CAPTION keeps DWM willing to
+            // draw Mica/Acrylic backdrops; WM_NCCALCSIZE collapses the caption
+            // so the window stays borderless.
+            let style = if addon_mode {
+                WS_CAPTION | WS_CLIPSIBLINGS | WS_CLIPCHILDREN
+            } else {
+                WS_POPUP | WS_CLIPCHILDREN
+            };
+            let dcomp_ex =
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_WINDOWEDGE;
+            let layered_ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED;
+            let mut hwnd = CreateWindowExW(
+                if addon_mode { dcomp_ex } else { layered_ex },
                 class_w.as_ptr(),
                 to_wide("BatTray").as_ptr(),
-                WS_POPUP | WS_CLIPCHILDREN,
+                style,
                 0,
                 0,
                 368,
@@ -909,12 +1008,58 @@ impl PopupWindow {
             if hwnd.is_null() {
                 return None;
             }
+            let mut dcomp = if addon_mode {
+                presenter::DcompPresenter::new(hwnd)
+            } else {
+                None
+            };
+            if addon_mode && dcomp.is_none() {
+                // DirectComposition is unavailable (for example an old or
+                // headless session): keep the RustyFiles look with the legacy
+                // layered window and an opaque Solid palette.
+                DestroyWindow(hwnd);
+                hwnd = CreateWindowExW(
+                    layered_ex,
+                    class_w.as_ptr(),
+                    to_wide("BatTray").as_ptr(),
+                    WS_POPUP | WS_CLIPCHILDREN,
+                    0,
+                    0,
+                    368,
+                    260,
+                    owner_hwnd,
+                    null_mut(),
+                    hinst,
+                    null_mut(),
+                );
+                if hwnd.is_null() {
+                    return None;
+                }
+                dcomp = None;
+            }
 
             let pacer = FramePacer::new(hwnd);
             let pacer_pending = pacer
                 .as_ref()
                 .map(|p| Arc::clone(&p.pending))
                 .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+            let dcomp_mode = dcomp.is_some();
+            let addon_state = addon_mode.then(|| {
+                let (look, generation) = addon_look::current();
+                AddonState {
+                    look_generation: generation,
+                    requested: look.material,
+                    effective: Material::Solid,
+                    dark: look.dark(),
+                    glass_attached: false,
+                    glass_shown: false,
+                    glass_failed: false,
+                    glass_timer_ms: 0,
+                    glass_look: None,
+                    dcomp_mode,
+                    presenter_retry_at: None,
+                }
+            });
             let popup_state = PopupState {
                 owner_hwnd,
                 view: PopupView::Devices,
@@ -966,6 +1111,9 @@ impl PopupWindow {
                 cards_clip_bottom: 0,
                 appearance_advanced: false,
                 system_advanced: false,
+                addon: addon_state,
+                presenter: dcomp,
+                paint_buf: Vec::new(),
             };
             let inner = Rc::new(PopupInner {
                 state: RefCell::new(popup_state),
@@ -973,7 +1121,11 @@ impl PopupWindow {
             });
             let ptr = Rc::as_ptr(&inner) as isize;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
-            apply_dwm_style(hwnd, !is_apps_light_theme(), false);
+            if addon_mode {
+                sync_addon_material(hwnd, &mut inner.state.borrow_mut(), false);
+            } else {
+                apply_dwm_style(hwnd, !is_apps_light_theme(), false);
+            }
 
             Some(Self { hwnd, inner })
         }
@@ -1019,7 +1171,7 @@ impl PopupWindow {
             state.checking_updates = checking_updates;
             state.installing_update = installing_update;
             state.monitor_count = monitor_count.max(1);
-            if state.visible {
+            if state.visible && state.addon.is_none() {
                 let next_style = (
                     !ThemeColors::for_pref(cfg.theme, cfg.accent).light,
                     cfg.glass_effect,
@@ -1039,6 +1191,11 @@ impl PopupWindow {
                 apply_popup_opacity(self.hwnd, &self.inner.state.borrow(), Instant::now());
             }
             reposition_popup_hwnd(self.hwnd, &self.inner.state, false);
+        } else if self.inner.state.borrow().addon.is_some() {
+            sync_addon_material(self.hwnd, &mut self.inner.state.borrow_mut(), false);
+            if self.inner.state.borrow().visible {
+                reposition_popup_hwnd(self.hwnd, &self.inner.state, false);
+            }
         }
         start_popup_motion(self.hwnd, &self.inner.state);
     }
@@ -1119,23 +1276,51 @@ impl PopupWindow {
                 && state.devices.iter().any(DeviceBattery::is_charging)
                 && animations)
                 .then(Instant::now);
-            let next_style = (
-                !ThemeColors::for_pref(state.config.theme, state.config.accent).light,
-                state.config.glass_effect,
-            );
-            let changed = state.last_dwm_style != Some(next_style);
-            state.last_dwm_style = Some(next_style);
+            let addon = state.addon.is_some();
+            let next_style = if addon {
+                (state.dark_for_style(), state.config.glass_effect)
+            } else {
+                (
+                    !ThemeColors::for_pref(state.config.theme, state.config.accent).light,
+                    state.config.glass_effect,
+                )
+            };
+            let changed = !addon && state.last_dwm_style != Some(next_style);
+            if !addon {
+                state.last_dwm_style = Some(next_style);
+            }
             (next_style.0, next_style.1, changed)
         };
         if style_changed {
             apply_dwm_style(self.hwnd, dark, glass);
         }
-        apply_popup_opacity(self.hwnd, &self.inner.state.borrow(), Instant::now());
-        reposition_popup_hwnd(self.hwnd, &self.inner.state, true);
-        unsafe {
-            ShowWindow(self.hwnd, SW_SHOW);
-            SetForegroundWindow(self.hwnd);
-            InvalidateRect(self.hwnd, null(), 0);
+        if self.inner.state.borrow().addon.is_some() {
+            sync_addon_material(self.hwnd, &mut self.inner.state.borrow_mut(), true);
+            let mut state = self.inner.state.borrow_mut();
+            if let Some(addon) = state.addon.as_mut()
+                && addon.glass_attached
+            {
+                glass::shown(self.hwnd as isize);
+                if !addon.glass_shown {
+                    set_glass_timer(self.hwnd, addon, 50);
+                }
+            }
+            drop(state);
+            apply_popup_opacity(self.hwnd, &self.inner.state.borrow(), Instant::now());
+            reposition_popup_hwnd(self.hwnd, &self.inner.state, true);
+            unsafe {
+                ShowWindow(self.hwnd, SW_SHOW);
+                SetForegroundWindow(self.hwnd);
+                InvalidateRect(self.hwnd, null(), 0);
+            }
+        } else {
+            apply_popup_opacity(self.hwnd, &self.inner.state.borrow(), Instant::now());
+            reposition_popup_hwnd(self.hwnd, &self.inner.state, true);
+            unsafe {
+                ShowWindow(self.hwnd, SW_SHOW);
+                SetForegroundWindow(self.hwnd);
+                InvalidateRect(self.hwnd, null(), 0);
+            }
         }
         start_popup_motion(self.hwnd, &self.inner.state);
     }
@@ -1147,9 +1332,24 @@ impl PopupWindow {
 
 impl Drop for PopupWindow {
     fn drop(&mut self) {
-        if let Some(pacer) = self.inner.state.borrow().pacer.as_ref() {
+        let mut state = self.inner.state.borrow_mut();
+        if let Some(addon) = state.addon.as_mut() {
+            if addon.glass_attached {
+                glass::detach(self.hwnd as isize);
+                addon.glass_attached = false;
+            }
+            set_glass_timer(self.hwnd, addon, 0);
+        }
+        if !self.hwnd.is_null() {
+            unsafe {
+                KillTimer(self.hwnd, POPUP_PRESENTER_TIMER);
+            }
+        }
+        state.presenter = None;
+        if let Some(pacer) = state.pacer.as_ref() {
             pacer.stop();
         }
+        drop(state);
         if !self.hwnd.is_null() && unsafe { IsWindow(self.hwnd) != 0 } {
             unsafe {
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
@@ -1171,16 +1371,18 @@ pub(super) fn collapsed_card_height(device: &DeviceBattery, s: &impl Fn(i32) -> 
     if device.is_inactive() { s(56) } else { s(92) }
 }
 
-fn expanded_extra(device: &DeviceBattery) -> i32 {
-    156 + if device.battery_parts.is_some() {
+fn expanded_extra(device: &DeviceBattery, addon: bool) -> i32 {
+    let parts = if device.battery_parts.is_some() {
         20
     } else {
         0
-    } + if can_disconnect_bt(device) || can_reset_history(device) {
-        26
+    };
+    let row2 = if can_disconnect_bt(device) || can_reset_history(device) {
+        if addon { 32 } else { 26 }
     } else {
         0
-    }
+    };
+    (if addon { 174 } else { 156 }) + parts + row2
 }
 
 fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i32) {
@@ -1200,8 +1402,9 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
                     .iter()
                     .map(|d| {
                         collapsed_card_height(d, &s)
-                            + (s(expanded_extra(d)) as f32 * state.card_level(&d.id, now)).round()
-                                as i32
+                            + (s(expanded_extra(d, state.addon.is_some())) as f32
+                                * state.card_level(&d.id, now))
+                            .round() as i32
                     })
                     .sum()
             };
@@ -1219,11 +1422,10 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
 fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
     let chrome = s(46) + s(32) + s(44);
     let floating = state.config.taskbar_floating.is_some();
+    let addon = state.addon.is_some();
     let body = match state.settings_tab {
         SettingsTab::Appearance => {
-            let mut h = s(32) // theme
-                + s(32) // accent
-                + s(30) // taskbar bar toggle
+            let mut h = s(30) // taskbar bar toggle
                 + s(60) // style 2x3 grid
                 + s(30) // scale
                 + s(30) // spacing
@@ -1231,6 +1433,15 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
                 + s(30) // allow dragging
                 + s(30) // show floating over fullscreen
                 + s(34); // advanced toggle
+            if !addon {
+                h += s(32) + s(32); // theme, accent
+            }
+            if crate::addon_look::is_addon() {
+                h += s(30); // follow RustyFiles look opt-out switch
+            }
+            if addon {
+                h += s(46) + s(30); // info body + material row
+            }
             if state.config.taskbar_style == TaskbarStyle::Ring {
                 h += s(30);
             }
@@ -1253,13 +1464,17 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
             }
             if state.appearance_advanced {
                 let font_rows = (crate::font::PRESETS.len() as i32 + 2) / 3;
-                h += s(34 + font_rows * 29 + 8) // font panel
-                    + s(30) // taskbar tone
+                if !addon {
+                    h += s(34 + font_rows * 29 + 8); // font panel
+                }
+                h += s(30) // taskbar tone
                     + s(32) // animations
                     + s(30) // bar pill
-                    + s(30) // bar opacity
-                    + s(30) // glass effect
-                    + s(30) // monochrome
+                    + s(30); // bar opacity
+                if !addon {
+                    h += s(30); // glass effect
+                }
+                h += s(30) // monochrome
                     + s(30) // brand colors
                     + s(30) // color levels
                     + s(30) // hide tray icons
@@ -1290,7 +1505,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
                 + s(30) // autostart
                 + s(30) // auto update
                 + s(34); // advanced toggle
-            if state.config.auto_check_updates {
+            if !addon && state.config.auto_check_updates {
                 h += s(30);
             }
             if !state.config.hidden_devices.is_empty() {
@@ -1368,10 +1583,10 @@ fn reposition_popup_hwnd_ex(
     hwnd: HWND,
     state: &RefCell<PopupState>,
     use_cursor: bool,
-    force_repaint: bool,
+    mut force_repaint: bool,
 ) {
     unsafe {
-        let dpi = GetDpiForWindow(hwnd).max(96);
+        let dpi = addon_look::effective_dpi(GetDpiForWindow(hwnd).max(96));
         let margin = ((12.0 * dpi as f32) / 96.0).round() as i32;
 
         let mut pt = POINT { x: 0, y: 0 };
@@ -1404,6 +1619,11 @@ fn reposition_popup_hwnd_ex(
         let slide_offset = state_ref.slide.map_or(0, |slide| {
             (slide.offset(now) * dpi as f32 / 96.0).round() as i32
         });
+        if state_ref.slide.is_some() && state_ref.addon.is_some() && state_ref.presenter.is_some() {
+            // In DirectComposition mode the slide opacity lives in the painted
+            // pixels, so every animation tick needs a fresh present.
+            force_repaint = true;
+        }
         apply_popup_opacity(hwnd, &state_ref, now);
         drop(state_ref);
         let w = w.min((wa.right - wa.left - margin * 2).max(1));
@@ -1553,6 +1773,283 @@ fn apply_dwm_style(hwnd: HWND, dark: bool, glass: bool) {
     }
 }
 
+unsafe fn set_accent_policy(hwnd: HWND, state: u32, flags: u32, gradient_color: u32) -> bool {
+    let user32_name = to_wide("user32.dll");
+    let hmod = unsafe { GetModuleHandleW(user32_name.as_ptr()) };
+    if hmod.is_null() {
+        return false;
+    }
+    let Some(proc) =
+        (unsafe { GetProcAddress(hmod, c"SetWindowCompositionAttribute".as_ptr().cast()) })
+    else {
+        return false;
+    };
+    type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+    let set_wca: SetWcaFn = unsafe { std::mem::transmute(proc) };
+    let mut policy = AccentPolicy {
+        accent_state: state,
+        accent_flags: flags,
+        gradient_color,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: 19,
+        pv_data: &mut policy,
+        cb_data: size_of::<AccentPolicy>(),
+    };
+    unsafe { set_wca(hwnd, &mut data) != 0 }
+}
+
+fn set_glass_timer(hwnd: HWND, addon: &mut AddonState, ms: u32) {
+    if addon.glass_timer_ms == ms {
+        return;
+    }
+    if ms == 0 {
+        if addon.glass_timer_ms != 0 {
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::KillTimer(hwnd, POPUP_GLASS_TIMER);
+            }
+        }
+        addon.glass_timer_ms = 0;
+    } else {
+        let set = unsafe { SetTimer(hwnd, POPUP_GLASS_TIMER, ms, None) };
+        addon.glass_timer_ms = if set != 0 { ms } else { 0 };
+    }
+}
+
+fn apply_addon_window_attrs(hwnd: HWND, look: &Look, dcomp: bool) {
+    unsafe {
+        let dark_val: i32 = i32::from(look.dark());
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark_val as *const i32).cast(),
+            size_of::<i32>() as u32,
+        );
+        let corner: i32 = DWMWCP_ROUND;
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            (&corner as *const i32).cast(),
+            size_of::<i32>() as u32,
+        );
+        let border_col: u32 = if dcomp {
+            // DWMWA_COLOR_NONE: the painted surface carries the window edge.
+            0xFFFF_FFFE
+        } else {
+            ThemeColors::for_addon_look(look, palette::PaletteBase::Solid, false).card_border
+        };
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            (&border_col as *const u32).cast(),
+            size_of::<u32>() as u32,
+        );
+    }
+}
+
+/// Applies a base material (DWM backdrop) for add-on mode. Returns what was
+/// actually applied after version/API fallbacks. `Material::Glass` maps to
+/// Mica (or Solid) while HyperGlass is starting.
+fn apply_addon_base(hwnd: HWND, material: Material, _addon: &mut AddonState) -> Material {
+    let build = addon_look::windows_build();
+    let supported = addon_look::materials_supported(build);
+    // DWM Mica/Acrylic calls do not clear a legacy accent policy themselves.
+    let _ = unsafe { set_accent_policy(hwnd, 0, 2, 0) };
+    let applied = match material {
+        Material::Solid => Material::Solid,
+        Material::Mica if supported => Material::Mica,
+        Material::MicaAlt if supported => Material::MicaAlt,
+        Material::Acrylic if supported => Material::Acrylic,
+        Material::Mica | Material::MicaAlt | Material::Acrylic => Material::Solid,
+        Material::Glass => {
+            if supported {
+                Material::Mica
+            } else {
+                Material::Solid
+            }
+        }
+    };
+    let kind = match applied {
+        Material::Mica => presenter::BACKDROP_MICA,
+        Material::MicaAlt => presenter::BACKDROP_MICA_ALT,
+        Material::Acrylic => presenter::BACKDROP_ACRYLIC,
+        Material::Solid | Material::Glass => presenter::BACKDROP_NONE,
+    };
+    let ok = presenter::set_dwm_backdrop(hwnd, kind);
+    if !ok && applied != Material::Solid {
+        let _ = presenter::set_dwm_backdrop(hwnd, presenter::BACKDROP_NONE);
+        return Material::Solid;
+    }
+    applied
+}
+
+fn sync_addon_material(hwnd: HWND, state: &mut PopupState, force_repaint: bool) {
+    let (look, generation) = addon_look::current();
+    let Some(addon) = state.addon.as_mut() else {
+        return;
+    };
+    let generation_changed = addon.look_generation != generation;
+    if generation_changed {
+        if addon.requested != look.material {
+            // Choosing another material allows a fresh HyperGlass attempt.
+            addon.glass_failed = false;
+        }
+        addon.look_generation = generation;
+    }
+    let force_repaint = force_repaint || generation_changed;
+    addon.requested = look.material;
+    let build = addon_look::windows_build();
+    let effective =
+        addon_look::effective_material(look.material, look.is_black(), build, addon.glass_failed);
+    if !addon.dcomp_mode {
+        // Layered fallback: no DWM backdrop or HyperGlass can show through.
+        if addon.glass_attached {
+            glass::detach(hwnd as isize);
+            addon.glass_attached = false;
+            addon.glass_shown = false;
+            addon.glass_look = None;
+        }
+        set_glass_timer(hwnd, addon, 0);
+        addon.effective = Material::Solid;
+        addon.dark = look.dark();
+        apply_addon_window_attrs(hwnd, &look, false);
+        unsafe {
+            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+        }
+        if force_repaint {
+            unsafe {
+                InvalidateRect(hwnd, null(), 0);
+            }
+        }
+        return;
+    }
+    apply_addon_window_attrs(hwnd, &look, true);
+    let dark = look.dark();
+    let mut repaint = force_repaint;
+    match effective {
+        Material::Glass => {
+            let look_changed = addon.glass_look != Some(look.glass);
+            if look_changed {
+                addon.glass_look = Some(look.glass);
+                glass::set_look(look.glass);
+                glass::set_flat_maximized(true);
+                glass::set_freeze_when_behind(false);
+                if addon.glass_shown {
+                    repaint = true;
+                }
+            }
+            if !addon.glass_attached {
+                let _ = apply_addon_base(hwnd, Material::Glass, addon);
+                if glass::attach(hwnd as isize, dark) {
+                    glass::set_freezable(hwnd as isize, true);
+                    addon.glass_attached = true;
+                    addon.glass_shown = false;
+                    addon.glass_timer_ms = 0;
+                    set_glass_timer(hwnd, addon, 50);
+                    repaint = true;
+                } else {
+                    addon.glass_failed = true;
+                    let fallback = addon_look::glass_fallback(build);
+                    addon.effective = apply_addon_base(hwnd, fallback, addon);
+                    set_glass_timer(hwnd, addon, 0);
+                    repaint = true;
+                }
+            } else {
+                if addon.dark != dark {
+                    glass::set_dark(hwnd as isize, dark);
+                }
+                if addon.glass_timer_ms == 0 {
+                    set_glass_timer(hwnd, addon, 50);
+                }
+            }
+            if addon.glass_attached {
+                addon.effective = Material::Glass;
+            }
+        }
+        other => {
+            if addon.glass_attached {
+                glass::detach(hwnd as isize);
+                addon.glass_attached = false;
+                addon.glass_shown = false;
+                addon.glass_look = None;
+                set_glass_timer(hwnd, addon, 0);
+                repaint = true;
+            }
+            let applied = apply_addon_base(hwnd, other, addon);
+            if addon.effective != applied {
+                repaint = true;
+            }
+            addon.effective = applied;
+        }
+    }
+    if addon.dark != dark {
+        addon.dark = dark;
+        repaint = true;
+    }
+    if repaint {
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+}
+
+fn poll_glass_state(hwnd: HWND, state: &mut PopupState) {
+    let visible = state.visible;
+    let Some(addon) = state.addon.as_mut() else {
+        return;
+    };
+    if !addon.glass_attached || !addon.dcomp_mode {
+        set_glass_timer(hwnd, addon, 0);
+        return;
+    }
+    let mut repaint = false;
+    let mut next_ms = 500u32;
+    match glass::state(hwnd as isize) {
+        glass::GlassState::Starting => {
+            next_ms = if visible { 50 } else { 500 };
+        }
+        glass::GlassState::Running => {
+            if !addon.glass_shown {
+                addon.glass_shown = true;
+                let _ = presenter::set_dwm_backdrop(hwnd, presenter::BACKDROP_NONE);
+                let _ = unsafe { set_accent_policy(hwnd, 2, 2, 0) };
+                glass::shown(hwnd as isize);
+                repaint = true;
+            }
+            next_ms = 500;
+        }
+        glass::GlassState::Failed(_) => {
+            glass::detach(hwnd as isize);
+            addon.glass_attached = false;
+            addon.glass_shown = false;
+            addon.glass_look = None;
+            addon.glass_failed = true;
+            let build = addon_look::windows_build();
+            let fallback = addon_look::glass_fallback(build);
+            addon.effective = apply_addon_base(hwnd, fallback, addon);
+            set_glass_timer(hwnd, addon, 0);
+            repaint = true;
+        }
+        glass::GlassState::Off => {
+            addon.glass_attached = false;
+            addon.glass_shown = false;
+            addon.glass_look = None;
+            addon.effective = apply_addon_base(hwnd, Material::Solid, addon);
+            set_glass_timer(hwnd, addon, 0);
+            repaint = true;
+        }
+    }
+    if addon.glass_attached {
+        set_glass_timer(hwnd, addon, next_ms);
+    }
+    if repaint {
+        unsafe {
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+}
+
 fn pt_in_rect(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
@@ -1573,12 +2070,53 @@ unsafe extern "system" fn popup_wnd_proc(
         reposition_popup_hwnd(hwnd, state_cell, false);
         return 0;
     }
+    if msg == WM_NCCALCSIZE
+        && wparam != 0
+        && state_cell
+            .try_borrow()
+            .is_ok_and(|state| state.addon.is_some())
+    {
+        // Collapse the WS_CAPTION non-client area: client == window rect.
+        // The RECT form (wParam == FALSE, e.g. move-only SetWindowPos) goes
+        // through DefWindowProc like a normal framed window.
+        return 0;
+    }
+    if msg == WM_NCACTIVATE
+        && (wparam & 0xFFFF) == 0
+        && state_cell
+            .try_borrow()
+            .is_ok_and(|state| state.addon.is_some())
+    {
+        // Keep the active Mica/Acrylic look even when another window takes focus.
+        return unsafe { DefWindowProcW(hwnd, msg, 1, lparam) };
+    }
     if msg == WM_DPICHANGED {
         unsafe { PostMessageW(hwnd, WM_APP_POPUP_LAYOUT, 0, 0) };
         return 0;
     }
     if msg == WM_TIMER && wparam == POPUP_MOTION_TIMER {
         tick_popup_motion(hwnd, state_cell);
+        return 0;
+    }
+    if msg == WM_TIMER && wparam == POPUP_GLASS_TIMER {
+        if let Ok(mut state) = state_cell.try_borrow_mut() {
+            poll_glass_state(hwnd, &mut state);
+        }
+        return 0;
+    }
+    if msg == WM_TIMER && wparam == POPUP_PRESENTER_TIMER {
+        if let Ok(state) = state_cell.try_borrow() {
+            if state.presenter.is_some() {
+                unsafe {
+                    KillTimer(hwnd, POPUP_PRESENTER_TIMER);
+                }
+            } else {
+                drop(state);
+                unsafe {
+                    InvalidateRect(hwnd, null(), 0);
+                }
+            }
+        }
         return 0;
     }
     if msg == WM_TIMER && wparam == POPUP_PIN_TIMER {
@@ -1632,6 +2170,9 @@ unsafe extern "system" fn popup_wnd_proc(
             0
         }
         WM_MOUSEMOVE => {
+            if state.addon.as_ref().is_some_and(|a| a.glass_attached) {
+                glass::pointer_over(hwnd as isize);
+            }
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let new_hover = hit_test(state, x, y);
@@ -1786,7 +2327,7 @@ unsafe extern "system" fn popup_wnd_proc(
         WM_MOUSEWHEEL => {
             if state.max_scroll_y > 0 {
                 let delta = ((wparam >> 16) as u16 as i16) as i32;
-                let dpi = unsafe { GetDpiForWindow(hwnd).max(96) };
+                let dpi = addon_look::effective_dpi(unsafe { GetDpiForWindow(hwnd).max(96) });
                 let step = ((36.0 * dpi as f32) / 96.0).round() as i32;
                 let next = (state.scroll_y - (delta * step) / 120).clamp(0, state.max_scroll_y);
                 if next != state.scroll_y {
@@ -1944,6 +2485,19 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
     }
 }
 
+/// Interface font face for a view: the look's font in add-on mode, the
+/// configured / legacy-synced face otherwise.
+pub(crate) fn ui_font_face(theme: &ThemeColors, configured: &str) -> String {
+    if theme.addon {
+        let (look, _) = addon_look::current();
+        look.font
+            .map(|face| crate::font::resolve_available(&face))
+            .unwrap_or_else(|| crate::font::DEFAULT_FACE.to_owned())
+    } else {
+        crate::rustyfiles_sync::effective_ui_font(configured, !theme.light)
+    }
+}
+
 fn create_ui_font(
     face: &str,
     height_px: i32,
@@ -2061,6 +2615,22 @@ fn draw_fluent_toggle(
     theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
 ) {
+    if theme.addon {
+        // RustyFiles / Fluent capsule switch: 40x20 track, 12 px knob.
+        let cy = (r.top + r.bottom) as f32 * 0.5;
+        let rad = ((r.bottom - r.top) as f32 * 0.5).max(1.0);
+        let knob = s(6) as f32;
+        if is_on {
+            canvas.draw_round_box(r, rad, theme.accent, Some(theme.accent));
+            canvas.fill_circle((r.right - s(4)) as f32 - knob, cy, knob, theme.accent_text);
+        } else {
+            let track = blend_color(theme.track_bg, theme.text_muted, hovered * 0.30);
+            canvas.draw_round_box(r, rad, track, None);
+            let knob_color = blend_color(theme.text_secondary, theme.text_primary, hovered);
+            canvas.fill_circle((r.left + s(4)) as f32 + knob, cy, knob, knob_color);
+        }
+        return;
+    }
     // Tactile Swiss hardware slide switch: crisp 3px rounded track + inner thumb.
     let rad = s(3) as f32;
     let fill = if is_on {
@@ -2107,6 +2677,37 @@ unsafe fn draw_pill_btn(
     theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
 ) {
+    if theme.addon {
+        // RustyFiles chip: selected = accent 14 % tint + accent border + accent
+        // text; idle = outlined hover fill; 6 px corners.
+        let bg = if active {
+            theme.pill_active_bg
+        } else {
+            blend_color(theme.pill_bg, theme.btn_hover, hovered)
+        };
+        let fg = if active {
+            theme.pill_active_fg
+        } else {
+            theme.text_primary
+        };
+        let border = if active {
+            Some(theme.accent)
+        } else {
+            Some(theme.card_border)
+        };
+        canvas.draw_round_box(r, s(6) as f32, bg, border);
+        let mut txt_rc = *r;
+        unsafe {
+            draw_text(
+                canvas.hdc(),
+                label,
+                &mut txt_rc,
+                fg,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
+        return;
+    }
     // Crisp 3px monochrome hardware keycap: active inverts ink, inactive uses hairline.
     let bg = if active {
         theme.pill_active_bg
@@ -2141,7 +2742,7 @@ fn draw_sparkline(
     r: &RECT,
     points: &[u8],
     color: COLORREF,
-    _theme: &ThemeColors,
+    theme: &ThemeColors,
     s: &impl Fn(i32) -> i32,
 ) {
     // Borderless inline telemetry trace directly on canvas.
@@ -2167,7 +2768,12 @@ fn draw_sparkline(
             (px, py)
         })
         .collect();
-    canvas.draw_polyline(&coords, (s(1) as f32).max(1.25), color);
+    let thickness = if theme.addon {
+        (s(1) as f32).max(1.5)
+    } else {
+        (s(1) as f32).max(1.25)
+    };
+    canvas.draw_polyline(&coords, thickness, color);
 }
 
 fn nearest_chart_sample(
@@ -2213,8 +2819,11 @@ fn draw_detail_chart(
     let pad_x = s(2) as f32;
     let pad_y = s(4) as f32;
     let cw = ((r.right - r.left) as f32 - pad_x * 2.0).max(10.0);
-    let plot_top = (r.top + s(24)) as f32;
-    let bottom_y = r.bottom as f32 - pad_y;
+    let (plot_top, bottom_y) = if theme.addon {
+        ((r.top + s(2)) as f32, r.bottom as f32 - s(2) as f32)
+    } else {
+        ((r.top + s(24)) as f32, r.bottom as f32 - pad_y)
+    };
     let ch = (bottom_y - plot_top).max(10.0);
     let x0 = r.left as f32 + pad_x;
     let x1 = r.right as f32 - pad_x;
@@ -2260,20 +2869,194 @@ fn draw_detail_chart(
     selected
 }
 
+fn combine_ground_passes(over_black: &[u8], over_white: &[u8], out: &mut [u8]) {
+    let len = over_black.len().min(over_white.len()).min(out.len()) & !3;
+    for i in (0..len).step_by(4) {
+        let b0 = over_black[i];
+        let g0 = over_black[i + 1];
+        let r0 = over_black[i + 2];
+        let tb = over_white[i].saturating_sub(b0);
+        let tg = over_white[i + 1].saturating_sub(g0);
+        let tr = over_white[i + 2].saturating_sub(r0);
+        let transparency = tb.min(tg).min(tr);
+        out[i] = b0;
+        out[i + 1] = g0;
+        out[i + 2] = r0;
+        out[i + 3] = 255 - transparency;
+    }
+}
+
+fn paint_popup_into(
+    surface: &mut PopupSurface,
+    w: i32,
+    h: i32,
+    s: &impl Fn(i32) -> i32,
+    theme: &ThemeColors,
+    state: &mut PopupState,
+) {
+    let mut canvas = surface.canvas();
+    unsafe {
+        SetBkMode(canvas.hdc(), TRANSPARENT as i32);
+    }
+    let rc = RECT {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    canvas.fill_rect(&rc, theme.bg);
+    unsafe {
+        match state.view {
+            PopupView::Devices => paint_devices_view(&mut canvas, w, h, s, theme, state),
+            PopupView::Settings => {
+                let _ = paint_settings_view(&mut canvas, w, h, s, theme, state);
+            }
+        }
+    }
+}
+
+fn present_addon_buffer(hwnd: HWND, state: &mut PopupState, w: i32, h: i32, opacity: f32) {
+    if let Some(presenter) = state.presenter.as_mut() {
+        if presenter.present(&state.paint_buf, w as u32, h as u32, opacity) {
+            return;
+        }
+        if presenter.is_alive() {
+            return;
+        }
+    }
+    // Device lost (or no presenter yet, e.g. a retry after a failed rebuild):
+    // rate-limit retries and release the old composition target before a new
+    // presenter can bind the same HWND.
+    if let Some(addon) = state.addon.as_ref()
+        && addon
+            .presenter_retry_at
+            .is_some_and(|at| Instant::now() < at)
+    {
+        return;
+    }
+    // The old presenter's Drop clears its composition root before this call.
+    state.presenter = None;
+    let now = Instant::now();
+    match presenter::DcompPresenter::new(hwnd) {
+        Some(mut new_presenter) => {
+            let _ = new_presenter.present(&state.paint_buf, w as u32, h as u32, opacity);
+            state.presenter = Some(new_presenter);
+            if let Some(addon) = state.addon.as_mut() {
+                addon.presenter_retry_at = None;
+            }
+            unsafe {
+                KillTimer(hwnd, POPUP_PRESENTER_TIMER);
+            }
+        }
+        None => {
+            if let Some(addon) = state.addon.as_mut() {
+                addon.presenter_retry_at = Some(now + Duration::from_millis(500));
+            }
+            unsafe {
+                SetTimer(hwnd, POPUP_PRESENTER_TIMER, 500, None);
+            }
+        }
+    }
+}
+
+fn paint_addon_popup(
+    hwnd: HWND,
+    hdc: HDC,
+    state: &mut PopupState,
+    w: i32,
+    h: i32,
+    s: &impl Fn(i32) -> i32,
+) {
+    let (look, _) = addon_look::current();
+    let now = Instant::now();
+    let opacity = state.slide.map_or(1.0, |slide| slide.opacity(now));
+    let Some(addon) = state.addon.as_ref() else {
+        return;
+    };
+    let effective = addon.effective;
+    let dcomp_mode = addon.dcomp_mode;
+    let glass_shown = addon.glass_shown && effective == Material::Glass;
+    let translucent = dcomp_mode
+        && matches!(
+            effective,
+            Material::Mica | Material::MicaAlt | Material::Acrylic | Material::Glass
+        );
+    let frozen = freeze_paint_clock(now);
+    let len = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    if state.paint_buf.len() != len {
+        state.paint_buf.resize(len, 0);
+    }
+    if translucent {
+        let black =
+            ThemeColors::for_addon_look(&look, palette::PaletteBase::Over(0, 0, 0), glass_shown);
+        let white = ThemeColors::for_addon_look(
+            &look,
+            palette::PaletteBase::Over(255, 255, 255),
+            glass_shown,
+        );
+        let (Some(mut surface_a), Some(mut surface_b)) = (
+            PopupSurface::new_screen(w, h),
+            PopupSurface::new_screen(w, h),
+        ) else {
+            restore_paint_clock(frozen);
+            return;
+        };
+        paint_popup_into(&mut surface_a, w, h, s, &black, state);
+        paint_popup_into(&mut surface_b, w, h, s, &white, state);
+        restore_paint_clock(frozen);
+        combine_ground_passes(surface_a.pixels(), surface_b.pixels(), &mut state.paint_buf);
+        present_addon_buffer(hwnd, state, w, h, opacity);
+    } else {
+        let solid = ThemeColors::for_addon_look(&look, palette::PaletteBase::Solid, glass_shown);
+        let Some(mut surface) = PopupSurface::new_screen(w, h) else {
+            restore_paint_clock(frozen);
+            return;
+        };
+        paint_popup_into(&mut surface, w, h, s, &solid, state);
+        restore_paint_clock(frozen);
+        if dcomp_mode {
+            let pixels = surface.pixels();
+            let copy = pixels.len().min(state.paint_buf.len());
+            state.paint_buf[..copy].copy_from_slice(&pixels[..copy]);
+            for alpha in state.paint_buf[..copy].iter_mut().skip(3).step_by(4) {
+                *alpha = 255;
+            }
+            present_addon_buffer(hwnd, state, w, h, opacity);
+        } else {
+            // Layered fallback when DirectComposition is unavailable: paint
+            // into this window's own BeginPaint DC.
+            let canvas = surface.canvas();
+            unsafe {
+                if !hdc.is_null() {
+                    BitBlt(hdc, 0, 0, w, h, canvas.hdc(), 0, 0, SRCCOPY);
+                }
+            }
+        }
+    }
+}
+
 unsafe fn paint_popup(hwnd: HWND, state: &mut PopupState) {
     unsafe {
         let mut ps: PAINTSTRUCT = zeroed();
         let hdc = BeginPaint(hwnd, &mut ps);
-        if hdc.is_null() {
-            EndPaint(hwnd, &ps);
-            return;
-        }
 
         let mut rc: RECT = zeroed();
         GetClientRect(hwnd, &mut rc);
         let w = rc.right - rc.left;
         let h = rc.bottom - rc.top;
         if w <= 0 || h <= 0 {
+            EndPaint(hwnd, &ps);
+            return;
+        }
+        let dpi = addon_look::effective_dpi(GetDpiForWindow(hwnd).max(96));
+        let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
+        if state.addon.is_some() {
+            paint_addon_popup(hwnd, hdc, state, w, h, &s);
+            EndPaint(hwnd, &ps);
+            update_motion_timer(hwnd, state);
+            return;
+        }
+        if hdc.is_null() {
             EndPaint(hwnd, &ps);
             return;
         }
@@ -2285,8 +3068,6 @@ unsafe fn paint_popup(hwnd: HWND, state: &mut PopupState) {
         let mut canvas = surface.canvas();
         SetBkMode(canvas.hdc(), TRANSPARENT as i32);
 
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
         let theme = state.animated_theme();
 
         canvas.fill_rect(&rc, theme.bg);
@@ -2368,7 +3149,7 @@ mod tests {
         );
     }
 
-    fn state_fixture() -> PopupState {
+    pub(super) fn state_fixture() -> PopupState {
         PopupState {
             owner_hwnd: null_mut(),
             view: PopupView::Devices,
@@ -2420,6 +3201,9 @@ mod tests {
             cards_clip_bottom: 0,
             appearance_advanced: false,
             system_advanced: false,
+            addon: None,
+            presenter: None,
+            paint_buf: Vec::new(),
         }
     }
 
@@ -3373,5 +4157,94 @@ mod tests {
             fitted < 22 && fitted > 12,
             "expected intermediate size, got {fitted}"
         );
+    }
+}
+
+#[cfg(test)]
+mod addon_popup_tests {
+    use super::*;
+    use crate::model::{ConnectionType, DeviceKind};
+
+    fn device(id: &str, connection: ConnectionType, parts: bool) -> DeviceBattery {
+        DeviceBattery {
+            id: id.to_owned(),
+            name: "Device".into(),
+            kind: DeviceKind::Mouse,
+            connection,
+            percent: Some(80),
+            status: ChargeStatus::Discharging,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: parts.then_some(crate::model::BatteryParts::default()),
+            history_points: vec![80],
+            last_seen: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn expanded_extra_addon_matches_design_and_legacy_stays() {
+        let wireless = device("hid:1", ConnectionType::Wireless24G, false);
+        let wireless_parts = device("hid:2", ConnectionType::Wireless24G, true);
+        let bt = device("hid:3", ConnectionType::Bluetooth, false);
+        let bt_parts = device("hid:4", ConnectionType::Bluetooth, true);
+        let unstable = device("xinput:0", ConnectionType::Wireless24G, false);
+
+        assert_eq!(expanded_extra(&unstable, true), 174);
+        assert_eq!(expanded_extra(&unstable, false), 156);
+        assert_eq!(expanded_extra(&wireless, true), 206);
+        assert_eq!(expanded_extra(&wireless, false), 182);
+        assert_eq!(expanded_extra(&wireless_parts, true), 226);
+        assert_eq!(expanded_extra(&wireless_parts, false), 202);
+        assert_eq!(expanded_extra(&bt, true), 206);
+        assert_eq!(expanded_extra(&bt_parts, true), 226);
+    }
+
+    #[test]
+    fn combine_ground_passes_recovers_alpha_and_premultiplied_colour() {
+        let over_black = [10u8, 20, 30, 255, 13, 13, 13, 255, 0, 0, 0, 255];
+        let over_white = [10u8, 20, 30, 255, 166, 166, 166, 255, 255, 255, 255, 255];
+        let mut out = [0u8; 16];
+        combine_ground_passes(&over_black, &over_white, &mut out);
+        // Opaque pixel stays opaque with its colour.
+        assert_eq!(out[0..4], [10, 20, 30, 255]);
+        // 40 % dark wash: over black 13, over white 166 -> alpha 102.
+        assert_eq!(out[4..7], [13, 13, 13]);
+        assert_eq!(out[7], 102);
+        // Clear pixel.
+        assert_eq!(out[8..12], [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn addon_devices_use_addon_expanded_height_and_fit_the_cap() {
+        let mut state = super::tests::state_fixture();
+        state
+            .devices
+            .push(device("hid:1", ConnectionType::Wireless24G, false));
+        let (w, h) = compute_popup_size(&state, 96, 2000);
+        assert_eq!(w, 368);
+        assert_eq!(h, 46 + 92 + 42);
+        state.expanded_device_id = Some("hid:1".into());
+        state.addon = Some(AddonState {
+            look_generation: 1,
+            requested: Material::Solid,
+            effective: Material::Solid,
+            dark: true,
+            glass_attached: false,
+            glass_shown: false,
+            glass_failed: false,
+            glass_timer_ms: 0,
+            glass_look: None,
+            dcomp_mode: false,
+            presenter_retry_at: None,
+        });
+        let (_, h_addon) = compute_popup_size(&state, 96, 2000);
+        assert_eq!(h_addon, 46 + 92 + 206 + 42);
+        // Legacy keeps its own expanded height (156 + 26 for the row-2 button).
+        state.addon = None;
+        let (_, h_legacy) = compute_popup_size(&state, 96, 2000);
+        assert_eq!(h_legacy, 46 + 92 + 182 + 42);
+        let (_, h_capped) = compute_popup_size(&state, 96, 300);
+        assert_eq!(h_capped, 300);
     }
 }

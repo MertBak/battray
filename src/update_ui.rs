@@ -17,6 +17,13 @@ fn should_auto_install_update(
 
 impl AppState {
     pub(super) fn start_update_check(&mut self, hwnd: HWND, manual: bool, delay_secs: u64) {
+        // RustyFiles updates its add-ons itself (docs/addons.md rule 4): no
+        // update network calls or self-install while running as an add-on.
+        if crate::addon_look::is_addon() {
+            self.manual_update_requested = false;
+            self.update_checking = false;
+            return;
+        }
         if self.update_installing {
             return;
         }
@@ -107,6 +114,9 @@ impl AppState {
     }
 
     fn can_auto_install_tag(&self, tag: &str) -> bool {
+        if crate::addon_look::is_addon() {
+            return false;
+        }
         let popup_open = self
             .popup
             .as_ref()
@@ -131,6 +141,9 @@ impl AppState {
         }
     }
     pub(super) fn start_install_update(&mut self, hwnd: HWND) {
+        if crate::addon_look::is_addon() {
+            return;
+        }
         if self.update_checking || self.update_installing {
             return;
         }

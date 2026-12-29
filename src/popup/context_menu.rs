@@ -4,7 +4,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
+    DWMWCP_ROUND, DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DeleteObject,
@@ -92,11 +92,12 @@ fn build_rows(
     available_update: Option<&UpdateInfo>,
     checking_updates: bool,
     installing_update: bool,
+    addon: bool,
 ) -> Vec<MenuRow> {
     let s = tr();
     let mut rows = Vec::new();
 
-    if installing_update {
+    if !addon && installing_update {
         rows.push(MenuRow::Action {
             cmd: 0,
             label: s.menu_installing_update.to_owned(),
@@ -106,7 +107,7 @@ fn build_rows(
             danger: false,
         });
         rows.push(MenuRow::Separator);
-    } else if let Some(info) = available_update.filter(|_| !checking_updates) {
+    } else if !addon && let Some(info) = available_update.filter(|_| !checking_updates) {
         rows.push(MenuRow::Action {
             cmd: CMD_OPEN_UPDATE,
             label: format!("{} ({})", s.menu_update_available, info.tag),
@@ -168,27 +169,29 @@ fn build_rows(
         }
     }
 
-    rows.push(MenuRow::Separator);
-    if installing_update {
-        // Already shown at top.
-    } else if checking_updates {
-        rows.push(MenuRow::Action {
-            cmd: 0,
-            label: s.menu_checking_updates.to_owned(),
-            icon: None,
-            enabled: false,
-            accent_dot: false,
-            danger: false,
-        });
-    } else {
-        rows.push(MenuRow::Action {
-            cmd: CMD_CHECK_UPDATES,
-            label: s.menu_check_updates.to_owned(),
-            icon: None,
-            enabled: true,
-            accent_dot: false,
-            danger: false,
-        });
+    if !addon {
+        rows.push(MenuRow::Separator);
+        if installing_update {
+            // Already shown at top.
+        } else if checking_updates {
+            rows.push(MenuRow::Action {
+                cmd: 0,
+                label: s.menu_checking_updates.to_owned(),
+                icon: None,
+                enabled: false,
+                accent_dot: false,
+                danger: false,
+            });
+        } else {
+            rows.push(MenuRow::Action {
+                cmd: CMD_CHECK_UPDATES,
+                label: s.menu_check_updates.to_owned(),
+                icon: None,
+                enabled: true,
+                accent_dot: false,
+                danger: false,
+            });
+        }
     }
 
     rows.push(MenuRow::Separator);
@@ -204,7 +207,15 @@ fn build_rows(
     rows
 }
 
-fn row_height(row: &MenuRow, s: &impl Fn(i32) -> i32) -> i32 {
+fn row_height(row: &MenuRow, s: &impl Fn(i32) -> i32, addon: bool) -> i32 {
+    if addon {
+        return match row {
+            MenuRow::Separator => s(11),
+            MenuRow::Header(_) => s(24),
+            MenuRow::Device { .. } => s(32),
+            MenuRow::Action { .. } => s(34),
+        };
+    }
     match row {
         MenuRow::Separator => s(9),
         MenuRow::Header(_) => s(22),
@@ -242,6 +253,9 @@ struct MenuState {
     tracking_mouse: bool,
     theme: ThemeColors,
     ui_font: String,
+    /// Effective DPI (including `text_percent`) used to build `row_rects`;
+    /// WM_PAINT reuses it so geometry and painting cannot drift apart.
+    dpi: u32,
 }
 
 /// Custom Swiss / Hardware Instrument modal right-click menu.
@@ -253,7 +267,7 @@ pub fn show_context_menu(
     checking_updates: bool,
     installing_update: bool,
 ) -> u32 {
-    let theme = ThemeColors::for_pref(cfg.theme, cfg.accent);
+    let theme = super::palette::for_surface(cfg.theme, cfg.accent);
     let ui_font = crate::rustyfiles_sync::effective_ui_font(&cfg.ui_font, !theme.light);
     let rows = build_rows(
         cfg,
@@ -261,6 +275,7 @@ pub fn show_context_menu(
         available_update,
         checking_updates,
         installing_update,
+        theme.addon,
     );
 
     unsafe {
@@ -289,6 +304,7 @@ pub fn show_context_menu(
         };
         RegisterClassW(&wc);
 
+        let win_width = if theme.addon { 256 } else { 232 };
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class_w.as_ptr(),
@@ -296,7 +312,7 @@ pub fn show_context_menu(
             WS_POPUP,
             0,
             0,
-            232,
+            win_width,
             100,
             owner_hwnd,
             null_mut(),
@@ -307,14 +323,14 @@ pub fn show_context_menu(
             return 0;
         }
 
-        let dpi = GetDpiForWindow(hwnd).max(96);
+        let dpi = crate::addon_look::effective_dpi(GetDpiForWindow(hwnd).max(96));
         let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
-        let w = s(232);
-        let pad_v = s(5);
+        let w = s(win_width);
+        let pad_v = s(if theme.addon { 6 } else { 5 });
         let mut cur_y = pad_v;
         let mut row_rects = Vec::with_capacity(rows.len());
         for row in &rows {
-            let rh = row_height(row, &s);
+            let rh = row_height(row, &s, theme.addon);
             row_rects.push(RECT {
                 left: 0,
                 top: cur_y,
@@ -335,16 +351,24 @@ pub fn show_context_menu(
             tracking_mouse: false,
             theme,
             ui_font,
+            dpi,
         }));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
 
-        let corner: i32 = DWMWCP_ROUNDSMALL;
+        let corner: i32 = if theme.addon {
+            DWMWCP_ROUND
+        } else {
+            DWMWCP_ROUNDSMALL
+        };
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE as u32,
             (&corner as *const i32).cast(),
             size_of::<i32>() as u32,
         );
+        if theme.addon {
+            crate::popup::glass::exclude_from_capture(hwnd as isize, true);
+        }
         let dark_val: i32 = if theme.light { 0 } else { 1 };
         DwmSetWindowAttribute(
             hwnd,
@@ -383,6 +407,9 @@ pub fn show_context_menu(
             DispatchMessageW(&msg);
         }
 
+        if theme.addon {
+            crate::popup::glass::exclude_from_capture(hwnd as isize, false);
+        }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         DestroyWindow(hwnd);
         let result_cmd = Box::from_raw(state_ptr).result_cmd;
@@ -401,7 +428,11 @@ unsafe fn paint_menu(
     state: &MenuState,
 ) {
     let theme = &state.theme;
-    let icon_scale = s(86) as f32 / 100.0;
+    let icon_scale = if theme.addon {
+        s(135) as f32 / 100.0
+    } else {
+        s(86) as f32 / 100.0
+    };
     canvas.fill_rect(
         &RECT {
             left: 0,
@@ -412,10 +443,21 @@ unsafe fn paint_menu(
         theme.bg,
     );
     unsafe {
-        let font_row = create_ui_font(&state.ui_font, s(12), FW_NORMAL as i32);
-        let font_hdr = create_ui_font(&state.ui_font, s(10), FW_SEMIBOLD as i32);
+        let row_px = if theme.addon { 14 } else { 12 };
+        let font_row = create_ui_font(&state.ui_font, s(row_px), FW_NORMAL as i32);
+        let font_hdr = create_ui_font(
+            &state.ui_font,
+            s(if theme.addon { 12 } else { 10 }),
+            FW_SEMIBOLD as i32,
+        );
         let old_font = SelectObject(canvas.hdc(), font_row);
-        let pad_x = s(12);
+        let pad_x = if theme.addon { s(16) } else { s(12) };
+        let icon_cx = if theme.addon {
+            s(24) as f32
+        } else {
+            (pad_x + s(6)) as f32
+        };
+        let label_left = if theme.addon { s(40) } else { pad_x + s(20) };
 
         for (i, (row, rc)) in state.rows.iter().zip(&state.row_rects).enumerate() {
             let is_sel = state.selected == Some(i) && row.is_selectable();
@@ -458,35 +500,59 @@ unsafe fn paint_menu(
                     ..
                 } => {
                     if is_sel {
-                        canvas.fill_rect(
-                            &RECT {
-                                left: s(4),
-                                top: rc.top,
-                                right: w - s(4),
-                                bottom: rc.bottom,
-                            },
-                            theme.card_hover,
-                        );
+                        if theme.addon {
+                            canvas.draw_round_box(
+                                &RECT {
+                                    left: s(4),
+                                    top: rc.top + s(2),
+                                    right: w - s(4),
+                                    bottom: rc.bottom - s(2),
+                                },
+                                s(6) as f32,
+                                theme.card_hover,
+                                None,
+                            );
+                        } else {
+                            canvas.fill_rect(
+                                &RECT {
+                                    left: s(4),
+                                    top: rc.top,
+                                    right: w - s(4),
+                                    bottom: rc.bottom,
+                                },
+                                theme.card_hover,
+                            );
+                        }
                     }
                     let fg = if !enabled {
                         theme.text_muted
                     } else if *danger && is_sel {
-                        rgb(239, 68, 68)
+                        if theme.addon {
+                            theme.danger
+                        } else {
+                            rgb(239, 68, 68)
+                        }
+                    } else if *danger && theme.addon {
+                        theme.danger
                     } else {
                         theme.text_primary
                     };
                     let cy = (rc.top + rc.bottom) as f32 * 0.5;
                     if *accent_dot {
                         canvas.fill_circle(
-                            (pad_x + s(5)) as f32,
+                            icon_cx,
                             cy,
-                            (s(3) as f32).max(2.4),
+                            if theme.addon {
+                                s(3) as f32
+                            } else {
+                                (s(3) as f32).max(2.4)
+                            },
                             theme.accent,
                         );
                     } else if let Some(ic) = icon {
                         draw_chrome_icon(
                             canvas,
-                            (pad_x + s(6)) as f32,
+                            icon_cx,
                             cy,
                             icon_scale,
                             *ic,
@@ -494,7 +560,7 @@ unsafe fn paint_menu(
                         );
                     }
                     let mut trc = RECT {
-                        left: pad_x + s(20),
+                        left: label_left,
                         top: rc.top,
                         right: w - pad_x,
                         bottom: rc.bottom,
@@ -514,40 +580,94 @@ unsafe fn paint_menu(
                     ..
                 } => {
                     if is_sel {
-                        canvas.fill_rect(
-                            &RECT {
-                                left: s(4),
-                                top: rc.top,
-                                right: w - s(4),
-                                bottom: rc.bottom,
-                            },
-                            theme.card_hover,
-                        );
+                        if theme.addon {
+                            canvas.draw_round_box(
+                                &RECT {
+                                    left: s(4),
+                                    top: rc.top + s(2),
+                                    right: w - s(4),
+                                    bottom: rc.bottom - s(2),
+                                },
+                                s(6) as f32,
+                                theme.card_hover,
+                                None,
+                            );
+                        } else {
+                            canvas.fill_rect(
+                                &RECT {
+                                    left: s(4),
+                                    top: rc.top,
+                                    right: w - s(4),
+                                    bottom: rc.bottom,
+                                },
+                                theme.card_hover,
+                            );
+                        }
                     }
-                    let bx = pad_x + s(1);
-                    let by = (rc.top + rc.bottom - s(10)) / 2;
-                    let box_rc = RECT {
-                        left: bx,
-                        top: by,
-                        right: bx + s(10),
-                        bottom: by + s(10),
-                    };
-                    if *visible && *enabled {
-                        canvas.draw_round_box(&box_rc, s(2) as f32, theme.pill_active_bg, None);
+                    if theme.addon {
+                        let cy = (rc.top + rc.bottom) / 2;
+                        let box_rc = RECT {
+                            left: s(18),
+                            top: cy - s(6),
+                            right: s(30),
+                            bottom: cy + s(6),
+                        };
+                        if *visible && *enabled {
+                            canvas.draw_round_box(
+                                &box_rc,
+                                s(4) as f32,
+                                theme.accent,
+                                Some(theme.accent),
+                            );
+                            draw_chrome_icon(
+                                canvas,
+                                (box_rc.left + box_rc.right) as f32 * 0.5,
+                                (box_rc.top + box_rc.bottom) as f32 * 0.5,
+                                s(80) as f32 / 100.0,
+                                ChromeIcon::Check,
+                                theme.accent_text,
+                            );
+                        } else if *enabled {
+                            canvas.draw_round_box(
+                                &box_rc,
+                                s(4) as f32,
+                                theme.card_bg,
+                                Some(theme.text_muted),
+                            );
+                        } else {
+                            canvas.draw_round_box(
+                                &box_rc,
+                                s(4) as f32,
+                                theme.card_bg,
+                                Some(theme.divider),
+                            );
+                        }
                     } else {
-                        canvas.draw_round_box(
-                            &box_rc,
-                            s(2) as f32,
-                            theme.bg,
-                            Some(if *enabled {
-                                theme.text_muted
-                            } else {
-                                theme.divider
-                            }),
-                        );
+                        let bx = pad_x + s(1);
+                        let by = (rc.top + rc.bottom - s(10)) / 2;
+                        let box_rc = RECT {
+                            left: bx,
+                            top: by,
+                            right: bx + s(10),
+                            bottom: by + s(10),
+                        };
+                        if *visible && *enabled {
+                            canvas.draw_round_box(&box_rc, s(2) as f32, theme.pill_active_bg, None);
+                        } else {
+                            canvas.draw_round_box(
+                                &box_rc,
+                                s(2) as f32,
+                                theme.bg,
+                                Some(if *enabled {
+                                    theme.text_muted
+                                } else {
+                                    theme.divider
+                                }),
+                            );
+                        }
                     }
                     let mut trc = RECT {
-                        left: pad_x + s(20),
+                        left: label_left,
                         top: rc.top,
                         right: w - pad_x,
                         bottom: rc.bottom,
@@ -740,9 +860,9 @@ unsafe extern "system" fn menu_wnd_proc(
                     if let Some(mut surface) = PopupSurface::new(hdc, w, h) {
                         let mut canvas = surface.canvas();
                         SetBkMode(canvas.hdc(), TRANSPARENT as i32);
-                        let dpi = GetDpiForWindow(hwnd).max(96);
-                        let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
                         let state = &*ptr;
+                        let dpi = state.dpi;
+                        let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
                         paint_menu(&mut canvas, w, h, &s, state);
                         BitBlt(hdc, 0, 0, w, h, canvas.hdc(), 0, 0, SRCCOPY);
                     }
@@ -795,7 +915,7 @@ mod tests {
                 last_seen: Instant::now(),
             },
         ];
-        let rows = build_rows(&cfg, &devices, None, false, false);
+        let rows = build_rows(&cfg, &devices, None, false, false, false);
         assert!(rows.iter().any(|r| matches!(r, MenuRow::Device { cmd, visible: true, .. } if *cmd == CMD_TOGGLE_DEVICE_BASE)));
         assert!(rows.iter().any(|r| matches!(r, MenuRow::Device { cmd, visible: false, .. } if *cmd == CMD_TOGGLE_DEVICE_BASE + 1)));
         assert!(
@@ -812,5 +932,84 @@ mod tests {
         let (x, y) = compute_menu_pos(wa, POINT { x: 1900, y: 1020 }, 232, 260, 6);
         assert_eq!(x, 1900 - 232);
         assert_eq!(y, 1020 - 260);
+    }
+}
+
+#[cfg(test)]
+mod addon_menu_tests {
+    use super::*;
+
+    #[test]
+    fn addon_menu_uses_larger_rows_and_omits_update_actions() {
+        fn row(row: MenuRow, addon: bool) -> i32 {
+            row_height(&row, &|v| v, addon)
+        }
+        assert_eq!(row(MenuRow::Separator, false), 9);
+        assert_eq!(row(MenuRow::Header(String::new()), false), 22);
+        assert_eq!(
+            row(
+                MenuRow::Device {
+                    cmd: 1,
+                    label: String::new(),
+                    visible: true,
+                    enabled: true
+                },
+                false
+            ),
+            26
+        );
+        assert_eq!(
+            row(
+                MenuRow::Action {
+                    cmd: 1,
+                    label: String::new(),
+                    icon: None,
+                    enabled: true,
+                    accent_dot: false,
+                    danger: false
+                },
+                false
+            ),
+            28
+        );
+        assert_eq!(row(MenuRow::Separator, true), 11);
+        assert_eq!(row(MenuRow::Header(String::new()), true), 24);
+        assert_eq!(
+            row(
+                MenuRow::Device {
+                    cmd: 1,
+                    label: String::new(),
+                    visible: true,
+                    enabled: true
+                },
+                true
+            ),
+            32
+        );
+        assert_eq!(
+            row(
+                MenuRow::Action {
+                    cmd: 1,
+                    label: String::new(),
+                    icon: None,
+                    enabled: true,
+                    accent_dot: false,
+                    danger: false
+                },
+                true
+            ),
+            34
+        );
+
+        let cfg = AppConfig::default();
+        let addon = build_rows(&cfg, &[], None, true, false, true);
+        let legacy = build_rows(&cfg, &[], None, true, false, false);
+        assert!(!addon.iter().any(|r| matches!(
+            r,
+            MenuRow::Action { cmd, .. }
+                if *cmd == crate::tray::CMD_CHECK_UPDATES || *cmd == crate::tray::CMD_OPEN_UPDATE
+        )));
+        assert!(legacy.len() > addon.len());
+        assert!(legacy.iter().any(|r| matches!(r, MenuRow::Action { label, enabled: false, .. } if *label == tr().menu_checking_updates)));
     }
 }

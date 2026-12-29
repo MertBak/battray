@@ -4,7 +4,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
+    DWMWCP_ROUND, DWMWCP_ROUNDSMALL, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
@@ -63,9 +63,47 @@ struct DialogLayout {
 }
 
 impl DialogLayout {
-    fn compute(dlg_w: i32, dlg_h: i32, dpi: u32) -> Self {
+    fn compute(dlg_w: i32, dlg_h: i32, dpi: u32, addon: bool) -> Self {
         let scale = dpi as f32 / 96.0;
         let s = |v: i32| ((v as f32) * scale).round() as i32;
+        if addon {
+            let close_rect = RECT {
+                left: dlg_w - s(48),
+                top: s(10),
+                right: dlg_w - s(16),
+                bottom: s(42),
+            };
+            let input_frame = RECT {
+                left: s(16),
+                top: s(52),
+                right: dlg_w - s(16),
+                bottom: s(86),
+            };
+            let btn_h = s(32);
+            let btn_w = s(84);
+            let btn_y = dlg_h - s(44);
+            let ok_rect = RECT {
+                left: dlg_w - s(16) - btn_w,
+                top: btn_y,
+                right: dlg_w - s(16),
+                bottom: btn_y + btn_h,
+            };
+            let cancel_rect = RECT {
+                left: ok_rect.left - s(8) - btn_w,
+                top: btn_y,
+                right: ok_rect.left - s(8),
+                bottom: btn_y + btn_h,
+            };
+            return Self {
+                header_h: s(46),
+                close_rect,
+                input_frame,
+                cancel_rect,
+                ok_rect,
+                radius: (6.0 * scale).max(4.0),
+                scale,
+            };
+        }
         let pad = s(16);
         let header_h = s(36);
         let close_sz = s(24);
@@ -111,6 +149,7 @@ impl DialogLayout {
 struct DialogState {
     edit_hwnd: HWND,
     edit_brush: HBRUSH,
+    edit_bg: COLORREF,
     hfont_title: HFONT,
     hfont_ui: HFONT,
     colors: ThemeColors,
@@ -171,14 +210,16 @@ unsafe fn paint_dialog(hwnd: HWND, state: &DialogState) {
 
         canvas.fill_rect(&client, c.bg);
 
-        // Header divider (full-bleed 1px hairline)
-        let div = RECT {
-            left: 0,
-            top: l.header_h - 1,
-            right: w,
-            bottom: l.header_h,
-        };
-        canvas.fill_rect(&div, c.divider);
+        if !c.addon {
+            // Header divider (legacy full-bleed 1px hairline)
+            let div = RECT {
+                left: 0,
+                top: l.header_h - 1,
+                right: w,
+                bottom: l.header_h,
+            };
+            canvas.fill_rect(&div, c.divider);
+        }
 
         // Close button
         if state.hover == DialogHover::Close {
@@ -204,33 +245,57 @@ unsafe fn paint_dialog(hwnd: HWND, state: &DialogState) {
         } else {
             c.card_border
         };
-        canvas.draw_round_box(&l.input_frame, l.radius, c.card_bg, Some(input_border));
+        let input_fill = if c.addon { c.pill_bg } else { c.card_bg };
+        canvas.draw_round_box(&l.input_frame, l.radius, input_fill, Some(input_border));
 
         // Cancel button (neutral hairline keycap)
         let cancel_bg = if state.hover == DialogHover::Cancel {
-            c.card_hover
+            if c.addon { c.btn_hover } else { c.card_hover }
+        } else if c.addon {
+            c.pill_bg
         } else {
             c.card_bg
         };
         canvas.draw_round_box(&l.cancel_rect, l.radius, cancel_bg, Some(c.card_border));
 
-        // OK button (inverted monochrome Swiss keycap)
+        // OK button (primary action)
         let ok_bg = if state.hover == DialogHover::Ok {
-            blend_color(c.pill_active_bg, c.accent, 0.12)
+            if c.addon {
+                c.primary_hover()
+            } else {
+                blend_color(c.pill_active_bg, c.accent, 0.12)
+            }
+        } else if c.addon {
+            c.accent
         } else {
             c.pill_active_bg
         };
-        canvas.draw_round_box(&l.ok_rect, l.radius, ok_bg, None);
+        let ok_border = if c.addon { Some(c.accent) } else { None };
+        canvas.draw_round_box(&l.ok_rect, l.radius, ok_bg, ok_border);
+        let ok_fg = if c.addon {
+            c.accent_text
+        } else {
+            c.pill_active_fg
+        };
 
         let mdc = canvas.hdc();
         unsafe {
             SetBkMode(mdc, TRANSPARENT as i32);
             let pad_x = (16.0 * l.scale).round() as i32;
-            let title_rc = RECT {
-                left: pad_x,
-                top: 0,
-                right: l.close_rect.left - (6.0 * l.scale).round() as i32,
-                bottom: l.header_h - 1,
+            let title_rc = if c.addon {
+                RECT {
+                    left: pad_x,
+                    top: (10.0 * l.scale).round() as i32,
+                    right: l.close_rect.left - (8.0 * l.scale).round() as i32,
+                    bottom: (42.0 * l.scale).round() as i32,
+                }
+            } else {
+                RECT {
+                    left: pad_x,
+                    top: 0,
+                    right: l.close_rect.left - (6.0 * l.scale).round() as i32,
+                    bottom: l.header_h - 1,
+                }
             };
             let old_font = if !state.hfont_title.is_null() {
                 SelectObject(mdc, state.hfont_title)
@@ -258,7 +323,7 @@ unsafe fn paint_dialog(hwnd: HWND, state: &DialogState) {
                 mdc,
                 &state.ok_label,
                 &l.ok_rect,
-                c.pill_active_fg,
+                ok_fg,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             if !old_font.is_null() {
@@ -319,7 +384,7 @@ unsafe extern "system" fn dialog_wnd_proc(
             let hdc = wparam as HDC;
             let (fg, bg, brush) = unsafe {
                 let s = &*ptr;
-                (s.colors.text_primary, s.colors.card_bg, s.edit_brush)
+                (s.colors.text_primary, s.edit_bg, s.edit_brush)
             };
             unsafe {
                 SetTextColor(hdc, fg);
@@ -472,13 +537,14 @@ pub fn prompt_device_rename(
         RegisterClassW(&wc);
 
         let dpi = if !owner.is_null() {
-            GetDpiForWindow(owner).max(96)
+            crate::addon_look::effective_dpi(GetDpiForWindow(owner).max(96))
         } else {
             96
         };
         let s = |v: i32| ((v as f32) * (dpi as f32) / 96.0).round() as i32;
 
-        let dlg_w = s(344);
+        let colors = crate::popup::palette::for_surface(theme, accent);
+        let dlg_w = s(if colors.addon { 372 } else { 344 });
         let dlg_h = s(142);
 
         let mut pt = POINT { x: 0, y: 0 };
@@ -503,8 +569,7 @@ pub fn prompt_device_rename(
         };
         let (x, y) = compute_dialog_pos(wa, pt, dlg_w, dlg_h, s(12));
 
-        let colors = ThemeColors::for_pref(theme, accent);
-        let layout = DialogLayout::compute(dlg_w, dlg_h, dpi);
+        let layout = DialogLayout::compute(dlg_w, dlg_h, dpi, colors.addon);
 
         let title_w = to_wide(title);
         let dlg_hwnd = CreateWindowExW(
@@ -532,7 +597,11 @@ pub fn prompt_device_rename(
             (&dark_mode as *const i32).cast(),
             size_of::<i32>() as u32,
         );
-        let corner = DWMWCP_ROUNDSMALL;
+        let corner = if colors.addon {
+            DWMWCP_ROUND
+        } else {
+            DWMWCP_ROUNDSMALL
+        };
         DwmSetWindowAttribute(
             dlg_hwnd,
             DWMWA_WINDOW_CORNER_PREFERENCE as u32,
@@ -547,19 +616,33 @@ pub fn prompt_device_rename(
             size_of::<COLORREF>() as u32,
         );
 
+        let face = if colors.addon {
+            crate::popup::ui_font_face(&colors, font_face)
+        } else {
+            font_face.to_owned()
+        };
         let hfont_title: HFONT = crate::font::create(
-            font_face,
-            s(13),
+            &face,
+            s(if colors.addon { 16 } else { 13 }),
             FW_SEMIBOLD as i32,
             CLEARTYPE_QUALITY as u32,
         );
-        let hfont_ui: HFONT =
-            crate::font::create(font_face, s(13), FW_NORMAL as i32, CLEARTYPE_QUALITY as u32);
-        let edit_brush = CreateSolidBrush(colors.card_bg);
+        let hfont_ui: HFONT = crate::font::create(
+            &face,
+            s(if colors.addon { 14 } else { 13 }),
+            FW_NORMAL as i32,
+            CLEARTYPE_QUALITY as u32,
+        );
+        let edit_bg = if colors.addon {
+            colors.pill_bg
+        } else {
+            colors.card_bg
+        };
+        let edit_brush = CreateSolidBrush(edit_bg);
 
         let edit_cls = to_wide("EDIT");
         let cur_w = to_wide(current_name);
-        let edit_pad_x = s(8);
+        let edit_pad_x = s(if colors.addon { 10 } else { 8 });
         let edit_h = s(18);
         let edit_y = (layout.input_frame.top + layout.input_frame.bottom - edit_h) / 2;
         let edit_hwnd = CreateWindowExW(
@@ -584,6 +667,7 @@ pub fn prompt_device_rename(
         let state_ptr = Box::into_raw(Box::new(DialogState {
             edit_hwnd,
             edit_brush,
+            edit_bg,
             hfont_title,
             hfont_ui,
             colors,
@@ -600,6 +684,9 @@ pub fn prompt_device_rename(
         }));
         SetWindowLongPtrW(dlg_hwnd, GWLP_USERDATA, state_ptr as isize);
 
+        if colors.addon {
+            crate::popup::glass::exclude_from_capture(dlg_hwnd as isize, true);
+        }
         if !owner.is_null() {
             EnableWindow(owner, 0);
         }
@@ -644,6 +731,9 @@ pub fn prompt_device_rename(
 
         if !owner.is_null() {
             EnableWindow(owner, 1);
+        }
+        if colors.addon {
+            crate::popup::glass::exclude_from_capture(dlg_hwnd as isize, false);
         }
         SetWindowLongPtrW(dlg_hwnd, GWLP_USERDATA, 0);
         DestroyWindow(dlg_hwnd);

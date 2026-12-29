@@ -4,7 +4,7 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{COLORREF, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
-    GdiFlush, HBITMAP, HDC, HGDIOBJ, SelectObject,
+    GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
 
 /// 32-bit top-down DIB backing surface for anti-aliased SDF rendering combined
@@ -59,6 +59,35 @@ impl PopupSurface {
                 w,
                 h,
             })
+        }
+    }
+
+    /// A surface independent of any window DC (for DirectComposition painting
+    /// and the translucent dual-ground passes).
+    pub(crate) fn new_screen(w: i32, h: i32) -> Option<Self> {
+        unsafe {
+            let screen = GetDC(null_mut());
+            if screen.is_null() {
+                return None;
+            }
+            let surface = Self::new(screen, w, h);
+            ReleaseDC(null_mut(), screen);
+            surface
+        }
+    }
+
+    /// Tightly packed top-down BGRA pixels (`w * h * 4` bytes).
+    pub(crate) fn pixels(&self) -> &[u8] {
+        let Some(len) = (self.w as usize)
+            .checked_mul(self.h as usize)
+            .and_then(|px| px.checked_mul(4))
+        else {
+            return &[];
+        };
+        if self.bits.is_null() {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(self.bits, len) }
         }
     }
 

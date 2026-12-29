@@ -1,7 +1,12 @@
+use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
+use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{CreateFontW, HFONT, LF_FACESIZE, LOGFONTW};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, GetTextFaceW, HFONT, LF_FACESIZE,
+    LOGFONTW, SelectObject,
+};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CF_ENABLEHOOK, CF_FORCEFONTEXIST, CF_INITTOLOGFONTSTRUCT, CF_NOVERTFONTS, CF_SCALABLEONLY,
     CF_SCREENFONTS, CHOOSEFONTW, ChooseFontW,
@@ -98,5 +103,66 @@ pub fn create(face: &str, height_px: i32, weight: i32, quality: u32) -> HFONT {
             0,
             face.as_ptr(),
         )
+    }
+}
+
+/// Returns `face` when GDI can actually select a font with that family name,
+/// otherwise the default interface face. RustyFiles can offer fonts it ships
+/// privately (not installed system-wide); handing those to GDI silently picks
+/// an arbitrary substitute, which looks broken next to RustyFiles.
+pub fn resolve_available(face: &str) -> String {
+    let Some(name) = family_name(face) else {
+        return DEFAULT_FACE.to_owned();
+    };
+    if name.eq_ignore_ascii_case(DEFAULT_FACE) {
+        return DEFAULT_FACE.to_owned();
+    }
+    static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let key = name.to_ascii_lowercase();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(&installed) = guard.get(&key)
+    {
+        return if installed {
+            name.to_owned()
+        } else {
+            DEFAULT_FACE.to_owned()
+        };
+    }
+    let installed = unsafe {
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        if dc.is_null() {
+            true
+        } else {
+            let font = create(name, 16, 400, 0);
+            let ok = if font.is_null() {
+                false
+            } else {
+                let old = SelectObject(dc, font);
+                let mut buf = [0u16; 64];
+                let n = GetTextFaceW(dc, buf.len() as i32, buf.as_mut_ptr());
+                if !old.is_null() && old as isize != -1 {
+                    SelectObject(dc, old);
+                }
+                DeleteObject(font);
+                if n > 0 {
+                    let used = (n as usize).saturating_sub(1).min(buf.len());
+                    let actual = String::from_utf16_lossy(&buf[..used]);
+                    actual.eq_ignore_ascii_case(name)
+                } else {
+                    false
+                }
+            };
+            DeleteDC(dc);
+            ok
+        }
+    };
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, installed);
+    }
+    if installed {
+        name.to_owned()
+    } else {
+        DEFAULT_FACE.to_owned()
     }
 }

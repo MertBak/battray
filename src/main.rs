@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod addon_look;
 mod commands;
 mod config;
 mod diagnostics;
@@ -62,9 +63,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use config::{
-    AccentPref, AppConfig, TaskbarPosition, TaskbarScale, TaskbarStyle, TaskbarTone, ThemePref,
-    apply_user_device_prefs, ensure_default_autostart, is_autostart_enabled, reset_config_file,
-    set_autostart_enabled,
+    AccentPref, AppConfig, AutostartRemoval, TaskbarPosition, TaskbarScale, TaskbarStyle,
+    TaskbarTone, ThemePref, apply_user_device_prefs, autostart_entry_owned_by_addon,
+    ensure_default_autostart, is_autostart_enabled, remove_autostart_registration,
+    remove_taskbar_widget_registration, reset_config_file, set_autostart_enabled,
 };
 use diagnostics::HidReport;
 use hid_util::{HidDeviceEntry, enumerate_hid_devices};
@@ -536,6 +538,9 @@ fn run_cli_help() {
     println!(
         "  battray.exe --reset-config   Reset config.ini to defaults (portable or %APPDATA%\\BatTray)"
     );
+    println!(
+        "  battray.exe --uninstall      Remove the Start-with-Windows and taskbar-widget registrations (keeps settings)"
+    );
     println!("  battray.exe --version, -V    Print version information");
     println!("  battray.exe --help, -h       Show this help message");
 }
@@ -554,8 +559,38 @@ fn run_cli_reset_config() {
     }
 }
 
+fn run_cli_uninstall() -> bool {
+    attach_cli_console();
+    let autostart = remove_autostart_registration();
+    let widget = remove_taskbar_widget_registration();
+    let autostart_text = match autostart {
+        AutostartRemoval::Removed => "removed",
+        AutostartRemoval::Absent => "not present",
+        AutostartRemoval::KeptOther => "kept (points to another BatTray copy)",
+        AutostartRemoval::Failed => "not fully removed",
+    };
+    println!(
+        "BatTray {} uninstall cleanup: Start-with-Windows {}, taskbar widget registration {}.",
+        env!("CARGO_PKG_VERSION"),
+        autostart_text,
+        if widget {
+            "removed"
+        } else {
+            "not fully removed"
+        },
+    );
+    autostart != AutostartRemoval::Failed && widget
+}
+
 fn run_cli_check_update() {
     attach_cli_console();
+    if addon_look::is_addon() {
+        println!(
+            "BatTray {}: updates are managed by RustyFiles (Settings > Add-ons).",
+            env!("CARGO_PKG_VERSION")
+        );
+        return;
+    }
     match check_for_update() {
         UpdateCheckResult::UpdateAvailable(info) => {
             println!(
@@ -765,10 +800,17 @@ fn run_cli_probe(as_json: bool) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Decide early whether this copy is a RustyFiles add-on: only such an
+    // installation follows look.json and uses the RustyFiles interface.
+    let addon_mode = addon_look::init(&args);
     if let [flag, token] = args.as_slice()
         && flag == "--apply-update"
     {
-        std::process::exit(if apply_staged_update(token) { 0 } else { 1 });
+        std::process::exit(if !addon_mode && apply_staged_update(token) {
+            0
+        } else {
+            1
+        });
     }
     let ready_token = match args.as_slice() {
         [wait, ready, token] if wait == "--wait-update" && ready == "--update-ready" => {
@@ -776,8 +818,11 @@ fn main() {
         }
         _ => None,
     };
+
     let wait_update = args.iter().any(|a| a == "--wait-update");
-    if !args.is_empty() && !wait_update {
+    let wait_restart = args.iter().any(|a| a == "--wait-restart");
+    let wait_instance = wait_update || wait_restart;
+    if !args.is_empty() && !wait_instance {
         let mut handled_cli = false;
         let has_probe = args.iter().any(|a| a == "--probe");
         let has_json = args.iter().any(|a| a == "--json");
@@ -794,6 +839,12 @@ fn main() {
                 }
                 "--reset-config" => {
                     run_cli_reset_config();
+                    return;
+                }
+                "--uninstall" => {
+                    if !run_cli_uninstall() {
+                        std::process::exit(1);
+                    }
                     return;
                 }
                 "--check-update" => {
@@ -826,7 +877,7 @@ fn main() {
     // Ensure single running instance (retry up to 15s when relaunched via --wait-update)
     let mutex_name = to_wide("Local\\BatTray_SingleInstance_Mutex_v1");
     let mut hmutex = null_mut();
-    let max_attempts = if wait_update { 60 } else { 1 };
+    let max_attempts = if wait_instance { 60 } else { 1 };
     for attempt in 0..max_attempts {
         let candidate = unsafe { CreateMutexW(null(), 1, mutex_name.as_ptr()) };
         if candidate.is_null() {
@@ -846,7 +897,9 @@ fn main() {
         break;
     }
 
-    cleanup_old_binary();
+    if !addon_mode {
+        cleanup_old_binary();
+    }
 
     let mut config = match AppConfig::load() {
         Ok(config) => config,
@@ -870,9 +923,26 @@ fn main() {
             return;
         }
     };
+    addon_look::set_follow_look(config.follow_rustyfiles_look);
     let was_initialized = config.autostart_initialized;
-    ensure_default_autostart(&mut config);
-    set_lang_pref(config.language);
+    // RustyFiles add-ons must not add themselves to Windows startup unless the
+    // user turns that on explicitly (docs/addons.md rule 4). If the user
+    // already enabled it, keep the Run entry pointing at the `current` junction.
+    if addon_mode {
+        if config.autostart_initialized
+            && is_autostart_enabled()
+            && autostart_entry_owned_by_addon()
+        {
+            let _ = set_autostart_enabled(true);
+        }
+    } else {
+        ensure_default_autostart(&mut config);
+    }
+    if addon_look::follows_look() {
+        set_lang_pref(addon_look::addon_language());
+    } else {
+        set_lang_pref(config.language);
+    }
     icon::set_battery_color_thresholds(config.color_red_pct, config.color_yellow_pct);
 
     let shared = PollControl::new_shared(&config);
@@ -993,8 +1063,10 @@ fn main() {
             app.save_config();
         }
 
-        // Silent background update check on startup (at most once every 6 hours)
-        if app.config.auto_check_updates
+        // Silent background update check on startup (at most once every 6 hours).
+        // Add-on installs are updated by RustyFiles, never by BatTray itself.
+        if !addon_mode
+            && app.config.auto_check_updates
             && is_update_check_due(
                 unix_now_secs(),
                 app.config.last_update_check_unix,
@@ -1189,7 +1261,8 @@ fn dispatch_host_message(
             }
             app.acknowledge_update_ready();
             app.maybe_auto_install_update(hwnd);
-            if app.config.auto_check_updates
+            if !addon_look::is_addon()
+                && app.config.auto_check_updates
                 && app
                     .update_retry_at
                     .is_none_or(|retry| Instant::now() >= retry)
@@ -1387,7 +1460,11 @@ fn dispatch_host_message(
                     bar.reassert_zorder();
                 }
             } else if wparam == TIMER_BAR_ANCHOR {
-                if app.update_cleanup_ticks > 0 {
+                if addon_look::follows_look() && addon_look::poll(false) {
+                    set_lang_pref(addon_look::addon_language());
+                    app.apply_latest_to_ui();
+                }
+                if app.update_cleanup_ticks > 0 && !addon_look::is_addon() {
                     cleanup_current_update_artifacts();
                     app.update_cleanup_ticks -= 1;
                 }

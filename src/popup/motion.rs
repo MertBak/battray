@@ -162,7 +162,12 @@ impl ThemeTransition {
             pill_active_bg: mix(self.from.pill_active_bg, self.to.pill_active_bg),
             pill_active_fg: text.pill_active_fg,
             accent: mix(self.from.accent, self.to.accent),
+            accent_text: text.accent_text,
             eta_fg: mix(self.from.eta_fg, self.to.eta_fg),
+            selection: mix(self.from.selection, self.to.selection),
+            pressed: mix(self.from.pressed, self.to.pressed),
+            danger: mix(self.from.danger, self.to.danger),
+            addon: text.addon,
         }
     }
 }

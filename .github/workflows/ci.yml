@@ -43,10 +43,15 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Run unit tests
-        run: cargo test --verbose
+        run: cargo test --locked --verbose
+
+      - name: Check optional RustyFiles HyperGlass feature
+        run: |
+          cargo clippy --all-targets --locked --features rustyfiles-glass -- -D warnings
+          cargo test --locked --features rustyfiles-glass
 
       - name: Build size-optimized release binary
         run: cargo build --release --locked

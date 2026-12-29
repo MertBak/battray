@@ -33,7 +33,13 @@ static THEME_CACHE: OnceLock<Mutex<[Option<CachedTheme>; 2]>> = OnceLock::new();
 
 /// Load the active RustyFiles theme from `%APPDATA%\rustyfiles`, cached per light/dark
 /// slot for a short TTL so 60 FPS paint and animation frames perform zero filesystem I/O.
+///
+/// Add-on mode never reads RustyFiles' private `settings.toml`: its appearance
+/// comes from `look.json` (`addon_look`).
 pub fn load_rustyfiles_theme(system_dark: bool) -> Option<RustyFilesTheme> {
+    if crate::addon_look::is_addon() {
+        return None;
+    }
     let slot = usize::from(system_dark);
     let lock = THEME_CACHE.get_or_init(|| Mutex::new([None, None]));
     if let Ok(guard) = lock.lock()
@@ -53,9 +59,18 @@ pub fn load_rustyfiles_theme(system_dark: bool) -> Option<RustyFilesTheme> {
     fresh
 }
 
-/// Resolve the effective UI font family: if the user kept BatTray's default face,
-/// adopt the active RustyFiles UI font when valid; otherwise respect the user's choice.
+/// Resolve the effective UI font family. In RustyFiles add-on mode the look's
+/// interface font is used (with RustyFiles' fallback family); otherwise, if the
+/// user kept BatTray's default face, adopt the active RustyFiles UI font when
+/// valid, or respect the user's own choice.
 pub fn effective_ui_font(configured_face: &str, system_dark: bool) -> String {
+    if crate::addon_look::follows_look() {
+        let (look, _) = crate::addon_look::current();
+        if let Some(face) = look.font.as_deref().and_then(crate::font::family_name) {
+            return crate::font::resolve_available(face);
+        }
+        return crate::font::DEFAULT_FACE.to_owned();
+    }
     let trimmed = configured_face.trim();
     if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(crate::font::DEFAULT_FACE) {
         return trimmed.to_owned();
