@@ -166,6 +166,7 @@ pub struct Strings {
     pub full_notify_label: &'static str,
     pub quiet_games_label: &'static str,
     pub menu_settings: &'static str,
+    pub context_menu_title: &'static str,
     pub taskbar_bar_on: &'static str,
     pub taskbar_bar_off: &'static str,
     pub menu_refresh: &'static str,
@@ -357,6 +358,7 @@ const TR: Strings = Strings {
     full_notify_label: "Şarj Hedefi Bildirimi",
     quiet_games_label: "Oyundayken Sessiz Mod",
     menu_settings: "Ayarlar...",
+    context_menu_title: "BatTray Menüsü",
     taskbar_bar_on: "Görev Çubuğu: Açık",
     taskbar_bar_off: "Görev Çubuğu: Kapalı",
     menu_refresh: "Şimdi Yenile",
@@ -548,6 +550,7 @@ const EN: Strings = Strings {
     full_notify_label: "Charge Target Alert",
     quiet_games_label: "Quiet in Fullscreen Games",
     menu_settings: "Settings...",
+    context_menu_title: "BatTray Menu",
     taskbar_bar_on: "Taskbar Bar: On",
     taskbar_bar_off: "Taskbar Bar: Off",
     menu_refresh: "Refresh Now",
@@ -739,6 +742,7 @@ const DE: Strings = Strings {
     full_notify_label: "Ladeziel-Meldung",
     quiet_games_label: "Ruhemodus in Spielen",
     menu_settings: "Einstellungen...",
+    context_menu_title: "BatTray-Menü",
     taskbar_bar_on: "Taskleisten-Widget: Ein",
     taskbar_bar_off: "Taskleisten-Widget: Aus",
     menu_refresh: "Jetzt aktualisieren",
@@ -930,6 +934,7 @@ const ES: Strings = Strings {
     full_notify_label: "Alerta objetivo de carga",
     quiet_games_label: "Silencio en juegos",
     menu_settings: "Ajustes...",
+    context_menu_title: "Menú de BatTray",
     taskbar_bar_on: "Barra de tareas: Sí",
     taskbar_bar_off: "Barra de tareas: No",
     menu_refresh: "Actualizar ahora",
@@ -1121,6 +1126,7 @@ const RU: Strings = Strings {
     full_notify_label: "Уведомление цели заряда",
     quiet_games_label: "Тихий режим в играх",
     menu_settings: "Настройки...",
+    context_menu_title: "Меню BatTray",
     taskbar_bar_on: "Панель задач: Вкл",
     taskbar_bar_off: "Панель задач: Выкл",
     menu_refresh: "Обновить сейчас",
@@ -1312,6 +1318,7 @@ const JA: Strings = Strings {
     full_notify_label: "充電目標の通知",
     quiet_games_label: "ゲーム中は通知オフ",
     menu_settings: "設定...",
+    context_menu_title: "BatTray メニュー",
     taskbar_bar_on: "タスクバー表示: オン",
     taskbar_bar_off: "タスクバー表示: オフ",
     menu_refresh: "今すぐ更新",
@@ -1503,6 +1510,7 @@ const ZH: Strings = Strings {
     full_notify_label: "充电目标提醒",
     quiet_games_label: "全屏游戏时免打扰",
     menu_settings: "设置…",
+    context_menu_title: "BatTray 菜单",
     taskbar_bar_on: "任务栏显示：开",
     taskbar_bar_off: "任务栏显示：关",
     menu_refresh: "立即刷新",
@@ -1694,6 +1702,7 @@ const FR: Strings = Strings {
     full_notify_label: "Alerte cible de charge",
     quiet_games_label: "Silencieux en jeu plein écran",
     menu_settings: "Paramètres...",
+    context_menu_title: "Menu BatTray",
     taskbar_bar_on: "Barre : Activée",
     taskbar_bar_off: "Barre : Désactivée",
     menu_refresh: "Actualiser maintenant",
@@ -1885,6 +1894,7 @@ const KO: Strings = Strings {
     full_notify_label: "충전 목표 알림",
     quiet_games_label: "전체화면 게임 중 알림 끄기",
     menu_settings: "설정...",
+    context_menu_title: "BatTray 메뉴",
     taskbar_bar_on: "작업표시줄 바: 켜짐",
     taskbar_bar_off: "작업표시줄 바: 꺼짐",
     menu_refresh: "지금 새로 고침",
@@ -1996,12 +2006,12 @@ const KO: Strings = Strings {
     scale_small: "작게",
     scale_normal: "보통",
     scale_large: "크게",
-    bar_pill_label: "작업표시줄 배경 알약",
+    bar_pill_label: "작업 표시줄 둥근 배경",
     connect_notify_label: "연결 / 충전 알림",
-    repeat_critical_label: "위험 수준 반복 알림 (<=10%)",
+    repeat_critical_label: "배터리 매우 부족 시 반복 알림 (<=10%)",
     dev_connected_title: "기기 연결됨",
     dev_charging_title: "충전 시작됨",
-    critical_batt_title: "배터리 위험",
+    critical_batt_title: "배터리 매우 부족",
     custom_sound_label: "사용자 알림음 (.wav)",
     btn_browse: "찾아보기",
     btn_reset: "초기화",
@@ -2013,8 +2023,8 @@ const KO: Strings = Strings {
     health_label: "배터리 추세",
     health_calibrating: "보정 중...",
     health_good: "양호",
-    health_moderate: "약한 마모",
-    health_wear: "마모 높음",
+    health_moderate: "경미한 열화",
+    health_wear: "심한 열화",
     sound_default: "기본값",
     backup_label: "설정 백업",
     backup_invalid: "유효한 BatTray 설정 백업 파일을 선택하세요.",
@@ -2076,6 +2086,7 @@ const PT: Strings = Strings {
     full_notify_label: "Alerta de Meta de Carga",
     quiet_games_label: "Silencioso em Jogos",
     menu_settings: "Configurações...",
+    context_menu_title: "Menu do BatTray",
     taskbar_bar_on: "Barra na Tarefa: Ativ.",
     taskbar_bar_off: "Barra na Tarefa: Desat.",
     menu_refresh: "Atualizar Agora",
@@ -2267,6 +2278,7 @@ const PL: Strings = Strings {
     full_notify_label: "Alert celu ładowania",
     quiet_games_label: "Cisza w grach pełnoekr.",
     menu_settings: "Ustawienia...",
+    context_menu_title: "Menu BatTray",
     taskbar_bar_on: "Pasek zadań: Wł.",
     taskbar_bar_off: "Pasek zadań: Wył.",
     menu_refresh: "Odśwież teraz",
@@ -2715,7 +2727,7 @@ pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Fr => format!("~{} h → 100%", hrs),
                     Lang::Ru => format!("~{} ч до 100%", hrs),
                     Lang::Ja => format!("満充電まで約{}時間", hrs),
-                    Lang::Ko => format!("완충 약 {}시간", hrs),
+                    Lang::Ko => format!("완충까지 약 {}시간", hrs),
                     Lang::Pt => format!("~{}h p/ 100%", hrs),
                     Lang::Pl => format!("~{}h do 100%", hrs),
                     Lang::En => format!("~{}h to 100%", hrs),
@@ -2729,7 +2741,7 @@ pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Fr => format!("~{} min → 100%", minutes),
                     Lang::Ru => format!("~{} мин до 100%", minutes),
                     Lang::Ja => format!("満充電まで約{}分", minutes),
-                    Lang::Ko => format!("완충 약 {}분", minutes),
+                    Lang::Ko => format!("완충까지 약 {}분", minutes),
                     Lang::Pt => format!("~{}m p/ 100%", minutes),
                     Lang::Pl => format!("~{}m do 100%", minutes),
                     Lang::En => format!("~{}m to 100%", minutes),
@@ -2747,7 +2759,7 @@ pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Fr => format!("~{} h (est.)", hrs),
                     Lang::Ru => format!("~{} ч (прим.)", hrs),
                     Lang::Ja => format!("約{}時間(推定)", hrs),
-                    Lang::Ko => format!("약 {}시간 (추정)", hrs),
+                    Lang::Ko => format!("완충까지 약 {}시간 (추정)", hrs),
                     Lang::Pt => format!("~{}h p/ 100% (est.)", hrs),
                     Lang::Pl => format!("~{}h do 100% (szac.)", hrs),
                     Lang::En => format!("~{}h to 100% (est.)", hrs),
@@ -2761,7 +2773,7 @@ pub fn format_charge_eta_for(l: Lang, eta: BatteryEta) -> String {
                     Lang::Fr => format!("~{} min (est.)", minutes),
                     Lang::Ru => format!("~{} мин (прим.)", minutes),
                     Lang::Ja => format!("約{}分(推定)", minutes),
-                    Lang::Ko => format!("약 {}분 (추정)", minutes),
+                    Lang::Ko => format!("완충까지 약 {}분 (추정)", minutes),
                     Lang::Pt => format!("~{}m p/ 100% (est.)", minutes),
                     Lang::Pl => format!("~{}m do 100% (szac.)", minutes),
                     Lang::En => format!("~{}m to 100% (est.)", minutes),
@@ -2887,6 +2899,8 @@ mod tests {
 
         let ko = strings_for(Lang::Ko);
         assert_eq!(ko.settings_title, "설정");
+        assert_eq!(ko.context_menu_title, "BatTray 메뉴");
+        assert_eq!(strings_for(Lang::En).context_menu_title, "BatTray Menu");
         assert_eq!(
             format_eta_for(Lang::Ko, BatteryEta::Measured(45)),
             "약 45분 남음"
@@ -2894,6 +2908,30 @@ mod tests {
         assert_eq!(
             format_duration_short_for(Lang::Ko, 2 * 1440 + 180),
             "2일 3시간"
+        );
+    }
+
+    #[test]
+    fn korean_charge_eta_keeps_the_full_charge_context() {
+        assert_eq!(
+            format_charge_eta_for(Lang::Ko, BatteryEta::Measured(45)),
+            "완충까지 약 45분"
+        );
+        assert_eq!(
+            format_charge_eta_for(Lang::Ko, BatteryEta::Measured(120)),
+            "완충까지 약 2시간"
+        );
+        assert_eq!(
+            format_charge_eta_for(Lang::Ko, BatteryEta::Estimated(45)),
+            "완충까지 약 45분 (추정)"
+        );
+        assert_eq!(
+            format_charge_eta_for(Lang::Ko, BatteryEta::Estimated(120)),
+            "완충까지 약 2시간 (추정)"
+        );
+        assert_eq!(
+            format_eta_for(Lang::Ko, BatteryEta::Estimated(45)),
+            "약 45분 (추정)"
         );
     }
 

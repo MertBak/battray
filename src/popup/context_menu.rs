@@ -308,7 +308,7 @@ pub fn show_context_menu(
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class_w.as_ptr(),
-            to_wide("BatTray Menu").as_ptr(),
+            to_wide(tr().context_menu_title).as_ptr(),
             WS_POPUP,
             0,
             0,
