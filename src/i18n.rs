@@ -2913,11 +2913,26 @@ mod tests {
 
     #[test]
     fn korean_charge_eta_keeps_the_full_charge_context() {
-        assert_eq!(format_charge_eta_for(Lang::Ko, BatteryEta::Measured(45)), "완충까지 약 45분");
-        assert_eq!(format_charge_eta_for(Lang::Ko, BatteryEta::Measured(120)), "완충까지 약 2시간");
-        assert_eq!(format_charge_eta_for(Lang::Ko, BatteryEta::Estimated(45)), "완충까지 약 45분 (추정)");
-        assert_eq!(format_charge_eta_for(Lang::Ko, BatteryEta::Estimated(120)), "완충까지 약 2시간 (추정)");
-        assert_eq!(format_eta_for(Lang::Ko, BatteryEta::Estimated(45)), "약 45분 (추정)");
+        assert_eq!(
+            format_charge_eta_for(Lang::Ko, BatteryEta::Measured(45)),
+            "완충까지 약 45분"
+        );
+        assert_eq!(
+            format_charge_eta_for(Lang::Ko, BatteryEta::Measured(120)),
+            "완충까지 약 2시간"
+        );
+        assert_eq!(
+            format_charge_eta_for(Lang::Ko, BatteryEta::Estimated(45)),
+            "완충까지 약 45분 (추정)"
+        );
+        assert_eq!(
+            format_charge_eta_for(Lang::Ko, BatteryEta::Estimated(120)),
+            "완충까지 약 2시간 (추정)"
+        );
+        assert_eq!(
+            format_eta_for(Lang::Ko, BatteryEta::Estimated(45)),
+            "약 45분 (추정)"
+        );
     }
 
     #[test]
