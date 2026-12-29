@@ -1,11 +1,15 @@
 pub(crate) mod canvas;
 mod context_menu;
 mod device_view;
+pub(crate) mod glass;
 pub(crate) mod icons;
 mod motion;
 pub(crate) mod palette;
+#[cfg(feature = "rustyfiles-glass")]
 mod presenter;
-mod settings_addon;
+#[cfg(not(feature = "rustyfiles-glass"))]
+#[path = "popup/presenter_stub.rs"]
+mod presenter;
 mod settings_view;
 
 use canvas::{PopupCanvas, PopupSurface};
@@ -33,11 +37,11 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CLEARTYPE_QUALITY, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject, DrawTextW,
-    EndPaint, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, GetMonitorInfoW, GetTextExtentPoint32W, HDC,
-    IntersectClipRect, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
-    MonitorFromRect, MonitorFromWindow, PAINTSTRUCT, RestoreDC, SRCCOPY, SaveDC, SelectObject,
-    SetBkMode, SetTextColor, TRANSPARENT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP, DT_VCENTER, DT_WORDBREAK, DeleteObject,
+    DrawTextW, EndPaint, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, GetMonitorInfoW, GetTextExtentPoint32W,
+    HDC, IntersectClipRect, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint, MonitorFromRect, MonitorFromWindow, PAINTSTRUCT, RestoreDC, SRCCOPY, SaveDC,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -82,10 +86,10 @@ use crate::tray::{
     CMD_REPORT_SELECTED_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL,
     CMD_SPACING_NORMAL, CMD_SPACING_TIGHT, CMD_SPACING_WIDE, CMD_STYLE_BAR, CMD_STYLE_COMPACT,
     CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_STYLE_RING, CMD_STYLE_STACKED, CMD_TEST_NOTIFY,
-    CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_ADDON_LOOK,
-    CMD_TOGGLE_AUTO_INSTALL, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
-    CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_CONNECT_NOTIFY,
-    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
+    CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_INSTALL,
+    CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL,
+    CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON,
+    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
     CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
     CMD_TOGGLE_NOTIFY, CMD_TOGGLE_ONLY_LOW_CHARGING_BAR, CMD_TOGGLE_PROBE_UNKNOWN,
     CMD_TOGGLE_PROVIDER_BASE, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND,
@@ -1296,7 +1300,7 @@ impl PopupWindow {
             if let Some(addon) = state.addon.as_mut()
                 && addon.glass_attached
             {
-                rf_glass::shown(self.hwnd as isize);
+                glass::shown(self.hwnd as isize);
                 if !addon.glass_shown {
                     set_glass_timer(self.hwnd, addon, 50);
                 }
@@ -1331,7 +1335,7 @@ impl Drop for PopupWindow {
         let mut state = self.inner.state.borrow_mut();
         if let Some(addon) = state.addon.as_mut() {
             if addon.glass_attached {
-                rf_glass::detach(self.hwnd as isize);
+                glass::detach(self.hwnd as isize);
                 addon.glass_attached = false;
             }
             set_glass_timer(self.hwnd, addon, 0);
@@ -1410,12 +1414,7 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
         }
         PopupView::Settings => (
             width,
-            if state.addon.is_some() {
-                settings_addon::settings_content_height_addon(state, &s)
-            } else {
-                settings_content_height(state, &s)
-            }
-            .min(max_h_limit.max(1)),
+            settings_content_height(state, &s).min(max_h_limit.max(1)),
         ),
     }
 }
@@ -1423,11 +1422,10 @@ fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i
 fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
     let chrome = s(46) + s(32) + s(44);
     let floating = state.config.taskbar_floating.is_some();
+    let addon = state.addon.is_some();
     let body = match state.settings_tab {
         SettingsTab::Appearance => {
-            let mut h = s(32) // theme
-                + s(32) // accent
-                + s(30) // taskbar bar toggle
+            let mut h = s(30) // taskbar bar toggle
                 + s(60) // style 2x3 grid
                 + s(30) // scale
                 + s(30) // spacing
@@ -1435,6 +1433,15 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
                 + s(30) // allow dragging
                 + s(30) // show floating over fullscreen
                 + s(34); // advanced toggle
+            if !addon {
+                h += s(32) + s(32); // theme, accent
+            }
+            if crate::addon_look::is_addon() {
+                h += s(30); // follow RustyFiles look opt-out switch
+            }
+            if addon {
+                h += s(46) + s(30); // info body + material row
+            }
             if state.config.taskbar_style == TaskbarStyle::Ring {
                 h += s(30);
             }
@@ -1457,13 +1464,17 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
             }
             if state.appearance_advanced {
                 let font_rows = (crate::font::PRESETS.len() as i32 + 2) / 3;
-                h += s(34 + font_rows * 29 + 8) // font panel
-                    + s(30) // taskbar tone
+                if !addon {
+                    h += s(34 + font_rows * 29 + 8); // font panel
+                }
+                h += s(30) // taskbar tone
                     + s(32) // animations
                     + s(30) // bar pill
-                    + s(30) // bar opacity
-                    + s(30) // glass effect
-                    + s(30) // monochrome
+                    + s(30); // bar opacity
+                if !addon {
+                    h += s(30); // glass effect
+                }
+                h += s(30) // monochrome
                     + s(30) // brand colors
                     + s(30) // color levels
                     + s(30) // hide tray icons
@@ -1473,9 +1484,6 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
                 if !floating {
                     h += s(32); // offset
                 }
-            }
-            if crate::addon_look::is_addon() {
-                h += s(30); // follow RustyFiles look opt-out switch
             }
             h
         }
@@ -1497,7 +1505,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
                 + s(30) // autostart
                 + s(30) // auto update
                 + s(34); // advanced toggle
-            if state.config.auto_check_updates {
+            if !addon && state.config.auto_check_updates {
                 h += s(30);
             }
             if !state.config.hidden_devices.is_empty() {
@@ -1897,7 +1905,7 @@ fn sync_addon_material(hwnd: HWND, state: &mut PopupState, force_repaint: bool) 
     if !addon.dcomp_mode {
         // Layered fallback: no DWM backdrop or HyperGlass can show through.
         if addon.glass_attached {
-            rf_glass::detach(hwnd as isize);
+            glass::detach(hwnd as isize);
             addon.glass_attached = false;
             addon.glass_shown = false;
             addon.glass_look = None;
@@ -1924,22 +1932,17 @@ fn sync_addon_material(hwnd: HWND, state: &mut PopupState, force_repaint: bool) 
             let look_changed = addon.glass_look != Some(look.glass);
             if look_changed {
                 addon.glass_look = Some(look.glass);
-                rf_glass::set_look(rf_glass::LookParams {
-                    frost: f32::from(look.glass.frost),
-                    tint: f32::from(look.glass.tint),
-                    refraction: f32::from(look.glass.refraction),
-                    saturation: f32::from(look.glass.saturation),
-                });
-                rf_glass::set_flat_maximized(true);
-                rf_glass::set_freeze_when_behind(false);
+                glass::set_look(look.glass);
+                glass::set_flat_maximized(true);
+                glass::set_freeze_when_behind(false);
                 if addon.glass_shown {
                     repaint = true;
                 }
             }
             if !addon.glass_attached {
                 let _ = apply_addon_base(hwnd, Material::Glass, addon);
-                if rf_glass::attach(hwnd as isize, dark) {
-                    rf_glass::set_freezable(hwnd as isize, true);
+                if glass::attach(hwnd as isize, dark) {
+                    glass::set_freezable(hwnd as isize, true);
                     addon.glass_attached = true;
                     addon.glass_shown = false;
                     addon.glass_timer_ms = 0;
@@ -1954,7 +1957,7 @@ fn sync_addon_material(hwnd: HWND, state: &mut PopupState, force_repaint: bool) 
                 }
             } else {
                 if addon.dark != dark {
-                    rf_glass::set_dark(hwnd as isize, dark);
+                    glass::set_dark(hwnd as isize, dark);
                 }
                 if addon.glass_timer_ms == 0 {
                     set_glass_timer(hwnd, addon, 50);
@@ -1966,7 +1969,7 @@ fn sync_addon_material(hwnd: HWND, state: &mut PopupState, force_repaint: bool) 
         }
         other => {
             if addon.glass_attached {
-                rf_glass::detach(hwnd as isize);
+                glass::detach(hwnd as isize);
                 addon.glass_attached = false;
                 addon.glass_shown = false;
                 addon.glass_look = None;
@@ -2002,22 +2005,22 @@ fn poll_glass_state(hwnd: HWND, state: &mut PopupState) {
     }
     let mut repaint = false;
     let mut next_ms = 500u32;
-    match rf_glass::state(hwnd as isize) {
-        rf_glass::GlassState::Starting => {
+    match glass::state(hwnd as isize) {
+        glass::GlassState::Starting => {
             next_ms = if visible { 50 } else { 500 };
         }
-        rf_glass::GlassState::Running => {
+        glass::GlassState::Running => {
             if !addon.glass_shown {
                 addon.glass_shown = true;
                 let _ = presenter::set_dwm_backdrop(hwnd, presenter::BACKDROP_NONE);
                 let _ = unsafe { set_accent_policy(hwnd, 2, 2, 0) };
-                rf_glass::shown(hwnd as isize);
+                glass::shown(hwnd as isize);
                 repaint = true;
             }
             next_ms = 500;
         }
-        rf_glass::GlassState::Failed(_) => {
-            rf_glass::detach(hwnd as isize);
+        glass::GlassState::Failed(_) => {
+            glass::detach(hwnd as isize);
             addon.glass_attached = false;
             addon.glass_shown = false;
             addon.glass_look = None;
@@ -2028,7 +2031,7 @@ fn poll_glass_state(hwnd: HWND, state: &mut PopupState) {
             set_glass_timer(hwnd, addon, 0);
             repaint = true;
         }
-        rf_glass::GlassState::Off => {
+        glass::GlassState::Off => {
             addon.glass_attached = false;
             addon.glass_shown = false;
             addon.glass_look = None;
@@ -2168,7 +2171,7 @@ unsafe extern "system" fn popup_wnd_proc(
         }
         WM_MOUSEMOVE => {
             if state.addon.as_ref().is_some_and(|a| a.glass_attached) {
-                rf_glass::pointer_over(hwnd as isize);
+                glass::pointer_over(hwnd as isize);
             }
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
@@ -2906,18 +2909,7 @@ fn paint_popup_into(
         match state.view {
             PopupView::Devices => paint_devices_view(&mut canvas, w, h, s, theme, state),
             PopupView::Settings => {
-                if theme.addon {
-                    let _ = settings_addon::paint_settings_view_addon(
-                        &mut canvas,
-                        w,
-                        h,
-                        s,
-                        theme,
-                        state,
-                    );
-                } else {
-                    let _ = paint_settings_view(&mut canvas, w, h, s, theme, state);
-                }
+                let _ = paint_settings_view(&mut canvas, w, h, s, theme, state);
             }
         }
     }

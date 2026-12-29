@@ -367,7 +367,7 @@ pub fn show_context_menu(
             size_of::<i32>() as u32,
         );
         if theme.addon {
-            rf_glass::exclude_from_capture(hwnd as isize, true);
+            crate::popup::glass::exclude_from_capture(hwnd as isize, true);
         }
         let dark_val: i32 = if theme.light { 0 } else { 1 };
         DwmSetWindowAttribute(
@@ -408,7 +408,7 @@ pub fn show_context_menu(
         }
 
         if theme.addon {
-            rf_glass::exclude_from_capture(hwnd as isize, false);
+            crate::popup::glass::exclude_from_capture(hwnd as isize, false);
         }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         DestroyWindow(hwnd);

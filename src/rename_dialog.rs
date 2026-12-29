@@ -685,7 +685,7 @@ pub fn prompt_device_rename(
         SetWindowLongPtrW(dlg_hwnd, GWLP_USERDATA, state_ptr as isize);
 
         if colors.addon {
-            rf_glass::exclude_from_capture(dlg_hwnd as isize, true);
+            crate::popup::glass::exclude_from_capture(dlg_hwnd as isize, true);
         }
         if !owner.is_null() {
             EnableWindow(owner, 0);
@@ -733,7 +733,7 @@ pub fn prompt_device_rename(
             EnableWindow(owner, 1);
         }
         if colors.addon {
-            rf_glass::exclude_from_capture(dlg_hwnd as isize, false);
+            crate::popup::glass::exclude_from_capture(dlg_hwnd as isize, false);
         }
         SetWindowLongPtrW(dlg_hwnd, GWLP_USERDATA, 0);
         DestroyWindow(dlg_hwnd);

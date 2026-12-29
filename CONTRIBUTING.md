@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **BatTray**!
 
 ## Architecture Overview
 
-BatTray is intentionally built as a **compact native executable** (a local release build measures ≈1.6 MB / 1,705,984 bytes) with no runtime services, Electron, or WebView2. Core features use only `windows-sys` (Win32, GDI, DWM). RustyFiles add-on mode additionally links the pinned `rf-glass` crate (`https://github.com/gelenmedya/rustyfiles`, rev `8bc78bd15ad0e361ee26287e703d2df8078db5aa`) and `windows` 0.62 for its HyperGlass / DirectComposition flyout host (`src/popup/presenter.rs`); standalone builds contain the same binary but never create a DirectComposition device or attach HyperGlass.
+BatTray is intentionally built as a **compact native executable** (the default local release build measures ≈1.35 MB / 1,354,240 bytes and depends only on `windows-sys`; MSRV 1.88) with no runtime services, Electron, or WebView2. Core features use only `windows-sys` (Win32, GDI, DWM). The optional `rustyfiles-glass` feature links the pinned `rf-glass` crate (`https://github.com/gelenmedya/rustyfiles`, rev `8bc78bd15ad0e361ee26287e703d2df8078db5aa`) and `windows` 0.62 for the add-on HyperGlass / DirectComposition flyout host (`src/popup/presenter.rs`, ≈1.68 MB / 1,684,480 bytes locally; its workspace declares Rust 1.100). Default builds compile `src/popup/presenter_stub.rs` and never create a DirectComposition device or attach HyperGlass.
 
 ```
 src/
@@ -35,9 +35,10 @@ src/
 │   ├── icons.rs       # Vector chrome & device glyphs
 │   ├── motion.rs      # Slide, hover, theme & card expand transitions
 │   ├── palette.rs     # Add-on palette mapping from look.json (RustyFiles roles, glass washes, meter/healthy/caution colors, warm-accent guard)
-│   ├── presenter.rs   # DirectComposition + D3D11 premultiplied swap-chain host for the add-on flyout; DWM system-backdrop helper
-│   ├── settings_addon.rs # RustyFiles-native Settings view for add-on mode (segmented tabs, cards, 40×20 switches, info rows)
-│   └── settings_view.rs # Tabbed Appearance / Notifications / System settings UI (legacy interface)
+│   ├── glass.rs       # Optional rf-glass wrapper (no-op stubs without the rustyfiles-glass feature)
+│   ├── presenter.rs   # Feature-gated DirectComposition + D3D11 premultiplied swap-chain host; DWM backdrop helper
+│   ├── presenter_stub.rs # No-op presenter backend used by default standalone builds
+│   └── settings_view.rs # One tabbed Settings UI for both modes (RustyFiles palette/tokens + conditional info rows in add-on mode)
 ├── taskbar_bar.rs     # Multi-monitor / All-Monitors Shell_TrayWnd docked taskbar widget & fullscreen game detection
 │   ├── anchor.rs      # Explorer & rustyfiles 4-edge dock placement math
 │   ├── animation.rs   # Smooth battery fill & critical pulse transitions
@@ -89,7 +90,10 @@ src/
    cargo check --all-targets --locked
    cargo clippy --all-targets --locked -- -D warnings
    cargo test --locked
+   cargo clippy --all-targets --locked --features rustyfiles-glass -- -D warnings
+   cargo test --locked --features rustyfiles-glass
    cargo build --release --locked
+   cargo build --release --locked --features rustyfiles-glass
    cargo audit
    ```
 
@@ -102,7 +106,7 @@ Every release must remain compatible with both standard Windows Explorer and [ru
 - **`trayhost` Callbacks (`src/main.rs`)**: Keep `NIN_SELECT`, `NIN_KEYSELECT`, and `WM_CONTEXTMENU` handled on `WM_APP_TRAY_CALLBACK`.
 - **Add-on Store detection (`src/addon_look.rs`)**: Enter add-on mode for a RustyFiles Add-on store install — runs from `<add-ons folder>\battray\<version|current>\battray.exe` with a matching `<add-ons folder>\battray\installed.json` (add-ons folder `rustyfiles-addons` or `addons`), or launched with `RUSTYFILES_LOOK` pointing at `<add-ons folder>\look.json` in that layout. An explicit `RUSTYFILES_LOOK` naming any parseable v1 `look.json` is a separate opt-in fallback for testing outside the layout (it never enables autostart re-pointing). A parseable receipt naming another exe or an invalid version is rejected; a missing/corrupt receipt is tolerated only while `look.json` exists. RustyFiles has no `lock.json`; `installed.json` and `look.json` are the real markers. Standalone, installer, Scoop, and portable copies must stay out of add-on mode unless explicitly opted in by `RUSTYFILES_LOOK`.
 - **Look following (`src/addon_look.rs`, `src/popup/palette.rs`)**: Follow `look.json` v1 live (theme `light`/`dark`/`black`, semantic colors with alpha, accent, font, `text_percent` 75–125% scaling the flyout, context menu, and rename dialog — the taskbar widget keeps its size and only its font face follows the look — language with English fallback, `material` `solid`/`mica`/`mica_alt`/`acrylic`/`glass`, and `glass` values passed to `rf_glass::set_look`). Keep the last valid look when the file is missing, corrupt, or a newer version; re-evaluate the Windows light/dark fallback when `theme` is absent; retry a transient read failure. `--theme`/`--lang` are startup fallbacks only; unknown arguments are ignored.
-- **HyperGlass and material fallbacks (`src/popup.rs`, `src/popup/presenter.rs`)**: Keep `rf-glass` pinned to RustyFiles rev `8bc78bd15ad0e361ee26287e703d2df8078db5aa` and `windows` 0.62 for the DirectComposition host. `Mica`/`Mica Alt`/`Acrylic` require Windows 11 22H2+ (build 22621+), else `Solid`; the `black` theme is always opaque `Solid`; `Glass` shows a Mica base while `rf_glass` state is `Starting`, turns transparent and calls `rf_glass::shown` when `Running`, and falls back to `Acrylic`/`Solid` on failure; if DirectComposition initialization fails, the flyout uses a layered window with the opaque `Solid` RustyFiles palette and paints into its own BeginPaint DC. Text keeps ClearType smoothing (look fonts that GDI cannot select fall back to `Segoe UI`); translucent dual-pass views approximate ClearType edge alpha in `combine_ground_passes`. If the graphics device is lost, the presenter is dropped before rebuilding with rate-limited retries, without switching a non-layered window to the layered fallback. Standalone builds must never create a DirectComposition device or call `rf_glass::attach`.
+- **HyperGlass and material fallbacks (`src/popup.rs`, `src/popup/presenter.rs`)**: Keep `rf-glass` pinned to RustyFiles rev `8bc78bd15ad0e361ee26287e703d2df8078db5aa` and `windows` 0.62 optional behind the `rustyfiles-glass` Cargo feature so default standalone builds stay on `windows-sys` only (MSRV 1.88); default builds use `presenter_stub.rs` and Solid material, feature builds enable the DirectComposition host. `Mica`/`Mica Alt`/`Acrylic` require Windows 11 22H2+ (build 22621+), else `Solid`; the `black` theme is always opaque `Solid`; `Glass` shows a Mica base while `rf_glass` state is `Starting`, turns transparent and calls `rf_glass::shown` when `Running`, and falls back to `Acrylic`/`Solid` on failure; if DirectComposition initialization fails, the flyout uses a layered window with the opaque `Solid` RustyFiles palette and paints into its own BeginPaint DC. Text keeps ClearType smoothing (look fonts that GDI cannot select fall back to `Segoe UI`); translucent dual-pass views approximate ClearType edge alpha in `combine_ground_passes`. If the graphics device is lost, the presenter is dropped before rebuilding with rate-limited retries, without switching a non-layered window to the layered fallback. Standalone builds must never create a DirectComposition device or call `rf_glass::attach`.
 - **Add-on compliance (RustyFiles `docs/addons.md`)**: In add-on mode do not auto-enable Start with Windows on first run; if an already enabled Run entry belongs to this add-on's folder, point it at the installed `current\battray.exe` junction (portable add-ons without a junction use their versioned exe), and never rewrite an entry that points at a standalone BatTray copy. Skip tray-icon promotion (`NotifyIconSettings` `IsPromoted`), and disable all in-app update checks, downloads, self-install, startup `cleanup_old_binary`, and add-on folder maintenance (`installed.json`, `current` junction, pruning). `--check-update` in add-on mode prints that updates are managed by RustyFiles and makes no network call. `--uninstall` (headless, handled before the single-instance mutex, idempotent) removes the shared `HKCU\Software\TaskbarWidgets\v1\Widgets\mertbak.battray` registration and removes the `Run\BatTray` and `StartupApproved\Run\BatTray` values only when the Run value belongs to this copy (or its add-on folder); an entry belonging to another BatTray copy is kept. It keeps `%APPDATA%\BatTray` settings/history and leaves shared `TaskbarWidgets\v1\Monitors\*` measurements untouched, and exits non-zero if a matching registration could not be removed. `packaging/rustyfiles-addon.json` must keep `"uninstall": "--uninstall"`.
 - **Legacy UI unchanged**: Outside an add-on store install, the original flyout, Settings, context menu, Rename dialog, update flow, and widget visuals must stay pixel- and behaviour-identical. Add-on styling sits behind `follows_look()` / `theme.addon`; in add-on mode the taskbar widget and hover tooltip use `TaskbarTheme` from `look.json`, the tray icon and notifications stay unchanged, and the Appearance info-card switch (`follow_rustyfiles_look`) opts out and restarts into the classic interface (with the same switch in classic Appearance to opt back in).
 - **Checks before every release:**
@@ -111,7 +115,10 @@ Every release must remain compatible with both standard Windows Explorer and [ru
    cargo check --all-targets --locked
    cargo clippy --all-targets --locked -- -D warnings
    cargo test --locked
+   cargo clippy --all-targets --locked --features rustyfiles-glass -- -D warnings
+   cargo test --locked --features rustyfiles-glass
    cargo build --release --locked
+   cargo build --release --locked --features rustyfiles-glass
    cargo audit
    ```
 - **Release packaging.** The tagged workflow creates a draft containing the EXE, setup, rustyfiles ZIP, and checksums. Follow the [release signing policy](CODE_SIGNING_POLICY.md) to verify and sign the draft before publishing. The manifest job downloads the published files, verifies SHA-256 and size, and commits both manifest updates together on `main`. For a manual retry, run `.\scripts\sync-manifests.ps1 -Tag v<ver>` from the release branch and commit the resulting manifests.

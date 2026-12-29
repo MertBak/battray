@@ -2,7 +2,7 @@
 name = "battray"
 version = "2.31.3"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.88"
 authors = ["MertBak <https://github.com/MertBak>"]
 license = "MIT"
 repository = "https://github.com/MertBak/battray"
@@ -10,6 +10,13 @@ homepage = "https://mertbak.github.io/battray/"
 description = "Ultra-lightweight native Rust Windows taskbar battery widget for wireless mice, headsets, controllers, and Bluetooth devices"
 keywords = ["windows", "taskbar", "battery", "bluetooth", "hid"]
 categories = ["os::windows-apis", "hardware-support"]
+
+[features]
+default = []
+# Optional RustyFiles HyperGlass + DirectComposition host. Keeps default
+# standalone builds on windows-sys only (MSRV 1.88); the RustyFiles add-on
+# artifact enables this feature.
+rustyfiles-glass = ["dep:rf-glass", "dep:windows"]
 
 [dependencies]
 windows-sys = { version = "0.59", features = [
@@ -46,10 +53,10 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Com",
 ] }
 # HyperGlass and the DirectComposition window host for RustyFiles add-on mode.
-# Pinned to an audited RustyFiles commit; standalone builds still contain the
-# dependency but never attach or create a DirectComposition device.
-rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "8bc78bd15ad0e361ee26287e703d2df8078db5aa" }
-windows = { version = "0.62", default-features = false, features = [
+# Optional: only compiled with the `rustyfiles-glass` feature so standalone
+# builds stay zero-bloat on windows-sys only.
+rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "8bc78bd15ad0e361ee26287e703d2df8078db5aa", optional = true }
+windows = { version = "0.62", default-features = false, optional = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",

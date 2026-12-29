@@ -402,6 +402,169 @@ impl<S: Fn(i32) -> i32> SettingsTabCtx<'_, S> {
         }
         y_pos + h
     }
+
+    unsafe fn draw_body_text(
+        &self,
+        canvas: &mut PopupCanvas<'_>,
+        y_pos: i32,
+        row_h: i32,
+        text: &str,
+        divider: bool,
+    ) -> i32 {
+        let s = self.s;
+        let theme = self.theme;
+        let h = s(row_h);
+        if divider {
+            self.draw_row_divider(canvas, y_pos);
+        }
+        unsafe {
+            SelectObject(canvas.hdc(), self.font_row);
+            let mut rc = RECT {
+                left: self.pad_x,
+                top: y_pos + s(3),
+                right: self.w - self.pad_x,
+                bottom: y_pos + h - s(2),
+            };
+            draw_text(
+                canvas.hdc(),
+                text,
+                &mut rc,
+                theme.text_secondary,
+                DT_LEFT | DT_TOP | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
+            );
+        }
+        y_pos + h
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_info_block(
+        &self,
+        canvas: &mut PopupCanvas<'_>,
+        y_pos: i32,
+        row_h: i32,
+        title: &str,
+        body: &str,
+        divider: bool,
+    ) -> i32 {
+        let s = self.s;
+        let theme = self.theme;
+        let h = s(row_h);
+        if divider {
+            self.draw_row_divider(canvas, y_pos);
+        }
+        unsafe {
+            SelectObject(canvas.hdc(), self.font_pill);
+            let mut t_rc = RECT {
+                left: self.pad_x,
+                top: y_pos + s(4),
+                right: self.w - self.pad_x,
+                bottom: y_pos + s(20),
+            };
+            draw_text(
+                canvas.hdc(),
+                title,
+                &mut t_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(canvas.hdc(), self.font_row);
+            let mut b_rc = RECT {
+                left: self.pad_x,
+                top: y_pos + s(21),
+                right: self.w - self.pad_x,
+                bottom: y_pos + h - s(2),
+            };
+            draw_text(
+                canvas.hdc(),
+                body,
+                &mut b_rc,
+                theme.text_secondary,
+                DT_LEFT | DT_TOP | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
+            );
+        }
+        y_pos + h
+    }
+
+    unsafe fn draw_info_line(
+        &self,
+        canvas: &mut PopupCanvas<'_>,
+        y_pos: i32,
+        row_h: i32,
+        text: &str,
+        divider: bool,
+    ) -> i32 {
+        let s = self.s;
+        let theme = self.theme;
+        let h = s(row_h);
+        if divider {
+            self.draw_row_divider(canvas, y_pos);
+        }
+        unsafe {
+            SelectObject(canvas.hdc(), self.font_row);
+            let mut rc = RECT {
+                left: self.pad_x,
+                top: y_pos,
+                right: self.w - self.pad_x,
+                bottom: y_pos + h,
+            };
+            draw_text(
+                canvas.hdc(),
+                text,
+                &mut rc,
+                theme.text_secondary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
+        y_pos + h
+    }
+
+    unsafe fn draw_info_value_row(
+        &self,
+        canvas: &mut PopupCanvas<'_>,
+        y_pos: i32,
+        row_h: i32,
+        label: &str,
+        value: &str,
+        divider: bool,
+    ) -> i32 {
+        let s = self.s;
+        let theme = self.theme;
+        let h = s(row_h);
+        if divider {
+            self.draw_row_divider(canvas, y_pos);
+        }
+        unsafe {
+            SelectObject(canvas.hdc(), self.font_row);
+            let mut l_rc = RECT {
+                left: self.pad_x,
+                top: y_pos,
+                right: self.w - self.pad_x - s(120),
+                bottom: y_pos + h,
+            };
+            draw_text(
+                canvas.hdc(),
+                label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(canvas.hdc(), self.font_pill);
+            let mut v_rc = RECT {
+                left: self.w - self.pad_x - s(150),
+                top: y_pos,
+                right: self.w - self.pad_x,
+                bottom: y_pos + h,
+            };
+            draw_text(
+                canvas.hdc(),
+                value,
+                &mut v_rc,
+                theme.accent,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
+        y_pos + h
+    }
 }
 
 pub(super) unsafe fn paint_settings_view(
@@ -494,11 +657,28 @@ pub(super) unsafe fn paint_settings_view(
         state.setting_hits.clear();
         let mut y = header_h;
 
-        // Flat Swiss underline tab bar with 2px signal accent indicator
+        // Flat Swiss underline tab bar, or RustyFiles segmented tabs in add-on mode.
         {
             let tab_h = s(32);
             let tab_w = w / 3;
+            let track = RECT {
+                left: pad_x,
+                top: y + s(3),
+                right: w - pad_x,
+                bottom: y + tab_h - s(3),
+            };
+            if theme.addon {
+                draw_round_box(
+                    canvas,
+                    &track,
+                    s(8) as f32,
+                    theme.card_hover,
+                    Some(theme.card_border),
+                );
+            }
             SelectObject(canvas.hdc(), font_pill);
+            let seam = s(2);
+            let seg_inset = s(4);
             for (i, (tab, lbl)) in [
                 (SettingsTab::Appearance, s_tr.tab_appearance),
                 (SettingsTab::Notifications, s_tr.tab_notifications),
@@ -518,6 +698,45 @@ pub(super) unsafe fn paint_settings_view(
                 state.tab_rects[i] = tr;
                 let active = state.settings_tab == tab;
                 let hov = hover_blend.amount(HoverTarget::SettingsTab(tab));
+                if theme.addon {
+                    let seg_w = (track.right - track.left - seg_inset * 2 - seam * 2) / 3;
+                    let seg = RECT {
+                        left: track.left + seg_inset + i as i32 * (seg_w + seam),
+                        top: track.top + s(2),
+                        right: track.left + seg_inset + i as i32 * (seg_w + seam) + seg_w,
+                        bottom: track.bottom - s(2),
+                    };
+                    if active {
+                        draw_round_box(
+                            canvas,
+                            &seg,
+                            s(6) as f32,
+                            theme.pill_active_bg,
+                            Some(theme.accent),
+                        );
+                    } else if hov > 0.004 {
+                        draw_round_box(
+                            canvas,
+                            &seg,
+                            s(6) as f32,
+                            blend_color(theme.card_hover, theme.btn_hover, hov),
+                            None,
+                        );
+                    }
+                    let mut txt_rc = seg;
+                    draw_text(
+                        canvas.hdc(),
+                        lbl,
+                        &mut txt_rc,
+                        if active {
+                            theme.pill_active_fg
+                        } else {
+                            blend_color(theme.text_secondary, theme.text_primary, hov)
+                        },
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                    );
+                    continue;
+                }
                 if !active && hov > 0.004 {
                     canvas.fill_rect(&tr, blend_color(theme.bg, theme.card_hover, hov));
                 }
@@ -546,15 +765,17 @@ pub(super) unsafe fn paint_settings_view(
                 }
             }
             y += tab_h;
-            canvas.fill_rect(
-                &RECT {
-                    left: 0,
-                    top: y - 1,
-                    right: w,
-                    bottom: y,
-                },
-                theme.card_border,
-            );
+            if !theme.addon {
+                canvas.fill_rect(
+                    &RECT {
+                        left: 0,
+                        top: y - 1,
+                        right: w,
+                        bottom: y,
+                    },
+                    theme.card_border,
+                );
+            }
         }
 
         let body_top = y;
@@ -651,98 +872,122 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
                 &mut state.setting_hits,
             );
         }
-        // Core appearance rows (compact, zero scroll)
-        y = ctx.draw_pill_row(
-            canvas,
-            y,
-            32,
-            s_tr.theme_label,
-            216,
-            false,
-            &[
-                (
-                    CMD_THEME_OLED,
-                    state.config.theme == ThemePref::Oled,
-                    s_tr.theme_oled,
-                    50,
-                ),
-                (
-                    CMD_THEME_LIGHT,
-                    state.config.theme == ThemePref::Light,
-                    s_tr.theme_light,
-                    50,
-                ),
-                (
-                    CMD_THEME_DARK,
-                    state.config.theme == ThemePref::Dark,
-                    s_tr.theme_dark,
-                    50,
-                ),
-                (
-                    CMD_THEME_AUTO,
-                    state.config.theme == ThemePref::Auto,
-                    s_tr.theme_auto,
-                    50,
-                ),
-            ],
-            &mut state.setting_hits,
-        );
-
-        // Accent swatches (crisp monochrome/signal dots)
-        ctx.draw_row_divider(canvas, y);
-        let row_h = s(32);
-        SelectObject(canvas.hdc(), ctx.font_row);
-        let mut l_rc = RECT {
-            left: ctx.pad_x,
-            top: y,
-            right: ctx.pad_x + s(120),
-            bottom: y + row_h,
-        };
-        draw_text(
-            canvas.hdc(),
-            s_tr.accent_label,
-            &mut l_rc,
-            theme.text_primary,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-        );
-        let d = s(18);
-        let mut rx = ctx.w - ctx.pad_x;
-        let cy = (y + row_h / 2) as f32;
-        for (cmd, apref) in [
-            (CMD_ACCENT_ROSE, AccentPref::Rose),
-            (CMD_ACCENT_ORANGE, AccentPref::Orange),
-            (CMD_ACCENT_GREEN, AccentPref::Green),
-            (CMD_ACCENT_PURPLE, AccentPref::Purple),
-            (CMD_ACCENT_CYAN, AccentPref::Cyan),
-            (CMD_ACCENT_AUTO, AccentPref::Auto),
-        ] {
-            let (sr, sg, sb) = resolve_accent_rgb(apref, theme.light);
-            let pr = RECT {
-                left: rx - d,
-                top: y + (row_h - d) / 2,
-                right: rx,
-                bottom: y + (row_h - d) / 2 + d,
+        if theme.addon {
+            y = ctx.draw_body_text(canvas, y, 46, s_tr.addon_follows_rustyfiles_body, false);
+            let material = state
+                .addon
+                .as_ref()
+                .map_or(crate::addon_look::Material::Solid, |a| a.effective);
+            let material_lbl = match material {
+                crate::addon_look::Material::Solid => s_tr.addon_material_solid,
+                crate::addon_look::Material::Acrylic => s_tr.addon_material_acrylic,
+                crate::addon_look::Material::Mica => s_tr.addon_material_mica,
+                crate::addon_look::Material::MicaAlt => s_tr.addon_material_mica_alt,
+                crate::addon_look::Material::Glass => s_tr.addon_material_glass,
             };
-            let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-            let active = state.config.accent == apref;
-            let hovered = ctx.hover_blend.amount(HoverTarget::SettingItem(idx));
-            let cx = (pr.left + pr.right) as f32 * 0.5;
-            let r = (d as f32) * 0.5 - 2.0;
-            if active {
-                canvas.stroke_circle(cx, cy, r + 2.2, 1.5, theme.text_primary);
-            } else if hovered > 0.05 {
-                canvas.stroke_circle(
-                    cx,
-                    cy,
-                    r + 1.8,
-                    1.2,
-                    blend_color(theme.card_border, theme.text_secondary, hovered),
-                );
-            }
-            canvas.fill_circle(cx, cy, r, rgb(sr, sg, sb));
-            rx = pr.left - s(7);
+            y = ctx.draw_info_value_row(
+                canvas,
+                y,
+                30,
+                s_tr.addon_material_label,
+                material_lbl,
+                true,
+            );
         }
-        y += row_h;
+        if !theme.addon {
+            // Core appearance rows (compact, zero scroll)
+            y = ctx.draw_pill_row(
+                canvas,
+                y,
+                32,
+                s_tr.theme_label,
+                216,
+                false,
+                &[
+                    (
+                        CMD_THEME_OLED,
+                        state.config.theme == ThemePref::Oled,
+                        s_tr.theme_oled,
+                        50,
+                    ),
+                    (
+                        CMD_THEME_LIGHT,
+                        state.config.theme == ThemePref::Light,
+                        s_tr.theme_light,
+                        50,
+                    ),
+                    (
+                        CMD_THEME_DARK,
+                        state.config.theme == ThemePref::Dark,
+                        s_tr.theme_dark,
+                        50,
+                    ),
+                    (
+                        CMD_THEME_AUTO,
+                        state.config.theme == ThemePref::Auto,
+                        s_tr.theme_auto,
+                        50,
+                    ),
+                ],
+                &mut state.setting_hits,
+            );
+
+            // Accent swatches (crisp monochrome/signal dots)
+            ctx.draw_row_divider(canvas, y);
+            let row_h = s(32);
+            SelectObject(canvas.hdc(), ctx.font_row);
+            let mut l_rc = RECT {
+                left: ctx.pad_x,
+                top: y,
+                right: ctx.pad_x + s(120),
+                bottom: y + row_h,
+            };
+            draw_text(
+                canvas.hdc(),
+                s_tr.accent_label,
+                &mut l_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            let d = s(18);
+            let mut rx = ctx.w - ctx.pad_x;
+            let cy = (y + row_h / 2) as f32;
+            for (cmd, apref) in [
+                (CMD_ACCENT_ROSE, AccentPref::Rose),
+                (CMD_ACCENT_ORANGE, AccentPref::Orange),
+                (CMD_ACCENT_GREEN, AccentPref::Green),
+                (CMD_ACCENT_PURPLE, AccentPref::Purple),
+                (CMD_ACCENT_CYAN, AccentPref::Cyan),
+                (CMD_ACCENT_AUTO, AccentPref::Auto),
+            ] {
+                let (sr, sg, sb) = resolve_accent_rgb(apref, theme.light);
+                let pr = RECT {
+                    left: rx - d,
+                    top: y + (row_h - d) / 2,
+                    right: rx,
+                    bottom: y + (row_h - d) / 2 + d,
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                let active = state.config.accent == apref;
+                let hovered = ctx.hover_blend.amount(HoverTarget::SettingItem(idx));
+                let cx = (pr.left + pr.right) as f32 * 0.5;
+                let r = (d as f32) * 0.5 - 2.0;
+                if active {
+                    canvas.stroke_circle(cx, cy, r + 2.2, 1.5, theme.text_primary);
+                } else if hovered > 0.05 {
+                    canvas.stroke_circle(
+                        cx,
+                        cy,
+                        r + 1.8,
+                        1.2,
+                        blend_color(theme.card_border, theme.text_secondary, hovered),
+                    );
+                }
+                canvas.fill_circle(cx, cy, r, rgb(sr, sg, sb));
+                rx = pr.left - s(7);
+            }
+            y += row_h;
+        }
 
         // Taskbar core controls
         canvas.fill_rect(
@@ -915,8 +1160,10 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
             return y;
         }
 
-        y = paint_font_panel(ctx, canvas, state, y);
-        ctx.draw_row_divider(canvas, y);
+        if !theme.addon {
+            y = paint_font_panel(ctx, canvas, state, y);
+            ctx.draw_row_divider(canvas, y);
+        }
         y = ctx.draw_pill_row(
             canvas,
             y,
@@ -1003,16 +1250,18 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
             ],
             &mut state.setting_hits,
         );
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.glass_effect_label,
-            state.config.glass_effect,
-            CMD_TOGGLE_GLASS,
-            true,
-            &mut state.setting_hits,
-        );
+        if !theme.addon {
+            y = ctx.draw_toggle_row(
+                canvas,
+                y,
+                30,
+                s_tr.glass_effect_label,
+                state.config.glass_effect,
+                CMD_TOGGLE_GLASS,
+                true,
+                &mut state.setting_hits,
+            );
+        }
         y = ctx.draw_toggle_row(
             canvas,
             y,
@@ -1589,49 +1838,60 @@ unsafe fn paint_system_general_group<S: Fn(i32) -> i32>(
             &mut state.setting_hits,
         );
         ctx.draw_row_divider(canvas, y);
-        SelectObject(canvas.hdc(), ctx.font_pill);
-        let langs = [
-            (CMD_LANG_AUTO, LangPref::Auto, s_tr.lang_auto_short),
-            (CMD_LANG_TR, LangPref::Tr, "TR"),
-            (CMD_LANG_EN, LangPref::En, "EN"),
-            (CMD_LANG_DE, LangPref::De, "DE"),
-            (CMD_LANG_ES, LangPref::Es, "ES"),
-            (CMD_LANG_FR, LangPref::Fr, "FR"),
-            (CMD_LANG_PT, LangPref::Pt, "PT"),
-            (CMD_LANG_PL, LangPref::Pl, "PL"),
-            (CMD_LANG_RU, LangPref::Ru, "RU"),
-            (CMD_LANG_JA, LangPref::Ja, "JA"),
-            (CMD_LANG_KO, LangPref::Ko, "KO"),
-            (CMD_LANG_ZH, LangPref::Zh, "ZH"),
-        ];
-        let cols = 6i32;
-        let inner_w = (ctx.w - 2 * ctx.pad_x).max(100);
-        let gap = s(4);
-        let pill_w = (inner_w - gap * (cols - 1)) / cols;
-        let pill_h = s(22);
-        for (slot, (cmd, pref, lbl)) in langs.into_iter().enumerate() {
-            let col = slot as i32 % cols;
-            let row = slot as i32 / cols;
-            let lx = ctx.pad_x + col * (pill_w + gap);
-            let ly = y + s(5) + row * s(26);
-            let pr = RECT {
-                left: lx,
-                top: ly,
-                right: lx + pill_w,
-                bottom: ly + pill_h,
-            };
-            let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
-            draw_pill_btn(
+        if ctx.theme.addon {
+            y = ctx.draw_info_block(
                 canvas,
-                &pr,
-                lbl,
-                state.config.language == pref,
-                ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
-                ctx.theme,
-                s,
+                y,
+                58,
+                s_tr.addon_language_title,
+                s_tr.addon_language_body,
+                false,
             );
+        } else {
+            SelectObject(canvas.hdc(), ctx.font_pill);
+            let langs = [
+                (CMD_LANG_AUTO, LangPref::Auto, s_tr.lang_auto_short),
+                (CMD_LANG_TR, LangPref::Tr, "TR"),
+                (CMD_LANG_EN, LangPref::En, "EN"),
+                (CMD_LANG_DE, LangPref::De, "DE"),
+                (CMD_LANG_ES, LangPref::Es, "ES"),
+                (CMD_LANG_FR, LangPref::Fr, "FR"),
+                (CMD_LANG_PT, LangPref::Pt, "PT"),
+                (CMD_LANG_PL, LangPref::Pl, "PL"),
+                (CMD_LANG_RU, LangPref::Ru, "RU"),
+                (CMD_LANG_JA, LangPref::Ja, "JA"),
+                (CMD_LANG_KO, LangPref::Ko, "KO"),
+                (CMD_LANG_ZH, LangPref::Zh, "ZH"),
+            ];
+            let cols = 6i32;
+            let inner_w = (ctx.w - 2 * ctx.pad_x).max(100);
+            let gap = s(4);
+            let pill_w = (inner_w - gap * (cols - 1)) / cols;
+            let pill_h = s(22);
+            for (slot, (cmd, pref, lbl)) in langs.into_iter().enumerate() {
+                let col = slot as i32 % cols;
+                let row = slot as i32 / cols;
+                let lx = ctx.pad_x + col * (pill_w + gap);
+                let ly = y + s(5) + row * s(26);
+                let pr = RECT {
+                    left: lx,
+                    top: ly,
+                    right: lx + pill_w,
+                    bottom: ly + pill_h,
+                };
+                let idx = push_hit(&mut state.setting_hits, pr, cmd, false);
+                draw_pill_btn(
+                    canvas,
+                    &pr,
+                    lbl,
+                    state.config.language == pref,
+                    ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    ctx.theme,
+                    s,
+                );
+            }
+            y += s(58);
         }
-        y += s(58);
         y = ctx.draw_toggle_row(
             canvas,
             y,
@@ -1652,27 +1912,31 @@ unsafe fn paint_system_general_group<S: Fn(i32) -> i32>(
             true,
             &mut state.setting_hits,
         );
-        y = ctx.draw_toggle_row(
-            canvas,
-            y,
-            30,
-            s_tr.auto_update_label,
-            state.config.auto_check_updates,
-            CMD_TOGGLE_AUTO_UPDATE,
-            true,
-            &mut state.setting_hits,
-        );
-        if state.config.auto_check_updates {
+        if ctx.theme.addon {
+            y = ctx.draw_info_line(canvas, y, 30, s_tr.addon_updates_by_rustyfiles, true);
+        } else {
             y = ctx.draw_toggle_row(
                 canvas,
                 y,
                 30,
-                s_tr.auto_install_update_label,
-                state.config.auto_install_updates,
-                CMD_TOGGLE_AUTO_INSTALL,
+                s_tr.auto_update_label,
+                state.config.auto_check_updates,
+                CMD_TOGGLE_AUTO_UPDATE,
                 true,
                 &mut state.setting_hits,
             );
+            if state.config.auto_check_updates {
+                y = ctx.draw_toggle_row(
+                    canvas,
+                    y,
+                    30,
+                    s_tr.auto_install_update_label,
+                    state.config.auto_install_updates,
+                    CMD_TOGGLE_AUTO_INSTALL,
+                    true,
+                    &mut state.setting_hits,
+                );
+            }
         }
         if !state.config.hidden_devices.is_empty() {
             ctx.draw_row_divider(canvas, y);
@@ -1904,37 +2168,39 @@ unsafe fn paint_settings_footer<S: Fn(i32) -> i32>(
             ctx.theme,
             s,
         );
-        if state.installing_update || state.checking_updates {
-            let label = if state.installing_update {
-                ctx.s_tr.menu_installing_update
+        if !ctx.theme.addon {
+            if state.installing_update || state.checking_updates {
+                let label = if state.installing_update {
+                    ctx.s_tr.menu_installing_update
+                } else {
+                    ctx.s_tr.menu_checking_updates
+                };
+                draw_pill_btn(canvas, &upd_btn, label, false, 0.0, ctx.theme, s);
+            } else if let Some(ref info) = state.available_update {
+                let lbl = format!("{} ({})", ctx.s_tr.menu_update_available, info.tag);
+                let idx = push_hit(&mut state.setting_hits, upd_btn, CMD_OPEN_UPDATE, false);
+                draw_pill_btn(
+                    canvas,
+                    &upd_btn,
+                    &lbl,
+                    true,
+                    ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    ctx.theme,
+                    s,
+                );
             } else {
-                ctx.s_tr.menu_checking_updates
-            };
-            draw_pill_btn(canvas, &upd_btn, label, false, 0.0, ctx.theme, s);
-        } else if let Some(ref info) = state.available_update {
-            let lbl = format!("{} ({})", ctx.s_tr.menu_update_available, info.tag);
-            let idx = push_hit(&mut state.setting_hits, upd_btn, CMD_OPEN_UPDATE, false);
-            draw_pill_btn(
-                canvas,
-                &upd_btn,
-                &lbl,
-                true,
-                ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
-                ctx.theme,
-                s,
-            );
-        } else {
-            let lbl = ctx.s_tr.menu_check_updates;
-            let idx = push_hit(&mut state.setting_hits, upd_btn, CMD_CHECK_UPDATES, false);
-            draw_pill_btn(
-                canvas,
-                &upd_btn,
-                lbl,
-                false,
-                ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
-                ctx.theme,
-                s,
-            );
+                let lbl = ctx.s_tr.menu_check_updates;
+                let idx = push_hit(&mut state.setting_hits, upd_btn, CMD_CHECK_UPDATES, false);
+                draw_pill_btn(
+                    canvas,
+                    &upd_btn,
+                    lbl,
+                    false,
+                    ctx.hover_blend.amount(HoverTarget::SettingItem(idx)),
+                    ctx.theme,
+                    s,
+                );
+            }
         }
     }
 }
