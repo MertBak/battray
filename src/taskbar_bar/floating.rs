@@ -540,4 +540,17 @@ mod tests {
         assert!(DropTarget::Taskbar(1).apply(&mut cfg));
         assert_eq!(cfg.taskbar_monitor, 1);
     }
+
+    #[test]
+    fn reassert_zorder_does_not_panic_while_floating() {
+        let mut bar = TaskbarWidget::new_for_monitor(null_mut(), false, 0, None, false).unwrap();
+        {
+            let mut st = unsafe { (*bar.state).borrow_mut() };
+            st.floating.center = Some((100, 100));
+            st.floating.show_over_fullscreen = true;
+        }
+        // Previously panicked with RefCell BorrowMutError because `if let` kept the
+        // temporary `Ref<BarState>` alive across the inner `borrow_mut()`.
+        bar.reassert_zorder();
+    }
 }

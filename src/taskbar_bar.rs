@@ -709,16 +709,31 @@ impl TaskbarWidget {
 
     /// Ultra-fast Z-order guard triggered immediately by WinEvent hook.
     pub fn reassert_zorder(&mut self) {
-        if self.dragging() {
+        if self.dragging() || !self.is_alive() {
             return;
         }
-        if let Some((x, y)) = unsafe { (*self.state).borrow() }.floating.center {
+        let center = unsafe { (*self.state).borrow() }.floating.center;
+        if let Some((x, y)) = center {
             let mut st = unsafe { (*self.state).borrow_mut() };
-            if st.enabled
-                && floating::place(self.hwnd, &mut st, POINT { x, y }, None, false).is_none()
-            {
-                drop(st);
-                self.hide_single();
+            if st.enabled {
+                let show_over_fullscreen = st.floating.show_over_fullscreen;
+                if floating::place(self.hwnd, &mut st, POINT { x, y }, None, false).is_none() {
+                    drop(st);
+                    self.hide_single();
+                } else if show_over_fullscreen {
+                    drop(st);
+                    unsafe {
+                        SetWindowPos(
+                            self.hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                        );
+                    }
+                }
             }
             return;
         }

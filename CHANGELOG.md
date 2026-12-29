@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.32.2] - 2026-12-29
+
+### Fixed
+- **Floating Widget Fullscreen/Focus Crash (#81):** Fixed a `RefCell` double-borrow abort in `TaskbarWidget::reassert_zorder` (regression from `v2.31.1`) where the temporary `Ref<BarState>` in `if let` stayed alive across the inner `borrow_mut()`, crashing BatTray as soon as a fullscreen app or foreground window change fired `WM_APP_BAR_ZORDER` while floating. Also re-asserts `HWND_TOPMOST` when **Show floating widget over fullscreen apps** is enabled and guards against destroyed windows. Thanks to `@RadChild`.
+
 ## [2.32.1] - 2026-12-29
 
 ### Fixed
