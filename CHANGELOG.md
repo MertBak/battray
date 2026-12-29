@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.32.3] - 2026-12-29
+
+### Added
+- **HyperX Cloud III Wireless Alternate Receivers (`03F0:0FCC`, `03F0:0C9D`) (#82):** Added `03F0:0FCC` (hardware-reported `UP=0xFF13 U=0x0001`, 62-byte HID) and `03F0:0C9D` alongside `03F0:05B7` for the HyperX Cloud III Wireless, added charging-state parsing for both `0x8A` payload layouts (`body[2]` and `body[4]`), and added raw hex protocol diagnostics for `0x89`/`0x8A`. Thanks to `@thredd0r`.
+
 ## [2.32.2] - 2026-12-29
 
 ### Fixed

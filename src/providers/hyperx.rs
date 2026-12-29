@@ -14,7 +14,7 @@ enum HyperXProto {
     CloudStinger2Wireless,
     /// HyperX Cloud Alpha Wireless (HP 03F0:098D)
     CloudAlphaWireless,
-    /// HyperX Cloud III Wireless (HP 03F0:05B7, usage_page 0xFF13/0xFF90, cmd [0x66, 0x89])
+    /// HyperX Cloud III Wireless (HP 03F0:05B7 / 03F0:0FCC / 03F0:0C9D, usage_page 0xFF13/0xFF90, cmd [0x66, 0x89])
     Cloud3Wireless,
     /// HyperX Cloud III S Wireless (HP 03F0:02CC / 03F0:06BE, usage_page 0x01C0)
     Cloud3SWireless,
@@ -65,6 +65,18 @@ const KNOWN_HYPERX: &[HyperXSpec] = &[
     HyperXSpec {
         vid: HP_HYPERX_VID,
         pid: 0x05B7,
+        name: "HyperX Cloud III Wireless",
+        proto: HyperXProto::Cloud3Wireless,
+    },
+    HyperXSpec {
+        vid: HP_HYPERX_VID,
+        pid: 0x0FCC,
+        name: "HyperX Cloud III Wireless",
+        proto: HyperXProto::Cloud3Wireless,
+    },
+    HyperXSpec {
+        vid: HP_HYPERX_VID,
+        pid: 0x0C9D,
         name: "HyperX Cloud III Wireless",
         proto: HyperXProto::Cloud3Wireless,
     },
@@ -311,6 +323,10 @@ fn poll_cloud_alpha(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> 
     Some((Some(pct), status))
 }
 
+fn cloud3_collection(dev: &HidDeviceEntry) -> bool {
+    dev.usage_page >= 0xFF00 && dev.output_len >= 52 && dev.input_len >= 10
+}
+
 fn parse_cloud3_reply(resp: &[u8], expected_sub: u8) -> Option<&[u8]> {
     let body = if resp.len() >= 6 && resp[0] == 0x00 && resp[1] == 0x66 {
         &resp[1..]
@@ -326,22 +342,63 @@ fn parse_cloud3_reply(resp: &[u8], expected_sub: u8) -> Option<&[u8]> {
     }
 }
 
-fn cloud3_query(handle: &HidHandle, out_len: usize, in_len: usize, sub: u8) -> Option<Vec<u8>> {
+fn parse_cloud3_charging(body: &[u8]) -> ChargeStatus {
+    match body.get(2).copied().unwrap_or(0) {
+        1 => ChargeStatus::Charging,
+        2 => ChargeStatus::Full,
+        0 => match body.get(4).copied().unwrap_or(0) {
+            1 => ChargeStatus::Charging,
+            2 => ChargeStatus::Full,
+            _ => ChargeStatus::Discharging,
+        },
+        _ => ChargeStatus::Discharging,
+    }
+}
+
+fn format_hex_prefix(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn cloud3_query(
+    handle: &HidHandle,
+    dev_path: &[u16],
+    out_len: usize,
+    in_len: usize,
+    sub: u8,
+) -> Option<Vec<u8>> {
     let mut req = vec![0u8; out_len.max(52)];
     req[0] = 0x66;
     req[1] = sub;
     if !handle.write_overlapped(&req, 250) {
+        crate::diagnostics::protocol_result(dev_path, || {
+            format!("Cloud3 0x{sub:02X}: write failed")
+        });
         return None;
     }
     let mut resp = vec![0u8; in_len.max(20)];
+    let mut last_hex = None;
     for _ in 0..4 {
         let Some(n) = handle.read_overlapped(&mut resp, 300) else {
             break;
         };
-        if let Some(body) = parse_cloud3_reply(&resp[..n], sub) {
+        let slice = &resp[..n];
+        last_hex = Some(format_hex_prefix(slice));
+        if let Some(body) = parse_cloud3_reply(slice, sub) {
+            crate::diagnostics::protocol_result(dev_path, || {
+                format!("Cloud3 0x{sub:02X}: {}", format_hex_prefix(body))
+            });
             return Some(body.to_vec());
         }
     }
+    crate::diagnostics::protocol_result(dev_path, || match last_hex {
+        Some(ref hex) => format!("Cloud3 0x{sub:02X}: unmatched ({hex})"),
+        None => format!("Cloud3 0x{sub:02X}: timeout"),
+    });
     None
 }
 
@@ -351,22 +408,17 @@ fn poll_cloud3(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
 
     let out_len = dev.output_len as usize;
     let in_len = dev.input_len as usize;
-    let batt = cloud3_query(&handle, out_len, in_len, 0x89)?;
+    let batt = cloud3_query(&handle, &dev.path, out_len, in_len, 0x89)?;
     let pct = batt[4];
     if pct == 0 || pct > 100 {
         return Some((None, ChargeStatus::Sleeping));
     }
-    let charging = cloud3_query(&handle, out_len, in_len, 0x8A)
-        .and_then(|b| b.get(4).copied())
-        .is_some_and(|v| v == 0x01);
-    let status = if charging {
-        if pct >= 100 {
-            ChargeStatus::Full
-        } else {
-            ChargeStatus::Charging
-        }
-    } else {
-        ChargeStatus::Discharging
+    let status = match cloud3_query(&handle, &dev.path, out_len, in_len, 0x8A) {
+        Some(b) => match parse_cloud3_charging(&b) {
+            ChargeStatus::Charging if pct >= 100 => ChargeStatus::Full,
+            other => other,
+        },
+        None => ChargeStatus::Discharging,
     };
     Some((Some(pct), status))
 }
@@ -762,7 +814,7 @@ pub fn poll_hyperx(
                 }
             }
             HyperXProto::Cloud3Wireless => {
-                if dev.usage_page < 0xFF00 || dev.output_len < 52 || dev.input_len < 10 {
+                if !cloud3_collection(dev) {
                     continue;
                 }
             }
@@ -1201,6 +1253,65 @@ mod tests {
         assert_eq!(
             read_cloud3s_battery(|_| None),
             Some((None, ChargeStatus::Unknown))
+        );
+    }
+
+    #[test]
+    fn cloud3_wireless_pids_match_ff13_collection() {
+        for pid in [0x05B7, 0x0FCC, 0x0C9D] {
+            assert!(
+                KNOWN_HYPERX.iter().any(|s| s.vid == HP_HYPERX_VID
+                    && s.pid == pid
+                    && matches!(s.proto, HyperXProto::Cloud3Wireless)),
+                "missing Cloud III Wireless PID 0x{pid:04X}"
+            );
+        }
+        let dev = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: "mi_03&col01".into(),
+            vid: HP_HYPERX_VID,
+            pid: 0x0FCC,
+            usage_page: 0xFF13,
+            usage: 0x0001,
+            input_len: 62,
+            output_len: 62,
+            feature_len: 0,
+            product: "HyperX Cloud III Wireless".into(),
+            container_id: None,
+        };
+        assert!(cloud3_collection(&dev));
+        for (page, usage, size) in [(0x000B, 0x0005, 2), (0x000C, 0x0001, 2)] {
+            assert!(!cloud3_collection(&HidDeviceEntry {
+                usage_page: page,
+                usage,
+                input_len: size,
+                output_len: if page == 0x000B { size } else { 0 },
+                ..dev.clone()
+            }));
+        }
+    }
+
+    #[test]
+    fn parse_cloud3_charging_handles_both_byte_offsets() {
+        assert_eq!(
+            parse_cloud3_charging(&[0x66, 0x8A, 0, 0, 0]),
+            ChargeStatus::Discharging
+        );
+        assert_eq!(
+            parse_cloud3_charging(&[0x66, 0x8A, 1, 0, 0]),
+            ChargeStatus::Charging
+        );
+        assert_eq!(
+            parse_cloud3_charging(&[0x66, 0x8A, 2, 0, 0]),
+            ChargeStatus::Full
+        );
+        assert_eq!(
+            parse_cloud3_charging(&[0x66, 0x8A, 0, 0, 1]),
+            ChargeStatus::Charging
+        );
+        assert_eq!(
+            parse_cloud3_charging(&[0x66, 0x8A, 0, 0, 2]),
+            ChargeStatus::Full
         );
     }
 }
