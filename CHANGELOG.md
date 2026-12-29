@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.32.1] - 2026-12-29
+
+### Fixed
+- **Korean Localization & Context Menu Window Title (#79):** Clarified Korean charging ETA (`완충까지`), critical battery (`배터리 매우 부족`), battery trend wear (`경미한 열화` / `심한 열화`), and taskbar pill background (`작업 표시줄 둥근 배경`) labels, and localized the native context menu window/accessibility title (`context_menu_title`) across all 11 languages. Thanks to `@scarlel96-design`.
+
 ## [2.32.0] - 2026-12-29
 
 Thanks to `@thebefast6239` (#78).
