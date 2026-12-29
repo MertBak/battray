@@ -3,7 +3,9 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
-## [Unreleased]
+## [2.32.0] - 2026-12-29
+
+Thanks to `@thebefast6239` (#78).
 
 ### Added
 - **RustyFiles Add-on Mode (`src/addon_look.rs`):** BatTray now follows RustyFiles when installed from the RustyFiles Add-on store. Detection uses the real RustyFiles install layout - `<add-ons folder>\battray\<version|current>\battray.exe` with `<add-ons folder>\battray\installed.json` (`rustyfiles-addons` or portable `addons` root), or `RUSTYFILES_LOOK` pointing at `<add-ons folder>\look.json` in that layout. An explicit `RUSTYFILES_LOOK` naming any parseable v1 `look.json` is a separate opt-in fallback for testing outside the layout (it never enables autostart re-pointing). A parseable receipt naming another exe or an invalid version is rejected; a missing/corrupt receipt is tolerated only while `look.json` exists. RustyFiles has no `lock.json`; `installed.json` and `look.json` are the markers. Add-on mode follows `look.json` v1 live (~500 ms timer, 400 ms minimum poll interval): theme (`light` / `dark` / `black`), 15 semantic colors with alpha, accent, font, `text_percent` (75-125%, scales the flyout, context menu, and rename dialog; the taskbar widget keeps its size and only its font face follows the look), language (English fallback), material (`solid`, `mica`, `mica_alt`, `acrylic`, `glass`), and HyperGlass values (`frost`, `tint`, `refraction`, `saturation`, `surface`). A missing, corrupt, or future-version file keeps the last valid look; an absent `theme` follows Windows light/dark changes and transient read failures retry. `--theme` and `--lang` are accepted as startup fallbacks and unknown arguments are ignored. Standalone, installer, Scoop, and portable copies outside the layout need the explicit env opt-in and otherwise keep the original interface.
