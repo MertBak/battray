@@ -420,7 +420,11 @@ impl DevicePoller {
         }
         let mut devices = Vec::new();
         // Specific HID hardware providers first (richer telemetry: charging state, DualSense BT report, etc.)
-        self.viper_v3_pro.retain_blackshark(&hid_devices);
+        if disabled_providers.contains("razer") {
+            self.viper_v3_pro.retain_blackshark(&[]);
+        } else {
+            self.viper_v3_pro.retain_blackshark(&hid_devices);
+        }
         if !disabled_providers.contains("razer") {
             devices.extend(poll_provider("Razer", || {
                 razer::poll_razer(&hid_devices, &mut self.viper_v3_pro, &self.watchers)

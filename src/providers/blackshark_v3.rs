@@ -212,7 +212,9 @@ impl Readers {
                     {
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(25));
+                    if !crate::hid_util::sleep_for_poll(25) {
+                        break;
+                    }
                 }
                 reader
             });

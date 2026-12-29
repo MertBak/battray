@@ -3,6 +3,14 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.31.3] - 2026-12-29
+
+### Added
+- **Razer BlackShark V3 Wireless Headset (`1532:057A`) (#77):** Added receiver-only battery, charging, and connection telemetry on `FF14:0001` (bounded initialization followed by event listening, released when removed or when the Razer provider is disabled, and using cancellable `sleep_for_poll`). Verified on hardware without Synapse. Thanks to `@iGeTT`.
+
+### Fixed
+- **Logitech G733 Variant `046D:0AFE` (#75, #76):** Added `0x0AFE` to the legacy HID++ direct-voltage headset query table (`0x08` / `0x0A`) and extracted unit-tested helpers for PID mapping and voltage reply decoding. Verified on hardware (`0x0EF0` = 3824 mV, ~52%, Discharging). Thanks to `@roninwuajkja`.
+
 ## [2.31.2] - 2026-12-28
 
 ### Added
