@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 use crate::hid_util::{HidDeviceEntry, HidHandle, physical_id_hash};
 use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 
+#[path = "blackshark_v3.rs"]
+mod blackshark_v3;
 const RAZER_VID: u16 = 0x1532;
 const VIPER_V3_PRO_USB: u16 = 0x00C0;
 const VIPER_V3_PRO_RECEIVER: u16 = 0x00C1;
@@ -1140,9 +1142,14 @@ struct ViperSerial {
 pub(super) struct ViperV3ProIdentity {
     serials: HashMap<String, ViperSerial>,
     non_battery_keys: HashSet<String>,
+    blackshark_v3: blackshark_v3::Readers,
 }
 
 impl ViperV3ProIdentity {
+    pub(super) fn retain_blackshark(&mut self, devices: &[HidDeviceEntry]) {
+        self.blackshark_v3.retain(devices);
+    }
+
     pub(super) fn retain_connected(&mut self, devices: &[HidDeviceEntry]) {
         let present = devices
             .iter()
@@ -1261,6 +1268,13 @@ pub(super) fn poll_razer(
 
     for dev in hid_devices {
         if dev.vid != RAZER_VID || resolved.contains(dev.physical_key()) {
+            continue;
+        }
+        if blackshark_v3::matches_device(dev) {
+            if let Some(device) = viper.blackshark_v3.poll(dev) {
+                resolved.insert(dev.physical_key());
+                out.push(device);
+            }
             continue;
         }
         if matches!(dev.pid, BLACKSHARK_V3_X_RECEIVER | BLACKSHARK_V3_X_USB) {
