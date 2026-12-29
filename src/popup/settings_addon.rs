@@ -626,6 +626,77 @@ impl<S: Fn(i32) -> i32> AddonCtx<'_, S> {
         y + h
     }
 
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn info_card_toggle(
+        &self,
+        canvas: &mut PopupCanvas<'_>,
+        y: i32,
+        title: &str,
+        body: &str,
+        is_on: bool,
+        cmd: u32,
+        hits: &mut Vec<HitBox>,
+    ) -> i32 {
+        let s = self.s;
+        let theme = self.theme;
+        let h = s(ROW_INFO);
+        self.card(canvas, y, y + h);
+        let hit_rc = RECT {
+            left: s(8),
+            top: y,
+            right: self.w - s(8),
+            bottom: y + h,
+        };
+        let idx = push_addon_hit(hits, hit_rc, cmd, false);
+        let hov = self.hover_blend.amount(HoverTarget::SettingItem(idx));
+        let sw_rc = RECT {
+            left: self.w - s(56),
+            top: y + s(9),
+            right: self.w - s(16),
+            bottom: y + s(29),
+        };
+        draw_fluent_toggle(canvas, &sw_rc, is_on, hov, theme, s);
+        draw_chrome_icon(
+            canvas,
+            (s(16) + s(8)) as f32,
+            (y + s(12) + s(8)) as f32,
+            s(135) as f32 / 100.0,
+            ChromeIcon::Info,
+            theme.text_secondary,
+        );
+        unsafe {
+            SelectObject(canvas.hdc(), self.font_pill);
+            let mut t_rc = RECT {
+                left: s(38),
+                top: y + s(10),
+                right: self.w - s(64),
+                bottom: y + s(26),
+            };
+            draw_text(
+                canvas.hdc(),
+                title,
+                &mut t_rc,
+                theme.text_primary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            SelectObject(canvas.hdc(), self.font_caption);
+            let mut b_rc = RECT {
+                left: s(38),
+                top: y + s(28),
+                right: self.w - s(16),
+                bottom: y + s(62),
+            };
+            draw_text(
+                canvas.hdc(),
+                body,
+                &mut b_rc,
+                theme.text_secondary,
+                DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX,
+            );
+        }
+        y + h
+    }
+
     unsafe fn caption_row(
         &self,
         canvas: &mut PopupCanvas<'_>,
@@ -1199,13 +1270,17 @@ unsafe fn paint_appearance_addon<S: Fn(i32) -> i32>(
     let s_tr = ctx.s_tr;
     let theme = ctx.theme;
 
-    // Card 1: follows RustyFiles note.
+    // Card 1: follows RustyFiles note + one-click opt-out switch.
+    let follow_on = state.config.follow_rustyfiles_look;
     y = unsafe {
-        ctx.info_card(
+        ctx.info_card_toggle(
             canvas,
             y,
             s_tr.addon_follows_rustyfiles,
             s_tr.addon_follows_rustyfiles_body,
+            follow_on,
+            CMD_TOGGLE_ADDON_LOOK,
+            &mut state.setting_hits,
         )
     };
     y += (ctx.s)(CARD_GAP);
@@ -2231,6 +2306,7 @@ mod tests {
         let cmds: Vec<u32> = state.setting_hits.iter().map(|h| h.cmd_id).collect();
         for expected in [
             CMD_TOGGLE_BAR,
+            CMD_TOGGLE_ADDON_LOOK,
             CMD_STYLE_FULL,
             CMD_TOGGLE_THIN_RING,
             CMD_SCALE_NORMAL,

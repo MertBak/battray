@@ -152,10 +152,125 @@ impl ThemeColors {
     }
 }
 
+fn over_transparent(top: Rgba, bottom: Rgba) -> (u8, u8, u8, u8) {
+    let ta = f32::from(top.a) / 255.0;
+    let ba = f32::from(bottom.a) / 255.0;
+    let out_a = (ta + ba * (1.0 - ta)).clamp(0.0, 1.0);
+    if out_a <= 0.0 {
+        return (0, 0, 0, 0);
+    }
+    let mix = |t: u8, b: u8| {
+        ((f32::from(t) * ta + f32::from(b) * ba * (1.0 - ta)) / out_a)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    (
+        mix(top.r, bottom.r),
+        mix(top.g, bottom.g),
+        mix(top.b, bottom.b),
+        (out_a * 255.0).round() as u8,
+    )
+}
+
+/// Palette used by the taskbar widget and its hover tooltip in add-on mode.
+#[derive(Clone, Copy)]
+pub(crate) struct TaskbarTheme {
+    pub light: bool,
+    pub capsule: (u8, u8, u8, u8),
+    pub capsule_hover: (u8, u8, u8, u8),
+    pub border: (u8, u8, u8, u8),
+    pub border_hover: (u8, u8, u8, u8),
+    pub text: (u8, u8, u8),
+    pub text_muted: (u8, u8, u8),
+    pub danger: (u8, u8, u8),
+    pub track: (u8, u8, u8, u8),
+    pub tooltip_bg: (u8, u8, u8, u8),
+    pub tooltip_border: (u8, u8, u8, u8),
+    pub tooltip_text: (u8, u8, u8),
+    pub tooltip_secondary: (u8, u8, u8),
+    meter: ThemeColors,
+    tooltip_meter: ThemeColors,
+}
+
+impl TaskbarTheme {
+    pub(crate) fn for_look(look: &Look) -> Self {
+        let glass = look.material == Material::Glass && !look.is_black();
+        let effective = if glass {
+            look.over_glass()
+        } else {
+            look.clone()
+        };
+        let ground = solid_ground(look);
+        let bare_ground = if look.is_black() {
+            (0, 0, 0)
+        } else if look.dark() {
+            (0x20, 0x20, 0x20)
+        } else {
+            (0xF3, 0xF3, 0xF3)
+        };
+        let text = effective.colors.text.over(ground);
+        let text_muted = effective.colors.text_tertiary.over(ground);
+        let danger = effective.colors.danger.over(ground);
+        let card = look.colors.card.over(bare_ground);
+        let tooltip_text = look.colors.text.over(card);
+        let tooltip_secondary = look.colors.text_secondary.over(card);
+        let tooltip_border = look.colors.border.over(card);
+        let capsule = over_transparent(effective.colors.content, effective.colors.window);
+        let capsule_rgba = Rgba::new(capsule.0, capsule.1, capsule.2, capsule.3);
+        let capsule_hover = over_transparent(look.colors.hover, capsule_rgba);
+        let border = look.colors.border;
+        let track = if look.dark() {
+            Rgba::new(0xFF, 0xFF, 0xFF, 0x29)
+        } else {
+            Rgba::new(0x00, 0x00, 0x00, 0x29)
+        };
+        Self {
+            light: !look.dark(),
+            capsule,
+            capsule_hover,
+            border: (border.r, border.g, border.b, border.a.max(28)),
+            border_hover: (border.r, border.g, border.b, border.a.max(52)),
+            text,
+            text_muted,
+            danger,
+            track: (track.r, track.g, track.b, track.a),
+            tooltip_bg: (card.0, card.1, card.2, 252),
+            tooltip_border: (tooltip_border.0, tooltip_border.1, tooltip_border.2, 240),
+            tooltip_text,
+            tooltip_secondary,
+            meter: ThemeColors::for_addon_look(look, PaletteBase::Solid, glass),
+            tooltip_meter: ThemeColors::for_addon_card(look),
+        }
+    }
+
+    pub(crate) fn meter_rgb(
+        &self,
+        percent: Option<u8>,
+        status: ChargeStatus,
+        red_pct: u8,
+        yellow_pct: u8,
+    ) -> (u8, u8, u8) {
+        channels(self.meter.meter_color(percent, status, red_pct, yellow_pct))
+    }
+
+    pub(crate) fn tooltip_meter_rgb(
+        &self,
+        percent: Option<u8>,
+        status: ChargeStatus,
+        red_pct: u8,
+        yellow_pct: u8,
+    ) -> (u8, u8, u8) {
+        channels(
+            self.tooltip_meter
+                .meter_color(percent, status, red_pct, yellow_pct),
+        )
+    }
+}
+
 /// Theme palette for menus and dialogs: follows `look.json` in add-on mode,
 /// otherwise the user's BatTray theme.
 pub(crate) fn for_surface(pref: ThemePref, accent: crate::config::AccentPref) -> ThemeColors {
-    if crate::addon_look::is_addon() {
+    if crate::addon_look::follows_look() {
         let (look, _) = crate::addon_look::current();
         ThemeColors::for_addon_card(&look)
     } else {

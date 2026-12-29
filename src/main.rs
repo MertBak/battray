@@ -820,7 +820,9 @@ fn main() {
     };
 
     let wait_update = args.iter().any(|a| a == "--wait-update");
-    if !args.is_empty() && !wait_update {
+    let wait_restart = args.iter().any(|a| a == "--wait-restart");
+    let wait_instance = wait_update || wait_restart;
+    if !args.is_empty() && !wait_instance {
         let mut handled_cli = false;
         let has_probe = args.iter().any(|a| a == "--probe");
         let has_json = args.iter().any(|a| a == "--json");
@@ -875,7 +877,7 @@ fn main() {
     // Ensure single running instance (retry up to 15s when relaunched via --wait-update)
     let mutex_name = to_wide("Local\\BatTray_SingleInstance_Mutex_v1");
     let mut hmutex = null_mut();
-    let max_attempts = if wait_update { 60 } else { 1 };
+    let max_attempts = if wait_instance { 60 } else { 1 };
     for attempt in 0..max_attempts {
         let candidate = unsafe { CreateMutexW(null(), 1, mutex_name.as_ptr()) };
         if candidate.is_null() {
@@ -921,6 +923,7 @@ fn main() {
             return;
         }
     };
+    addon_look::set_follow_look(config.follow_rustyfiles_look);
     let was_initialized = config.autostart_initialized;
     // RustyFiles add-ons must not add themselves to Windows startup unless the
     // user turns that on explicitly (docs/addons.md rule 4). If the user
@@ -935,7 +938,7 @@ fn main() {
     } else {
         ensure_default_autostart(&mut config);
     }
-    if addon_mode {
+    if addon_look::follows_look() {
         set_lang_pref(addon_look::addon_language());
     } else {
         set_lang_pref(config.language);
@@ -1457,7 +1460,7 @@ fn dispatch_host_message(
                     bar.reassert_zorder();
                 }
             } else if wparam == TIMER_BAR_ANCHOR {
-                if addon_look::is_addon() && addon_look::poll(false) {
+                if addon_look::follows_look() && addon_look::poll(false) {
                     set_lang_pref(addon_look::addon_language());
                     app.apply_latest_to_ui();
                 }

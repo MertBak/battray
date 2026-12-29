@@ -32,12 +32,12 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWCP_ROUND, DwmFlush, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    ANTIALIASED_QUALITY, BeginPaint, BitBlt, CLEARTYPE_QUALITY, DT_CENTER, DT_EDITCONTROL,
-    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
-    DeleteObject, DrawTextW, EndPaint, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, GetMonitorInfoW,
-    GetTextExtentPoint32W, HDC, IntersectClipRect, InvalidateRect, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromPoint, MonitorFromRect, MonitorFromWindow, PAINTSTRUCT, RestoreDC,
-    SRCCOPY, SaveDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BeginPaint, BitBlt, CLEARTYPE_QUALITY, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject, DrawTextW,
+    EndPaint, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, GetMonitorInfoW, GetTextExtentPoint32W, HDC,
+    IntersectClipRect, InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    MonitorFromRect, MonitorFromWindow, PAINTSTRUCT, RestoreDC, SRCCOPY, SaveDC, SelectObject,
+    SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -82,10 +82,10 @@ use crate::tray::{
     CMD_REPORT_SELECTED_DEVICE, CMD_SCALE_LARGE, CMD_SCALE_NORMAL, CMD_SCALE_SMALL,
     CMD_SPACING_NORMAL, CMD_SPACING_TIGHT, CMD_SPACING_WIDE, CMD_STYLE_BAR, CMD_STYLE_COMPACT,
     CMD_STYLE_FULL, CMD_STYLE_PERCENT, CMD_STYLE_RING, CMD_STYLE_STACKED, CMD_TEST_NOTIFY,
-    CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_AUTO_INSTALL,
-    CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR, CMD_TOGGLE_BAR_PILL,
-    CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON,
-    CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
+    CMD_THEME_AUTO, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_THEME_OLED, CMD_TOGGLE_ADDON_LOOK,
+    CMD_TOGGLE_AUTO_INSTALL, CMD_TOGGLE_AUTO_UPDATE, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_BAR,
+    CMD_TOGGLE_BAR_PILL, CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_CONNECT_NOTIFY,
+    CMD_TOGGLE_EXPORT_JSON, CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
     CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
     CMD_TOGGLE_NOTIFY, CMD_TOGGLE_ONLY_LOW_CHARGING_BAR, CMD_TOGGLE_PROBE_UNKNOWN,
     CMD_TOGGLE_PROVIDER_BASE, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND,
@@ -975,7 +975,7 @@ impl PopupWindow {
             };
             RegisterClassW(&wc);
 
-            let addon_mode = addon_look::is_addon();
+            let addon_mode = addon_look::follows_look();
             // RustyFiles/GPUI popup recipe: WS_CAPTION keeps DWM willing to
             // draw Mica/Acrylic backdrops; WM_NCCALCSIZE collapses the caption
             // so the window stays borderless.
@@ -1473,6 +1473,9 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
                 if !floating {
                     h += s(32); // offset
                 }
+            }
+            if crate::addon_look::is_addon() {
+                h += s(30); // follow RustyFiles look opt-out switch
             }
             h
         }
@@ -2485,31 +2488,10 @@ pub(crate) fn ui_font_face(theme: &ThemeColors, configured: &str) -> String {
     if theme.addon {
         let (look, _) = addon_look::current();
         look.font
+            .map(|face| crate::font::resolve_available(&face))
             .unwrap_or_else(|| crate::font::DEFAULT_FACE.to_owned())
     } else {
         crate::rustyfiles_sync::effective_ui_font(configured, !theme.light)
-    }
-}
-
-thread_local! {
-    /// Dual-pass translucent views recover one alpha per pixel from the two
-    /// ground passes; ClearType's per-channel subpixel coverage would break
-    /// that, so those passes render grayscale-antialiased text instead.
-    static GRAYSCALE_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-struct GrayscaleTextGuard(bool);
-
-impl GrayscaleTextGuard {
-    fn enter() -> Self {
-        let previous = GRAYSCALE_TEXT.with(|flag| flag.replace(true));
-        Self(previous)
-    }
-}
-
-impl Drop for GrayscaleTextGuard {
-    fn drop(&mut self) {
-        GRAYSCALE_TEXT.with(|flag| flag.set(self.0));
     }
 }
 
@@ -2518,12 +2500,7 @@ fn create_ui_font(
     height_px: i32,
     weight: i32,
 ) -> windows_sys::Win32::Graphics::Gdi::HFONT {
-    let quality = if GRAYSCALE_TEXT.with(|flag| flag.get()) {
-        ANTIALIASED_QUALITY
-    } else {
-        CLEARTYPE_QUALITY
-    };
-    crate::font::create(face, height_px, weight, quality as u32)
+    crate::font::create(face, height_px, weight, CLEARTYPE_QUALITY as u32)
 }
 
 unsafe fn draw_text(hdc: HDC, text: &str, rect: &mut RECT, color: COLORREF, flags: u32) {
@@ -3032,10 +3009,8 @@ fn paint_addon_popup(
             restore_paint_clock(frozen);
             return;
         };
-        let _grayscale = GrayscaleTextGuard::enter();
         paint_popup_into(&mut surface_a, w, h, s, &black, state);
         paint_popup_into(&mut surface_b, w, h, s, &white, state);
-        drop(_grayscale);
         restore_paint_clock(frozen);
         combine_ground_passes(surface_a.pixels(), surface_b.pixels(), &mut state.paint_buf);
         present_addon_buffer(hwnd, state, w, h, opacity);

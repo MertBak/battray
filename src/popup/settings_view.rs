@@ -639,6 +639,18 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
     let s_tr = ctx.s_tr;
     let theme = ctx.theme;
     unsafe {
+        if crate::addon_look::is_addon() {
+            y = ctx.draw_toggle_row(
+                canvas,
+                y,
+                30,
+                s_tr.addon_follows_rustyfiles,
+                state.config.follow_rustyfiles_look,
+                crate::tray::CMD_TOGGLE_ADDON_LOOK,
+                false,
+                &mut state.setting_hits,
+            );
+        }
         // Core appearance rows (compact, zero scroll)
         y = ctx.draw_pill_row(
             canvas,

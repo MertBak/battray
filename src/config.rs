@@ -360,6 +360,8 @@ pub struct AppConfig {
     pub last_update_check_unix: u64,
     pub autostart_initialized: bool,
     pub language: LangPref,
+    /// Follow RustyFiles' look.json and style when running as a RustyFiles add-on.
+    pub follow_rustyfiles_look: bool,
     pub pinned_device_id: Option<String>,
     pub hidden_devices: HashSet<String>,
     pub disabled_providers: HashSet<String>,
@@ -425,6 +427,7 @@ impl Default for AppConfig {
             last_update_check_unix: 0,
             autostart_initialized: false,
             language: LangPref::Auto,
+            follow_rustyfiles_look: true,
             pinned_device_id: None,
             hidden_devices: HashSet::new(),
             disabled_providers: HashSet::new(),
@@ -887,6 +890,9 @@ impl AppConfig {
                 "language" => {
                     cfg.language = LangPref::from_str(v);
                 }
+                "follow_rustyfiles_look" => {
+                    cfg.follow_rustyfiles_look = v == "1" || v.eq_ignore_ascii_case("true");
+                }
                 "pinned_device_id" if !v.is_empty() => {
                     cfg.pinned_device_id = Some(v.to_string());
                 }
@@ -1162,6 +1168,9 @@ impl AppConfig {
             out.push_str("autostart_initialized=1\n");
         }
         out.push_str(&format!("language={}\n", self.language.as_str()));
+        if !self.follow_rustyfiles_look {
+            out.push_str("follow_rustyfiles_look=0\n");
+        }
         if let Some(ref pinned) = self.pinned_device_id {
             out.push_str(&format!("pinned_device_id={}\n", pinned));
         }

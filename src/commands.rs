@@ -600,6 +600,29 @@ impl AppState {
                 }
                 self.apply_latest_to_ui();
             }
+            tray::CMD_TOGGLE_ADDON_LOOK => {
+                let next = !self.config.follow_rustyfiles_look;
+                let Ok(exe) = std::env::current_exe() else {
+                    return;
+                };
+                if std::process::Command::new(exe)
+                    .arg("--wait-restart")
+                    .spawn()
+                    .is_err()
+                {
+                    return;
+                }
+                self.config.follow_rustyfiles_look = next;
+                self.save_config();
+                addon_look::set_follow_look(next);
+                self.exiting = true;
+                if let Some(ref mut bar) = self.bar {
+                    bar.hide();
+                    bar.shutdown_protocol();
+                }
+                self.tray.remove_all();
+                unsafe { PostQuitMessage(0) };
+            }
             CMD_EXIT => unsafe {
                 self.exiting = true;
                 if let Some(ref mut bar) = self.bar {

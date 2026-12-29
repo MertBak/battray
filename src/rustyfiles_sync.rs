@@ -64,10 +64,10 @@ pub fn load_rustyfiles_theme(system_dark: bool) -> Option<RustyFilesTheme> {
 /// user kept BatTray's default face, adopt the active RustyFiles UI font when
 /// valid, or respect the user's own choice.
 pub fn effective_ui_font(configured_face: &str, system_dark: bool) -> String {
-    if crate::addon_look::is_addon() {
+    if crate::addon_look::follows_look() {
         let (look, _) = crate::addon_look::current();
         if let Some(face) = look.font.as_deref().and_then(crate::font::family_name) {
-            return face.to_owned();
+            return crate::font::resolve_available(face);
         }
         return crate::font::DEFAULT_FACE.to_owned();
     }

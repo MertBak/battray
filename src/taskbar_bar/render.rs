@@ -316,6 +316,7 @@ impl Canvas {
         light: bool,
         glass_effect: bool,
         opacity_pct: u8,
+        addon: Option<TaskbarTheme>,
     ) {
         let half_w = (x1 - x0) * 0.5;
         let half_h = (y1 - y0) * 0.5;
@@ -333,7 +334,10 @@ impl Canvas {
             .filter(|rf| (!rf.dark) == light)
             .and_then(|rf| rf.window_bg);
         let op = f32::from(opacity_pct.clamp(50, 100)) / 100.0;
-        let (br, bg, bb, base_a) = if light {
+        let (br, bg, bb, base_a) = if let Some(theme) = addon {
+            let c = theme.capsule;
+            (c.0, c.1, c.2, f32::from(c.3) * op)
+        } else if light {
             let (r, g, b) = rf_bg.unwrap_or((246, 248, 252));
             (
                 r,
@@ -360,11 +364,15 @@ impl Canvas {
             let fy = py as f32 + 0.5;
             let rel_y = ((fy - y0) / height).clamp(0.0, 1.0);
             let sheen_t = (1.0 - rel_y / 0.45).clamp(0.0, 1.0);
-            let sheen_a = (if light {
-                48.0 * sheen_t
+            let sheen_a = if addon.is_some() {
+                (if light { 16.0 } else { 5.0 }) * sheen_t * op
             } else {
-                18.0 * sheen_t
-            }) * op;
+                (if light {
+                    48.0 * sheen_t
+                } else {
+                    18.0 * sheen_t
+                }) * op
+            };
 
             for px in min_x..=max_x {
                 let fx = px as f32 + 0.5;
@@ -382,7 +390,17 @@ impl Canvas {
 
                 let rim_cov = (1.0 - (sdf + 0.5).abs()).clamp(0.0, 1.0);
                 if rim_cov > 0.004 {
-                    if light {
+                    if let Some(theme) = addon {
+                        let rim_a = f32::from(theme.border.3).max(32.0) * op * rim_cov;
+                        self.blend_px(
+                            px,
+                            py,
+                            theme.border.0,
+                            theme.border.1,
+                            theme.border.2,
+                            rim_a.round().clamp(0.0, 255.0) as u8,
+                        );
+                    } else if light {
                         let top_rim = 140.0 * (1.0 - rel_y).clamp(0.0, 1.0) * op;
                         if top_rim > 1.0 {
                             self.blend_px(px, py, 255, 255, 255, (top_rim * rim_cov).round() as u8);
@@ -778,6 +796,58 @@ fn resolve_chip_palette(
     is_low: bool,
     light: bool,
 ) -> ChipPalette {
+    if let Some(theme) = state.addon_theme {
+        let label = match dev.percent {
+            Some(p) => format_percent(p),
+            None => "-".to_string(),
+        };
+        let inactive = dev.is_inactive();
+        let meter = theme.meter_rgb(
+            dev.percent,
+            dev.status,
+            state.color_red_pct,
+            state.color_yellow_pct,
+        );
+        let bar_rgb = if is_low {
+            theme.danger
+        } else if state.monochrome {
+            theme.text
+        } else {
+            meter
+        };
+        let text_rgb = if is_low {
+            theme.danger
+        } else if inactive {
+            theme.text_muted
+        } else {
+            theme.text
+        };
+        let text_rgba = (
+            text_rgb.0,
+            text_rgb.1,
+            text_rgb.2,
+            if inactive { 210 } else { 255 },
+        );
+        let icon_rgb = if is_low {
+            theme.danger
+        } else if inactive {
+            theme.text_muted
+        } else {
+            theme.text
+        };
+        return ChipPalette {
+            bar_rgb,
+            text_rgba,
+            percent_only_rgba: text_rgba,
+            icon_rgba: (
+                icon_rgb.0,
+                icon_rgb.1,
+                icon_rgb.2,
+                if inactive { 200 } else { 245 },
+            ),
+            label,
+        };
+    }
     let brand = (state.brand_colors && !is_low && !dev.is_inactive())
         .then(|| brand_color_rgb_for_device(&dev.name, &dev.id, light))
         .flatten();
@@ -882,7 +952,9 @@ fn paint_ring_chip_content(
     max_icon_sz: i32,
     light: bool,
 ) {
-    let (tkr, tkg, tkb, tka) = if light {
+    let (tkr, tkg, tkb, tka) = if let Some(theme) = state.addon_theme {
+        theme.track
+    } else if light {
         (0, 0, 0, 44)
     } else {
         (255, 255, 255, 50)
@@ -955,7 +1027,9 @@ fn paint_battery_bar(
     let gap = if total_w >= 26.0 { 1.5 } else { 1.0 };
     let seg_w = ((total_w - gap * (SEGMENTS - 1) as f32) / SEGMENTS as f32).max(1.0);
     let seg_r = ((bar_y1 - bar_y0) * 0.25).clamp(0.5, 1.2);
-    let (tkr, tkg, tkb, tka) = if light {
+    let (tkr, tkg, tkb, tka) = if let Some(theme) = state.addon_theme {
+        theme.track
+    } else if light {
         (0, 0, 0, 38)
     } else {
         (255, 255, 255, 40)
@@ -998,12 +1072,21 @@ fn paint_vertical_battery_cell(
     let nub_w = (w * 0.48).max(3.0);
     let body_y = y + nub_h + 1.0;
     let body_h = (h - nub_h - 1.0).max(6.0);
-    let (or, og, ob, oa) = if light {
+    let (or, og, ob, oa) = if let Some(theme) = state.addon_theme {
+        (
+            theme.text_muted.0,
+            theme.text_muted.1,
+            theme.text_muted.2,
+            110,
+        )
+    } else if light {
         (0, 0, 0, 92)
     } else {
         (255, 255, 255, 110)
     };
-    let (tr, tg, tb, ta) = if light {
+    let (tr, tg, tb, ta) = if let Some(theme) = state.addon_theme {
+        theme.track
+    } else if light {
         (0, 0, 0, 26)
     } else {
         (255, 255, 255, 28)
@@ -1054,12 +1137,21 @@ fn paint_horizontal_battery_cell(
     let nub_w = 2.0f32.min(w * 0.14);
     let nub_h = (h * 0.48).max(3.0);
     let body_w = (w - nub_w - 1.0).max(6.0);
-    let (or, og, ob, oa) = if light {
+    let (or, og, ob, oa) = if let Some(theme) = state.addon_theme {
+        (
+            theme.text_muted.0,
+            theme.text_muted.1,
+            theme.text_muted.2,
+            110,
+        )
+    } else if light {
         (0, 0, 0, 92)
     } else {
         (255, 255, 255, 110)
     };
-    let (tr, tg, tb, ta) = if light {
+    let (tr, tg, tb, ta) = if let Some(theme) = state.addon_theme {
+        theme.track
+    } else if light {
         (0, 0, 0, 26)
     } else {
         (255, 255, 255, 28)
@@ -1170,6 +1262,63 @@ fn draw_chip_bg(
     let is_floating_island =
         layout.metrics.is_floating_island && !layout.metrics.use_unified_capsule;
     if !show_pill_bg && !hovered && !is_low {
+        return;
+    }
+    if let Some(theme) = state.addon_theme {
+        let op = f32::from(state.bar_opacity_pct.clamp(50, 100)) / 100.0;
+        let (fill, border) = if is_low {
+            let fa = if is_critical_pulse {
+                72
+            } else if hovered {
+                52
+            } else {
+                34
+            };
+            let ba = if is_critical_pulse {
+                185
+            } else if hovered {
+                130
+            } else {
+                90
+            };
+            (
+                (theme.danger.0, theme.danger.1, theme.danger.2, fa),
+                (theme.danger.0, theme.danger.1, theme.danger.2, ba),
+            )
+        } else if hovered {
+            (theme.capsule_hover, theme.border_hover)
+        } else {
+            (theme.capsule, theme.border)
+        };
+        let scale = |a: u8| -> u8 {
+            if is_low {
+                a
+            } else {
+                (f32::from(a) * op).round().clamp(0.0, 255.0) as u8
+            }
+        };
+        canvas.fill_rounded_rect(
+            r.left as f32,
+            r.top as f32,
+            r.right as f32,
+            r.bottom as f32,
+            layout.radius,
+            fill.0,
+            fill.1,
+            fill.2,
+            scale(fill.3),
+        );
+        canvas.stroke_rounded_rect(
+            r.left as f32,
+            r.top as f32,
+            r.right as f32,
+            r.bottom as f32,
+            layout.radius,
+            border.0,
+            border.1,
+            border.2,
+            scale(border.3),
+        );
         return;
     }
     let light = layout.light;
@@ -1314,7 +1463,9 @@ fn paint_empty_chip(canvas: &mut Canvas, state: &mut BarState, layout: &BarLayou
         &state.ui_font,
         false,
     );
-    let (tr, tg, tb) = if layout.light {
+    let (tr, tg, tb) = if let Some(theme) = state.addon_theme {
+        theme.text
+    } else if layout.light {
         (45, 45, 55)
     } else {
         (220, 222, 230)
@@ -1375,7 +1526,9 @@ fn paint_vertical_chips(canvas: &mut Canvas, state: &mut BarState, layout: &BarL
             let sep_y = (r.bottom + v_gap / 2) as f32;
             let sep_w = (layout.w as f32 * 0.56).max(s(16) as f32);
             let sep_x0 = (layout.w as f32 - sep_w) * 0.5;
-            let (sr, sg, sb, sa) = if layout.light {
+            let (sr, sg, sb, sa) = if let Some(theme) = state.addon_theme {
+                theme.track
+            } else if layout.light {
                 (0, 0, 0, 24)
             } else {
                 (255, 255, 255, 32)
@@ -1643,7 +1796,9 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
             let sep_x = (r.right + layout.metrics.h_gap / 2) as f32;
             let sep_h = (layout.h as f32 * 0.44).max(s(12) as f32);
             let sep_y0 = (layout.h as f32 - sep_h) * 0.5;
-            let (sr, sg, sb, sa) = if layout.light {
+            let (sr, sg, sb, sa) = if let Some(theme) = state.addon_theme {
+                theme.track
+            } else if layout.light {
                 (0, 0, 0, 24)
             } else {
                 (255, 255, 255, 32)
@@ -1898,6 +2053,7 @@ pub(super) fn paint_layered_bar(
         state.spacing,
         &s,
     );
+    let addon_theme = state.addon_theme;
     let capsule_radius = if metrics.use_unified_capsule && metrics.is_floating_island {
         let min_dim = if state.dock_edge.is_vertical() { w } else { h };
         (min_dim as f32 * 0.5).min(s(22) as f32)
@@ -1918,6 +2074,7 @@ pub(super) fn paint_layered_bar(
             light,
             state.glass_effect,
             state.bar_opacity_pct,
+            addon_theme,
         );
     }
 
@@ -2176,6 +2333,8 @@ mod tests {
             last_appearance: None,
             tip_hwnd: std::ptr::null_mut(),
             tip_visible: false,
+            addon_theme: None,
+            addon_generation: 0,
         };
         let dark = resolve_chip_palette(&dev, &state, false, false);
         assert_eq!(dark.bar_rgb, (56, 189, 248));
@@ -2249,6 +2408,8 @@ mod tests {
                 last_appearance: None,
                 tip_hwnd: std::ptr::null_mut(),
                 tip_visible: false,
+                addon_theme: None,
+                addon_generation: 0,
             };
             let w = chip_width_for(&dev, false, 96, style, state.spacing, 1.0) + 8;
             let h = 38;

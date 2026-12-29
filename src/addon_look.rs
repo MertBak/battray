@@ -15,6 +15,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
@@ -746,6 +747,20 @@ pub fn is_addon() -> bool {
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .is_some()
+}
+
+static FOLLOW_LOOK: AtomicBool = AtomicBool::new(true);
+
+/// Lets the user opt out of following RustyFiles' look while keeping the
+/// add-on installation and its compliance rules.
+pub fn set_follow_look(follow: bool) {
+    FOLLOW_LOOK.store(follow, Ordering::Relaxed);
+}
+
+/// Whether BatTray is an add-on **and** is currently following its look/style.
+/// Visual code checks this; compliance code keeps checking `is_addon()`.
+pub fn follows_look() -> bool {
+    FOLLOW_LOOK.load(Ordering::Relaxed) && is_addon()
 }
 
 /// The active look and its generation counter. In standalone mode this is a
