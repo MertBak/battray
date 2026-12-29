@@ -13,5 +13,9 @@
       "size": 638244
     }
   },
-  "icon": "https://raw.githubusercontent.com/MertBak/battray/main/docs/icon.png"
+  "uninstall": "--uninstall",
+  "icon": "https://raw.githubusercontent.com/MertBak/battray/main/docs/icon.png",
+  "summary": "Lightweight native Rust + Win32 battery widget for wireless mice, keyboards, headsets, controllers, and Bluetooth devices",
+  "description": "BatTray shows battery levels for wireless mice, keyboards, headsets, controllers and Bluetooth devices directly in the Windows taskbar (and in the rustyfiles Dock) with a compact native flyout and settings. When installed from the rustyfiles Add-on store it follows rustyfiles' look.json (theme, accent, font, text size, language, and Mica/Acrylic/HyperGlass materials); portable and standalone copies keep their own interface. In add-on mode BatTray makes no update network requests and is updated by rustyfiles. Standalone builds check GitHub Releases only for updates and open GitHub links in the browser when you ask for them. No telemetry.",
+  "usage": "Open it from rustyfiles Settings > Add-ons, the Start menu, or the taskbar widget (left-click the widget or press Ctrl+Alt+B). Open Settings from the flyout gear to choose the taskbar style, notifications, providers and backups. In add-on mode appearance and language follow rustyfiles (look.json), and updates are managed in rustyfiles Settings > Add-ons."
 }

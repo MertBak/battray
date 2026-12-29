@@ -2,7 +2,7 @@
 name = "battray"
 version = "2.31.3"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.100"
 authors = ["MertBak <https://github.com/MertBak>"]
 license = "MIT"
 repository = "https://github.com/MertBak/battray"
@@ -44,6 +44,19 @@ windows-sys = { version = "0.59", features = [
     "Win32_Networking_WinHttp",
     "Win32_Networking_WinSock",
     "Win32_System_Com",
+] }
+# HyperGlass and the DirectComposition window host for RustyFiles add-on mode.
+# Pinned to an audited RustyFiles commit; standalone builds still contain the
+# dependency but never attach or create a DirectComposition device.
+rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "8bc78bd15ad0e361ee26287e703d2df8078db5aa" }
+windows = { version = "0.62", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dwm",
 ] }
 
 [profile.release]

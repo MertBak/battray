@@ -17,6 +17,8 @@ pub(crate) enum ChromeIcon {
     ArrowUp,
     ArrowDown,
     Bolt,
+    Info,
+    Check,
 }
 
 /// Precision anti-aliased vector chrome icons replacing mismatched Unicode glyphs.
@@ -136,6 +138,29 @@ pub(crate) fn draw_chrome_icon(
                 cx - 1.0 * u,
                 cy + 4.2 * u,
                 bt,
+                color,
+            );
+        }
+        ChromeIcon::Info => {
+            canvas.stroke_circle(cx, cy, 5.5 * u, t, color);
+            canvas.fill_circle(cx, cy - 2.9 * u, 0.95 * u, color);
+            canvas.draw_line(cx, cy - 0.9 * u, cx, cy + 3.8 * u, t, color);
+        }
+        ChromeIcon::Check => {
+            canvas.draw_line(
+                cx - 3.8 * u,
+                cy + 0.2 * u,
+                cx - 1.1 * u,
+                cy + 3.0 * u,
+                t,
+                color,
+            );
+            canvas.draw_line(
+                cx - 1.1 * u,
+                cy + 3.0 * u,
+                cx + 4.0 * u,
+                cy - 3.2 * u,
+                t,
                 color,
             );
         }

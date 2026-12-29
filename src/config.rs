@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_SZ,
-    RegCloseKey, RegDeleteValueW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY_CURRENT_USER, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD,
+    REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 
 use crate::i18n::LangPref;
@@ -1394,7 +1395,9 @@ pub fn set_autostart_enabled(enable: bool) -> bool {
             return false;
         }
         let ok = if enable {
-            let Ok(exe) = std::env::current_exe() else {
+            let Some(exe) =
+                crate::addon_look::autostart_path().or_else(|| std::env::current_exe().ok())
+            else {
                 RegCloseKey(hkey);
                 return false;
             };
@@ -1428,6 +1431,202 @@ pub fn set_autostart_enabled(enable: bool) -> bool {
             }
         }
         ok
+    }
+}
+
+fn read_hkcu_string(subkey: &str, value_name: &str) -> Option<String> {
+    let subkey = to_wide(subkey);
+    let value_name = to_wide(value_name);
+    unsafe {
+        let mut hkey = std::ptr::null_mut();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        ) != ERROR_SUCCESS
+        {
+            return None;
+        }
+        let mut typ = 0u32;
+        let mut len = 0u32;
+        let status = RegQueryValueExW(
+            hkey,
+            value_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut typ,
+            std::ptr::null_mut(),
+            &mut len,
+        );
+        if status != ERROR_SUCCESS || (typ != REG_SZ && typ != REG_EXPAND_SZ) {
+            RegCloseKey(hkey);
+            return None;
+        }
+        let chars = (len as usize).div_ceil(2).max(1);
+        let mut buf = vec![0u16; chars];
+        let mut size = len;
+        let status = RegQueryValueExW(
+            hkey,
+            value_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut typ,
+            buf.as_mut_ptr().cast::<u8>(),
+            &mut size,
+        );
+        RegCloseKey(hkey);
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let used = (size as usize / 2).min(buf.len());
+        let text = String::from_utf16_lossy(&buf[..used]);
+        Some(text.trim_end_matches('\0').to_owned())
+    }
+}
+
+fn read_autostart_command() -> Option<String> {
+    read_hkcu_string(RUN_SUBKEY, APP_VALUE_NAME)
+}
+
+/// Extracts the executable from a Run value (`"C:\path\battray.exe"` or an
+/// unquoted path).
+fn run_target_from_command(command: &str) -> Option<String> {
+    let trimmed = command.trim();
+    let target = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().unwrap_or_default()
+    } else {
+        trimmed
+    }
+    .trim();
+    (!target.is_empty()).then(|| target.to_owned())
+}
+
+fn normalized_path_key(path: &str) -> String {
+    let plain = crate::addon_look::plain_path(Path::new(path));
+    let mut key = plain
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    while key.ends_with('\\') && key.len() > 3 {
+        key.pop();
+    }
+    key
+}
+
+/// Whether a Run command names this executable, or (for installed add-ons)
+/// any `battray.exe` inside this add-on's own folder. A standalone BatTray
+/// entry is never claimed by the add-on, and vice versa.
+fn run_target_belongs_to_copy(command: &str, exe: &Path, addon_dir: Option<&Path>) -> bool {
+    let Some(target) = run_target_from_command(command) else {
+        return false;
+    };
+    let target_key = normalized_path_key(&target);
+    let exe_key = normalized_path_key(&exe.to_string_lossy());
+    if target_key == exe_key {
+        return true;
+    }
+    if let Ok(canonical) = fs::canonicalize(exe) {
+        let canonical = crate::addon_look::plain_path(&canonical);
+        if target_key == normalized_path_key(&canonical.to_string_lossy()) {
+            return true;
+        }
+    }
+    if let Some(dir) = addon_dir {
+        let dir_key = normalized_path_key(&dir.to_string_lossy());
+        if let Some(rest) = target_key.strip_prefix(&dir_key)
+            && rest.starts_with('\\')
+            && rest.rsplit('\\').next() == Some("battray.exe")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the existing Run entry belongs to this installed add-on (used at
+/// startup before re-pointing an already enabled entry to `current`).
+pub fn autostart_entry_owned_by_addon() -> bool {
+    if !crate::addon_look::installed_layout() {
+        return false;
+    }
+    let Some(dir) = crate::addon_look::installed_addon_dir() else {
+        return false;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    read_autostart_command()
+        .is_some_and(|command| run_target_belongs_to_copy(&command, &exe, Some(&dir)))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartRemoval {
+    Removed,
+    Absent,
+    KeptOther,
+    Failed,
+}
+
+/// Removes the "Start with Windows" registration created by this BatTray copy.
+/// Used by `--uninstall` so the RustyFiles add-on can undo what it put outside
+/// its own folder, without touching a standalone BatTray's Run entry (or the
+/// add-on's entry when a standalone copy is uninstalled). StartupApproved is
+/// deleted only when the Run value actually belonged to this copy.
+pub fn remove_autostart_registration() -> AutostartRemoval {
+    let Some(command) = read_autostart_command() else {
+        return AutostartRemoval::Absent;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return AutostartRemoval::Failed;
+    };
+    let addon_dir = if crate::addon_look::installed_layout() {
+        crate::addon_look::installed_addon_dir()
+    } else {
+        None
+    };
+    if !run_target_belongs_to_copy(&command, &exe, addon_dir.as_deref()) {
+        return AutostartRemoval::KeptOther;
+    }
+    let delete_value = |subkey: &str| -> bool {
+        let subkey = to_wide(subkey);
+        let value_name = to_wide(APP_VALUE_NAME);
+        let mut hkey = std::ptr::null_mut();
+        unsafe {
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut hkey,
+            ) != ERROR_SUCCESS
+            {
+                return true;
+            }
+            let status = RegDeleteValueW(hkey, value_name.as_ptr());
+            RegCloseKey(hkey);
+            status == ERROR_SUCCESS
+                || status == windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND
+        }
+    };
+    let run = delete_value(RUN_SUBKEY);
+    let approved = delete_value(STARTUP_APPROVED_SUBKEY);
+    if run && approved {
+        AutostartRemoval::Removed
+    } else {
+        AutostartRemoval::Failed
+    }
+}
+
+/// Removes the Taskbar Widgets Protocol registration this widget publishes
+/// under `HKCU\Software\TaskbarWidgets\v1\Widgets\mertbak.battray`.
+/// Shared monitor reservations are measurements, not owned by this key.
+pub fn remove_taskbar_widget_registration() -> bool {
+    let subkey = to_wide("Software\\TaskbarWidgets\\v1\\Widgets\\mertbak.battray");
+    unsafe {
+        let status = RegDeleteTreeW(HKEY_CURRENT_USER, subkey.as_ptr());
+        status == ERROR_SUCCESS
+            || status == windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND
+            || status == windows_sys::Win32::Foundation::ERROR_PATH_NOT_FOUND
     }
 }
 
@@ -1524,6 +1723,10 @@ fn read_hkcu_dword(subkey_path: &str, name: &str) -> Option<u32> {
 /// This checks `HKCU\Control Panel\NotifyIconSettings` for entries belonging to our executable
 /// that do not yet have `IsPromoted` set, and promotes them directly onto the visible taskbar.
 pub fn promote_unconfigured_tray_icons() {
+    // Add-on installs leave Windows' tray settings untouched (docs/addons.md rule 5).
+    if crate::addon_look::is_addon() {
+        return;
+    }
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
@@ -2213,5 +2416,80 @@ mod tests {
         let fallback = AppConfig::parse_ini("taskbar_style=unknown\ntaskbar_spacing=unknown\n");
         assert_eq!(fallback.taskbar_style, TaskbarStyle::Full);
         assert_eq!(fallback.taskbar_spacing, TaskbarSpacing::Normal);
+    }
+}
+
+#[cfg(test)]
+mod autostart_ownership_tests {
+    use super::*;
+
+    #[test]
+    fn run_targets_are_compared_without_quotes_case_or_verbatim_prefix() {
+        assert_eq!(
+            run_target_from_command(r#""C:\Apps\BatTray\battray.exe""#).as_deref(),
+            Some(r"C:\Apps\BatTray\battray.exe")
+        );
+        assert_eq!(
+            run_target_from_command(r"C:\Apps\BatTray\battray.exe").as_deref(),
+            Some(r"C:\Apps\BatTray\battray.exe")
+        );
+        assert_eq!(run_target_from_command("  "), None);
+        let exe = Path::new(r"C:\Apps\BatTray\battray.exe");
+        assert!(run_target_belongs_to_copy(
+            r#""c:/apps/battray/BATTRAY.EXE""#,
+            exe,
+            None
+        ));
+        assert!(run_target_belongs_to_copy(
+            r#""\\?\C:\Apps\BatTray\battray.exe""#,
+            exe,
+            None
+        ));
+        assert!(!run_target_belongs_to_copy(
+            r#""C:\Other\battray.exe""#,
+            exe,
+            None
+        ));
+    }
+
+    #[test]
+    fn addon_folder_owns_its_versioned_and_current_executables_only() {
+        let addon = Path::new(r"C:\Users\me\AppData\Local\rustyfiles-addons\battray");
+        let exe =
+            Path::new(r"C:\Users\me\AppData\Local\rustyfiles-addons\battray\2.31.2\battray.exe");
+        assert!(run_target_belongs_to_copy(
+            r#""C:\Users\me\AppData\Local\rustyfiles-addons\battray\2.31.2\battray.exe""#,
+            exe,
+            Some(addon)
+        ));
+        assert!(run_target_belongs_to_copy(
+            r#""C:\Users\me\AppData\Local\rustyfiles-addons\battray\current\battray.exe""#,
+            exe,
+            Some(addon)
+        ));
+        // A standalone BatTray entry is not claimed by the add-on folder.
+        assert!(!run_target_belongs_to_copy(
+            r#""C:\Program Files\BatTray\battray.exe""#,
+            exe,
+            Some(addon)
+        ));
+        // Another executable inside the add-on folder is not BatTray.
+        assert!(!run_target_belongs_to_copy(
+            r#""C:\Users\me\AppData\Local\rustyfiles-addons\battray\2.31.2\helper.exe""#,
+            exe,
+            Some(addon)
+        ));
+        // A sibling add-on whose name starts with the same prefix is not ours.
+        assert!(!run_target_belongs_to_copy(
+            r#""C:\Users\me\AppData\Local\rustyfiles-addons\battray-extra\2.31.2\battray.exe""#,
+            exe,
+            Some(addon)
+        ));
+        // Standalone uninstall does not claim the add-on folder entry.
+        assert!(!run_target_belongs_to_copy(
+            r#""C:\Users\me\AppData\Local\rustyfiles-addons\battray\2.31.2\battray.exe""#,
+            Path::new(r"C:\Program Files\BatTray\battray.exe"),
+            None
+        ));
     }
 }
