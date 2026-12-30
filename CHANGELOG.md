@@ -3,6 +3,12 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.32.4] - 2026-12-31
+
+### Fixed
+- **SteelSeries Arctis Nova 5 USB Charging Duplicate & Wrong Reading (#85):** Added the Arctis Nova 5 wired USB PID (`1038:2230`, `mi_00`) with the `Nova5Layout` parser (previously fell back to `NovaPercentage` and misread `32% | Charging` as `3% | Discharging`) and deduplicated wired + 2.4 GHz receiver pairs for the same headset so plugging in the USB cable keeps a single card and preserves battery history. Thanks to `@araspinarbasi8-cmd`.
+- **Instant Explorer Notification Area Tracking (#86):** Installed a lightweight `EVENT_OBJECT_LOCATIONCHANGE` WinEvent hook scoped to Explorer's `TrayNotifyWnd` thread to coalesce tray reflows immediately without faster polling, and preferred live tray edge measurements over cached coordinator offsets. Thanks to `@jeremygold02`.
+
 ## [2.32.3] - 2026-12-29
 
 ### Added

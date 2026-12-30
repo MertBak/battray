@@ -122,6 +122,12 @@ const KNOWN_STEELSERIES: &[SsSpec] = &[
         name: "Arctis Nova 3X Wireless",
         proto: SsProtocol::Nova5Layout,
     },
+    // #85: Arctis Nova 5 headset when plugged in via USB (mi_00, Nova 5 B0 layout)
+    SsSpec {
+        pid: 0x2230,
+        name: "Arctis Nova 5",
+        proto: SsProtocol::Nova5Layout,
+    },
     // Arctis Nova 5 series
     SsSpec {
         pid: 0x2232,
@@ -858,7 +864,11 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
                 id: dev.stable_id(format!("steelseries:{:04x}", dev.pid)),
                 name,
                 kind: DeviceKind::Headset,
-                connection: ConnectionType::Wireless24G,
+                connection: if is_wired_headset_pid(dev.pid) {
+                    ConnectionType::Usb
+                } else {
+                    ConnectionType::Wireless24G
+                },
                 percent,
                 status,
                 container_id: dev.container_id.clone(),
@@ -877,7 +887,56 @@ pub fn poll_steelseries(hid_devices: &[HidDeviceEntry]) -> Vec<DeviceBattery> {
         }
     }
 
+    dedup_wired_headsets(&mut out);
+
     out
+}
+
+fn is_wired_headset_pid(pid: u16) -> bool {
+    pid == 0x2230
+}
+
+fn canonical_headset_name(name: &str) -> String {
+    let lower = name.trim().to_ascii_lowercase();
+    lower
+        .strip_prefix("steelseries ")
+        .unwrap_or(&lower)
+        .trim()
+        .to_string()
+}
+
+/// When a SteelSeries headset is plugged in over USB while its 2.4 GHz dongle is
+/// still attached (e.g. Arctis Nova 5 `1038:2230` + `1038:2232`), keep the single
+/// wireless receiver card (preserving stable ID & history) and prefer the live
+/// USB reading if the receiver is inactive or missing a percentage.
+fn dedup_wired_headsets(devices: &mut Vec<DeviceBattery>) {
+    let mut to_remove = Vec::new();
+    let len = devices.len();
+    for i in 0..len {
+        if devices[i].kind != DeviceKind::Headset || devices[i].connection != ConnectionType::Usb {
+            continue;
+        }
+        let target_name = canonical_headset_name(&devices[i].name);
+        let Some(wl_idx) = (0..len).find(|&j| {
+            j != i
+                && devices[j].kind == DeviceKind::Headset
+                && devices[j].connection == ConnectionType::Wireless24G
+                && canonical_headset_name(&devices[j].name) == target_name
+        }) else {
+            continue;
+        };
+        let usb_pct = devices[i].percent;
+        let usb_status = devices[i].status;
+        if (devices[wl_idx].is_inactive() || devices[wl_idx].percent.is_none()) && usb_pct.is_some()
+        {
+            devices[wl_idx].percent = usb_pct;
+            devices[wl_idx].status = usb_status;
+        }
+        to_remove.push(i);
+    }
+    for idx in to_remove.into_iter().rev() {
+        devices.remove(idx);
+    }
 }
 
 fn headset_protocol(dev: &HidDeviceEntry) -> Option<(SsProtocol, Option<&'static SsSpec>)> {
@@ -899,11 +958,16 @@ fn headset_protocol(dev: &HidDeviceEntry) -> Option<(SsProtocol, Option<&'static
         }
         SsProtocol::LegacyArctis => dev.usage_page == 0xFF43,
         SsProtocol::Nova4Adaptive | SsProtocol::Nova5Layout | SsProtocol::NovaProOmni => {
+            let expected_iface = if is_wired_headset_pid(dev.pid) {
+                "mi_00"
+            } else {
+                "mi_03"
+            };
             dev.usage_page == 0xFFC0
                 && (dev.usage == 1 || matches!(model.proto, SsProtocol::NovaProOmni))
                 && crate::diagnostics::interface_name(&dev.path_str)
                     .split('&')
-                    .any(|part| part == "mi_03")
+                    .any(|part| part == expected_iface)
         }
         SsProtocol::NovaPercentage | SsProtocol::NovaDiscrete => {
             dev.usage_page == 0xFFC0 && dev.usage == 1
@@ -1271,5 +1335,113 @@ mod tests {
             parse_rival_mouse_packet(&chg),
             Some((Some(42), ChargeStatus::Charging))
         );
+    }
+
+    #[test]
+    fn nova5_wired_2230_uses_mi00_and_nova5_layout() {
+        let mut dev = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: r"\\?\hid#vid_1038&pid_2230&mi_00#test".into(),
+            vid: STEELSERIES_VID,
+            pid: 0x2230,
+            usage_page: 0xFFC0,
+            usage: 0x0001,
+            input_len: 65,
+            output_len: 65,
+            feature_len: 515,
+            product: "SteelSeries Arctis Nova 5".into(),
+            container_id: None,
+        };
+        assert!(matches!(
+            headset_protocol(&dev),
+            Some((SsProtocol::Nova5Layout, _))
+        ));
+        dev.path_str = r"\\?\hid#vid_1038&pid_2230&mi_01#test".into();
+        assert!(headset_protocol(&dev).is_none());
+
+        // Exact reported #85 packet: b2=0x03 b3=0x03 b4=0x20 (32%) b5=0x01 (Charging)
+        let mut pkt = [0u8; 17];
+        pkt[..6].copy_from_slice(&[0x00, 0xB0, 0x03, 0x03, 0x20, 0x01]);
+        assert_eq!(
+            parse_nova_reply(&pkt, SsProtocol::Nova5Layout),
+            Some((Some(32), ChargeStatus::Charging))
+        );
+    }
+
+    #[test]
+    fn nova5_wired_and_wireless_deduplicate_to_single_headset() {
+        let make =
+            |id: &str, name: &str, conn: ConnectionType, pct: Option<u8>, status| DeviceBattery {
+                id: id.into(),
+                name: name.into(),
+                kind: DeviceKind::Headset,
+                connection: conn,
+                percent: pct,
+                status,
+                container_id: None,
+                eta_minutes: None,
+                since_charge_mins: None,
+                battery_parts: None,
+                history_points: Vec::new(),
+                last_seen: Instant::now(),
+            };
+
+        // Case (a): both live -> keep wireless 2232 card
+        let mut both_live = vec![
+            make(
+                "steelseries:2230",
+                "SteelSeries Arctis Nova 5",
+                ConnectionType::Usb,
+                Some(32),
+                ChargeStatus::Charging,
+            ),
+            make(
+                "steelseries:2232",
+                "Arctis Nova 5",
+                ConnectionType::Wireless24G,
+                Some(32),
+                ChargeStatus::Charging,
+            ),
+        ];
+        dedup_wired_headsets(&mut both_live);
+        assert_eq!(both_live.len(), 1);
+        assert_eq!(both_live[0].id, "steelseries:2232");
+        assert_eq!(both_live[0].connection, ConnectionType::Wireless24G);
+
+        // Case (b): wireless disconnected, wired live -> keep 2232 ID with USB reading
+        let mut wl_offline = vec![
+            make(
+                "steelseries:2230",
+                "SteelSeries Arctis Nova 5",
+                ConnectionType::Usb,
+                Some(32),
+                ChargeStatus::Charging,
+            ),
+            make(
+                "steelseries:2232",
+                "SteelSeries Arctis Nova 5",
+                ConnectionType::Wireless24G,
+                None,
+                ChargeStatus::Disconnected,
+            ),
+        ];
+        dedup_wired_headsets(&mut wl_offline);
+        assert_eq!(wl_offline.len(), 1);
+        assert_eq!(wl_offline[0].id, "steelseries:2232");
+        assert_eq!(wl_offline[0].percent, Some(32));
+        assert_eq!(wl_offline[0].status, ChargeStatus::Charging);
+
+        // Case (c): wired only -> keep USB card
+        let mut wired_only = vec![make(
+            "steelseries:2230",
+            "SteelSeries Arctis Nova 5",
+            ConnectionType::Usb,
+            Some(50),
+            ChargeStatus::Charging,
+        )];
+        dedup_wired_headsets(&mut wired_only);
+        assert_eq!(wired_only.len(), 1);
+        assert_eq!(wired_only[0].id, "steelseries:2230");
+        assert_eq!(wired_only[0].connection, ConnectionType::Usb);
     }
 }
