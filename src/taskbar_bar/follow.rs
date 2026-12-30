@@ -1,5 +1,4 @@
-//! Keeps the widget glued to a sliding rustyfiles dock island. The 500 ms anchor timer is far
-//! too slow for an auto-hide slide, so the dock's own move/show/hide events drive it instead.
+//! Follow Explorer's notification area and sliding RustyFiles islands between anchor ticks.
 
 use super::*;
 
@@ -87,6 +86,100 @@ pub(super) fn follow_step(prev: RECT, now: Option<RECT>, bar_visible: bool) -> F
     }
 }
 
+// Explorer has one TrayNotifyWnd. Out-of-context events run on the installing
+// UI thread. Keep the callback independent of the host's mutable app state.
+#[derive(Clone, Copy)]
+struct TrayWatch {
+    hook: HWINEVENTHOOK,
+    owner: HWND,
+    tray: HWND,
+    origin: (i32, i32),
+}
+
+thread_local! {
+    static TRAY_WATCH: std::cell::Cell<Option<TrayWatch>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) struct TrayHook {
+    hook: HWINEVENTHOOK,
+    tray: HWND,
+}
+
+impl TrayHook {
+    pub(super) fn sync(slot: &mut Option<Self>, owner: HWND, anchor: Option<&TaskbarAnchor>) {
+        let Some(anchor) = anchor.filter(|a| !a.tray_hwnd.is_null()) else {
+            *slot = None;
+            return;
+        };
+        let tray = anchor.tray_hwnd;
+        if slot.as_ref().is_none_or(|h| h.tray != tray) {
+            *slot = None;
+            let thread = unsafe { GetWindowThreadProcessId(tray, null_mut()) };
+            if thread == 0 {
+                return;
+            }
+            let hook = unsafe {
+                SetWinEventHook(
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    null_mut(),
+                    Some(tray_event_proc),
+                    0,
+                    thread,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                )
+            };
+            if hook.is_null() {
+                return;
+            }
+            *slot = Some(Self { hook, tray });
+        }
+        TRAY_WATCH.set(Some(TrayWatch {
+            hook: slot.as_ref().unwrap().hook,
+            owner,
+            tray,
+            origin: (anchor.tray_rc.left, anchor.tray_rc.top),
+        }));
+    }
+}
+
+impl Drop for TrayHook {
+    fn drop(&mut self) {
+        if TRAY_WATCH
+            .get()
+            .is_some_and(|watch| watch.hook == self.hook)
+        {
+            TRAY_WATCH.set(None);
+        }
+        unsafe { UnhookWinEvent(self.hook) };
+    }
+}
+
+unsafe extern "system" fn tray_event_proc(
+    hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    object: i32,
+    child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let Some(watch) = TRAY_WATCH.get() else {
+        return;
+    };
+    if watch.hook != hook || watch.tray != hwnd || object != OBJID_WINDOW || child != 0 {
+        return;
+    }
+    let mut rect: RECT = unsafe { zeroed() };
+    if unsafe { GetWindowRect(hwnd, &mut rect) } != 0
+        && watch.origin != (rect.left, rect.top)
+        && unsafe { PostMessageW(watch.owner, WM_APP_BAR_PROTOCOL, 0, 0) } != 0
+    {
+        // The pending layout reads the latest position and rearms the watch.
+        TRAY_WATCH.set(None);
+    }
+}
+
 static FOLLOW_OWNER: AtomicUsize = AtomicUsize::new(0);
 
 /// WinEvent hook limited to the dock's process, so unrelated window moves cost nothing.
@@ -162,6 +255,62 @@ unsafe extern "system" fn dock_event_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_moved_tray_queues_one_reflow_until_rearmed() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetDesktopWindow, MSG, PM_REMOVE, PeekMessageW,
+        };
+
+        // Use a stable HWND for GetWindowRect and post only to this test thread.
+        let tray = unsafe { GetDesktopWindow() };
+        let mut rc: RECT = unsafe { zeroed() };
+        assert_ne!(unsafe { GetWindowRect(tray, &mut rc) }, 0);
+        let hook = 1usize as HWINEVENTHOOK;
+        let dispatch = |hwnd, child| unsafe {
+            tray_event_proc(
+                hook,
+                EVENT_OBJECT_LOCATIONCHANGE,
+                hwnd,
+                OBJID_WINDOW,
+                child,
+                0,
+                0,
+            );
+        };
+        let queued = || unsafe {
+            let mut msg: MSG = zeroed();
+            PeekMessageW(
+                &mut msg,
+                null_mut(),
+                WM_APP_BAR_PROTOCOL,
+                WM_APP_BAR_PROTOCOL,
+                PM_REMOVE,
+            ) != 0
+        };
+        let watch = TrayWatch {
+            hook,
+            tray,
+            owner: null_mut(),
+            origin: (rc.left, rc.top),
+        };
+        TRAY_WATCH.set(Some(watch));
+        dispatch(tray, 0);
+        assert!(!queued());
+        for shift in [-40, 40] {
+            TRAY_WATCH.set(Some(TrayWatch {
+                origin: (rc.left + shift, rc.top),
+                ..watch
+            }));
+            dispatch(null_mut(), 0);
+            dispatch(tray, 1);
+            assert!(!queued());
+            dispatch(tray, 0);
+            dispatch(tray, 0);
+            assert!(queued());
+            assert!(!queued());
+        }
+    }
 
     fn island(top: i32) -> RECT {
         RECT {

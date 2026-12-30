@@ -6,7 +6,7 @@ use anchor::*;
 pub use anchor::{is_fullscreen_game_active, taskbar_monitor_count};
 
 mod follow;
-use follow::{DockFollow, DockHook, FollowStep, follow_step};
+use follow::{DockFollow, DockHook, FollowStep, TrayHook, follow_step};
 
 mod floating;
 mod render;
@@ -219,6 +219,7 @@ pub struct TaskbarWidget {
     protocol: Option<Arc<widgets_protocol::WidgetsCoordinator>>,
     is_root: bool,
     dock_hook: Option<DockHook>,
+    tray_hook: Option<TrayHook>,
 }
 
 impl TaskbarWidget {
@@ -370,6 +371,7 @@ impl TaskbarWidget {
                 protocol,
                 is_root,
                 dock_hook: None,
+                tray_hook: None,
             })
         }
     }
@@ -842,8 +844,10 @@ impl TaskbarWidget {
     }
 
     pub fn hide(&mut self) {
+        self.tray_hook = None;
         self.hide_single();
         for extra in &mut self.extra_bars {
+            extra.tray_hook = None;
             extra.hide_single();
         }
         if self.is_root {
@@ -875,12 +879,14 @@ impl TaskbarWidget {
             (st.enabled, st.monitor_idx, st.docked_parent)
         };
         if !enabled {
+            self.tray_hook = None;
             self.hide_single();
             return;
         }
 
         let center = unsafe { (*self.state).borrow() }.floating.center;
         if let Some((x, y)) = center {
+            self.tray_hook = None;
             let mut st = unsafe { (*self.state).borrow_mut() };
             if floating::place(self.hwnd, &mut st, POINT { x, y }, None, force_redraw).is_none() {
                 drop(st);
@@ -890,6 +896,8 @@ impl TaskbarWidget {
         }
 
         let anchor = snapshot.for_monitor(monitor_idx, exact_monitor);
+        let owner = unsafe { (*self.state).borrow() }.owner_hwnd;
+        TrayHook::sync(&mut self.tray_hook, owner, anchor.as_ref());
         if let Some(shown) = self.hold_for_island(anchor.map(|a| a.hwnd)) {
             if !shown {
                 self.hide_single();
@@ -1080,6 +1088,10 @@ impl TaskbarWidget {
                 } else {
                     None
                 };
+                let live_tray = (tray_rc.right > tray_rc.left
+                    && tray_rc.left > tb_rc.left + scale(60)
+                    && tray_rc.left < tb_rc.right)
+                    .then_some(tray_rc.left);
                 let proto_placement = if let Some(mon_name) = proto_mon {
                     let empty_w = ((scale(74) as f32) * dock_scale).round() as i32;
                     let want_phys = if count == 0 {
@@ -1096,6 +1108,7 @@ impl TaskbarWidget {
                         mon_name.to_owned(),
                         widgets_protocol::DesiredMonitor {
                             hwnd: tb_hwnd as isize,
+                            tray_left: live_tray,
                             dpi,
                             want: want_logical,
                             min: min_logical,
@@ -1122,15 +1135,10 @@ impl TaskbarWidget {
                         place: widgets_protocol::layout::Place::At(slot),
                         tray_left,
                     }) => {
-                        let fallback_tray = if tray_rc.right > tray_rc.left
-                            && tray_rc.left > tb_rc.left + scale(60)
-                            && tray_rc.left < tb_rc.right
-                        {
-                            tray_rc.left
-                        } else {
-                            tb_rc.right - ((8 * dpi as i32 + 48) / 96)
-                        };
-                        let tray_x = tray_left.unwrap_or(fallback_tray);
+                        // Keep the assigned slot, but its cached origin can lag Explorer.
+                        let tray_x = live_tray
+                            .or(tray_left)
+                            .unwrap_or_else(|| tb_rc.right - ((8 * dpi as i32 + 48) / 96));
                         let (slot_left, slot_right) =
                             widgets_protocol::layout::to_physical(tray_x, dpi, &slot);
                         let slot_w = (slot_right - slot_left).max(0);
@@ -2210,6 +2218,7 @@ mod tests {
             };
             let mut anchor = TaskbarAnchor {
                 hwnd: null_mut(),
+                tray_hwnd: null_mut(),
                 monitor: null_mut(),
                 tb_rc: band(-960, 960),
                 tray_rc: unsafe { zeroed() },
