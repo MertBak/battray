@@ -56,6 +56,7 @@ impl DockEdge {
 #[derive(Clone, Copy)]
 pub(super) struct TaskbarAnchor {
     pub(super) hwnd: HWND,
+    pub(super) tray_hwnd: HWND,
     pub(super) monitor: HMONITOR,
     pub(super) tb_rc: RECT,
     pub(super) tray_rc: RECT,
@@ -377,6 +378,7 @@ pub(super) fn build_rustyfiles_anchor(
         let monitor = unsafe { MonitorFromRect(&tb_rc, MONITOR_DEFAULTTONEAREST) };
         return Some(TaskbarAnchor {
             hwnd: ref_hwnd,
+            tray_hwnd: null_mut(),
             monitor,
             tb_rc,
             tray_rc: bottom_island
@@ -473,6 +475,7 @@ pub(super) fn build_rustyfiles_anchor(
     let monitor = unsafe { MonitorFromRect(&tb_rc, MONITOR_DEFAULTTONEAREST) };
     Some(TaskbarAnchor {
         hwnd: ref_hwnd,
+        tray_hwnd: null_mut(),
         monitor,
         tb_rc,
         tray_rc: right_island.map(|w| w.glass).unwrap_or(unsafe { zeroed() }),
@@ -795,7 +798,7 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, HashSet<isize>) {
     (anchors, collect.hidden_monitors)
 }
 
-fn find_taskbar_anchor() -> Option<(HWND, RECT, RECT, u32)> {
+fn find_taskbar_anchor() -> Option<(HWND, HWND, RECT, RECT, u32)> {
     unsafe {
         let cls = to_wide("Shell_TrayWnd");
         let mut prev: HWND = null_mut();
@@ -821,17 +824,18 @@ fn find_taskbar_anchor() -> Option<(HWND, RECT, RECT, u32)> {
                 GetWindowRect(tray, &mut tray_rc);
             }
             let dpi = GetDpiForWindow(tb).max(96);
-            return Some((tb, tb_rc, tray_rc, dpi));
+            return Some((tb, tray, tb_rc, tray_rc, dpi));
         }
     }
 }
 
 fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
     let mut out = Vec::new();
-    if let Some((hwnd, tb_rc, tray_rc, dpi)) = find_taskbar_anchor() {
+    if let Some((hwnd, tray_hwnd, tb_rc, tray_rc, dpi)) = find_taskbar_anchor() {
         let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
         out.push(TaskbarAnchor {
             hwnd,
+            tray_hwnd,
             monitor,
             tb_rc,
             tray_rc,
@@ -865,6 +869,7 @@ fn enumerate_taskbars() -> Vec<TaskbarAnchor> {
                 let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
                 secondaries.push(TaskbarAnchor {
                     hwnd: h,
+                    tray_hwnd: null_mut(),
                     monitor,
                     tb_rc: rc,
                     tray_rc: zeroed::<RECT>(),
@@ -935,6 +940,7 @@ fn enumerate_monitor_fallback_anchors() -> Vec<TaskbarAnchor> {
             };
             TaskbarAnchor {
                 hwnd: null_mut(),
+                tray_hwnd: null_mut(),
                 monitor,
                 tb_rc,
                 tray_rc: unsafe { zeroed() },

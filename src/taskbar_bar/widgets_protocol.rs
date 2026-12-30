@@ -1356,6 +1356,8 @@ mod uia {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesiredMonitor {
     pub hwnd: isize,
+    // Wake the coordinator to remeasure shared space when Explorer moves the tray.
+    pub tray_left: Option<i32>,
     pub dpi: u32,
     pub want: u32,
     pub min: u32,
