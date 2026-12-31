@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.32.7] - 2026-12-31
+
+### Added
+- **Separate Tray Icon per Device Toggle (#91):** Exposed the existing multi-icon tray mode in **Settings → Appearance → Advanced** across all 11 languages, raised the per-device tray icon limit from 6 to 8, and automatically unhides tray icons when enabled from widget-only mode. Thanks to `@jeremyfrankly`.
+
 ## [2.32.6] - 2026-12-31
 
 ### Fixed

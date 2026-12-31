@@ -566,7 +566,12 @@ impl AppState {
                 self.start_update_check(hwnd, true, 0);
             }
             CMD_TOGGLE_MULTI => {
-                self.config.multi_icon_mode = !self.config.multi_icon_mode;
+                if self.config.hide_tray_icons {
+                    self.config.hide_tray_icons = false;
+                    self.config.multi_icon_mode = true;
+                } else {
+                    self.config.multi_icon_mode = !self.config.multi_icon_mode;
+                }
                 self.save_and_refresh();
             }
             CMD_INTERVAL_30 | CMD_INTERVAL_60 | CMD_INTERVAL_180 | CMD_INTERVAL_300 => {

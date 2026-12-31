@@ -311,7 +311,20 @@ pub const CMD_EXIT: u32 = 1099;
 
 const PRIMARY_UID: u32 = 1;
 const MULTI_UID_BASE: u32 = 100;
+const MULTI_ICON_MAX: usize = 8;
 const HIDDEN_UID: u32 = MULTI_UID_BASE + 31;
+
+fn planned_tray_uids(device_count: usize, multi_icon_mode: bool, hide_icons: bool) -> Vec<u32> {
+    if hide_icons {
+        vec![HIDDEN_UID]
+    } else if multi_icon_mode && device_count > 0 {
+        (0..device_count.min(MULTI_ICON_MAX))
+            .map(|idx| MULTI_UID_BASE + idx as u32)
+            .collect()
+    } else {
+        vec![PRIMARY_UID]
+    }
+}
 
 fn copy_wide_into(dst: &mut [u16], text: &str) {
     dst.fill(0);
@@ -378,25 +391,23 @@ impl TrayManager {
         let icon_sz = current_tray_icon_size();
         let light_tb = cfg.taskbar_tone.effective_light_taskbar();
 
-        let mut desired_uids: HashSet<u32> = HashSet::new();
+        let desired_list = planned_tray_uids(devices.len(), cfg.multi_icon_mode, hide_icons);
+        let desired_uids: HashSet<u32> = desired_list.iter().copied().collect();
 
         // Widget-only mode retains a hidden notification icon for balloons.
         // The host requests this only while another entry point is accessible.
         if hide_icons {
             let icon = create_battery_icon(icon_sz, None, ChargeStatus::Unknown, None, light_tb);
             self.upsert_icon(HIDDEN_UID, icon, "BatTray", true);
-            desired_uids.insert(HIDDEN_UID);
         } else if cfg.multi_icon_mode && !devices.is_empty() {
-            for (idx, dev) in devices.iter().take(6).enumerate() {
+            for (idx, dev) in devices.iter().take(MULTI_ICON_MAX).enumerate() {
                 let uid = MULTI_UID_BASE + idx as u32;
-                desired_uids.insert(uid);
                 let hicon =
                     create_battery_icon(icon_sz, dev.percent, dev.status, Some(dev.kind), light_tb);
                 let tip = format_single_tooltip(dev);
                 self.upsert_icon(uid, hicon, &tip, false);
             }
         } else {
-            desired_uids.insert(PRIMARY_UID);
             let featured = pick_featured_device(devices, cfg.pinned_device_id.as_deref());
             let (pct, status) = match featured {
                 Some(d) => (d.percent, d.status),
@@ -681,6 +692,19 @@ mod tests {
         assert!(
             !mgr.notifications
                 .observe_batteries(&[battery(75)], &cfg, |_, _, _| true)
+        );
+    }
+
+    #[test]
+    fn multi_icon_mode_allocates_one_uid_per_device_up_to_cap() {
+        assert_eq!(planned_tray_uids(2, false, true), vec![HIDDEN_UID]);
+        assert_eq!(planned_tray_uids(2, true, true), vec![HIDDEN_UID]);
+        assert_eq!(planned_tray_uids(2, false, false), vec![PRIMARY_UID]);
+        assert_eq!(planned_tray_uids(0, true, false), vec![PRIMARY_UID]);
+        assert_eq!(planned_tray_uids(2, true, false), vec![100, 101]);
+        assert_eq!(
+            planned_tray_uids(10, true, false),
+            (100..108).collect::<Vec<_>>()
         );
     }
 

@@ -91,10 +91,10 @@ use crate::tray::{
     CMD_TOGGLE_BRAND_COLORS, CMD_TOGGLE_CONNECT_NOTIFY, CMD_TOGGLE_EXPORT_JSON,
     CMD_TOGGLE_FULL_NOTIFY, CMD_TOGGLE_GLASS, CMD_TOGGLE_HIDE_DISCONNECTED,
     CMD_TOGGLE_HIDE_SLEEPING, CMD_TOGGLE_HIDE_TRAY, CMD_TOGGLE_HOTKEY, CMD_TOGGLE_MONOCHROME,
-    CMD_TOGGLE_NOTIFY, CMD_TOGGLE_ONLY_LOW_CHARGING_BAR, CMD_TOGGLE_PROBE_UNKNOWN,
-    CMD_TOGGLE_PROVIDER_BASE, CMD_TOGGLE_QUIET_GAMES, CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND,
-    CMD_TOGGLE_SYS_BATTERY, CMD_TOGGLE_THIN_RING, CMD_TONE_AUTO, CMD_TONE_BLACK, CMD_TONE_WHITE,
-    CMD_UNHIDE_ALL_DEVICES,
+    CMD_TOGGLE_MULTI, CMD_TOGGLE_NOTIFY, CMD_TOGGLE_ONLY_LOW_CHARGING_BAR,
+    CMD_TOGGLE_PROBE_UNKNOWN, CMD_TOGGLE_PROVIDER_BASE, CMD_TOGGLE_QUIET_GAMES,
+    CMD_TOGGLE_REPEAT_CRITICAL, CMD_TOGGLE_SOUND, CMD_TOGGLE_SYS_BATTERY, CMD_TOGGLE_THIN_RING,
+    CMD_TONE_AUTO, CMD_TONE_BLACK, CMD_TONE_WHITE, CMD_UNHIDE_ALL_DEVICES,
 };
 use crate::updater::UpdateInfo;
 
@@ -1477,6 +1477,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
                 h += s(30) // monochrome
                     + s(30) // brand colors
                     + s(30) // color levels
+                    + s(30) // multi tray icons
                     + s(30) // hide tray icons
                     + s(30) // hide sleeping
                     + s(30) // hide disconnected
@@ -3660,6 +3661,14 @@ mod tests {
                                         .any(|hit| hit.cmd_id == CMD_LOCAL_TOGGLE_APPEARANCE_ADV),
                                     "Appearance missing Advanced toggle"
                                 );
+                                if adv {
+                                    assert!(
+                                        st.setting_hits
+                                            .iter()
+                                            .any(|hit| hit.cmd_id == CMD_TOGGLE_MULTI),
+                                        "Appearance missing Separate Tray Icon per Device toggle"
+                                    );
+                                }
                                 assert_eq!(
                                     st.setting_hits
                                         .iter()

@@ -1316,6 +1316,16 @@ unsafe fn paint_appearance_tab<S: Fn(i32) -> i32>(
             canvas,
             y,
             30,
+            s_tr.menu_multi_tray_icons,
+            state.config.multi_icon_mode && !state.config.hide_tray_icons,
+            CMD_TOGGLE_MULTI,
+            true,
+            &mut state.setting_hits,
+        );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
             s_tr.menu_hide_tray_icons,
             state.config.hide_tray_icons,
             CMD_TOGGLE_HIDE_TRAY,
