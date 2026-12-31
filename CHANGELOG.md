@@ -3,6 +3,16 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.32.5] - 2026-12-31
+
+### Fixed
+- **Logi Bolt Multi-Device Discovery & Missing Devices (#87):**
+  - **Upfront Bolt `0xB5` paired-slot discovery:** Reads Bolt (`046D:C548`) pairing registers (`0x50 + slot` / `0x60 + slot`) upfront so paired devices stay visible as `Sleeping` instead of disappearing when a live query times out, and skips empty/`0xFF` slots.
+  - **Windows `0x10` short-report error routing:** Flushes and drains the sibling short HID++ collection (`U=0x0001`, 7-byte `0x10`) when a 20-byte (`0x11`) request times out so HID++ 1.0 errors (`ERR_RESOURCE_ERROR = 0x09`, `ERR_INVALID_PARAM_VALUE = 0x08`) are handled properly instead of turning into `Absent`.
+  - **Transient timeout retries & wider packet caps:** Raised HID++ read caps (`8 -> 24`, register `8 -> 16`) and timeouts (`200 ms -> 250/300 ms`, register `60 ms -> 100 ms`), with one `350 ms` retry on transient battery query timeouts (e.g. concurrent Logi Options+ or BLE wake traffic).
+  - **Cached identity preservation:** Keeps the paired/cached device name and kind when HID++ feature `0x0005` times out instead of overwriting it with `"USB Receiver #N"`.
+  - **Diagnostics:** Added Bolt `0xB5` slot states and per-slot probe outcomes (`live`/`sleeping`/`absent`) to `--diagnostics`. Thanks to `@christiang-arch`.
+
 ## [2.32.4] - 2026-12-31
 
 ### Fixed

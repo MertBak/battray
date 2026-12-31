@@ -5,10 +5,15 @@ use crate::hid_util::{HidDeviceEntry, HidHandle};
 use crate::model::{ChargeStatus, ConnectionType, DeviceBattery, DeviceKind};
 
 const LOGITECH_VID: u16 = 0x046D;
+const HIDPP_ERR_INVALID_PARAM_VALUE: u8 = 0x08;
 const HIDPP_ERR_RESOURCE_ERROR: u8 = 0x09;
 const HIDPP10_GET_LONG_REGISTER: u8 = 0x83;
 const HIDPP10_REG_PAIRING_INFO: u8 = 0xB5;
 const LOGI_BOLT_PID: u16 = 0xC548;
+const HIDPP_DEFAULT_TIMEOUT_MS: u32 = 250;
+const HIDPP_PAIRED_TIMEOUT_MS: u32 = 300;
+const HIDPP_RETRY_TIMEOUT_MS: u32 = 350;
+const HIDPP_SHORT_DRAIN_MS: u64 = 15;
 
 /// HID++ software IDs are 1..=15. Replies echo the request's software ID,
 /// while device notifications use 0, and a reply to an earlier request carries
@@ -80,14 +85,17 @@ fn classify_reply(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hidpp_exchange(
     handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
     report_id: u8,
     report_len: usize,
     dev_idx: u8,
     feat_idx: u8,
     func_sw: u8,
     params: &[u8],
+    timeout_ms: u32,
 ) -> Result<Vec<u8>, Option<u8>> {
     // Rotate the software ID to distinguish recent requests and notifications.
     let func_sw = (func_sw & !SW_ID_MASK) | next_sw_id();
@@ -103,18 +111,23 @@ fn hidpp_exchange(
     }
     // Drop reports left over from earlier requests or notifications.
     handle.flush_queue();
+    if report_id == 0x11
+        && let Some(sh) = short_handle
+    {
+        sh.flush_queue();
+    }
     if !handle.write_overlapped(&req, 150) {
         return Err(None);
     }
 
     let mut resp = vec![0u8; report_len.max(20)];
-    let deadline = Instant::now() + Duration::from_millis(200);
-    for _ in 0..8 {
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+    for _ in 0..24 {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(None);
+            break;
         };
         let Some(n) = handle.read_overlapped(&mut resp, remaining.as_millis().max(1) as u32) else {
-            return Err(None);
+            break;
         };
         match classify_reply(&resp, n, report_id, dev_idx, feat_idx, func_sw) {
             ReplyMatch::Reply => {
@@ -124,6 +137,30 @@ fn hidpp_exchange(
             }
             ReplyMatch::Error(code) => return Err(Some(code)),
             ReplyMatch::Other => continue,
+        }
+    }
+
+    // On Windows, 7-byte HID++ 1.0 errors (0x10, e.g. ERR_RESOURCE_ERROR 0x09)
+    // triggered by a 20-byte (0x11) request are routed to the sibling short
+    // collection (U=0x0001) instead of the long collection (U=0x0002).
+    if report_id == 0x11
+        && let Some(sh) = short_handle
+    {
+        let mut short_resp = [0u8; 7];
+        let drain_deadline = Instant::now() + Duration::from_millis(HIDPP_SHORT_DRAIN_MS);
+        for _ in 0..16 {
+            let Some(remaining) = drain_deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let Some(n) = sh.read_overlapped(&mut short_resp, remaining.as_millis().max(1) as u32)
+            else {
+                break;
+            };
+            match classify_reply(&short_resp, n, report_id, dev_idx, feat_idx, func_sw) {
+                ReplyMatch::Reply => return Ok(short_resp[..7].to_vec()),
+                ReplyMatch::Error(code) => return Err(Some(code)),
+                ReplyMatch::Other => continue,
+            }
         }
     }
     Err(None)
@@ -152,7 +189,15 @@ fn classify_hidpp10_register_reply(resp: &[u8], n: usize, reg: u8, param0: u8) -
     }
 }
 
-fn hidpp10_read_long_register(
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RegisterRead {
+    Reply(Vec<u8>),
+    Error(u8),
+    Timeout,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hidpp10_read_long_register_status(
     handle: &HidHandle,
     short_handle: Option<&HidHandle>,
     report_id: u8,
@@ -160,15 +205,20 @@ fn hidpp10_read_long_register(
     reg: u8,
     param0: u8,
     param1: u8,
-) -> Option<Vec<u8>> {
+    prefer_short_only: bool,
+) -> RegisterRead {
     if report_id != 0x11 || report_len < 20 {
-        return None;
+        return RegisterRead::Timeout;
     }
     // Prefer sending the 7-byte (0x10) request on the sibling short collection when
     // available (HID++ 1.0 GET_LONG_REGISTER 0x83 is defined as a short request with
     // a 20-byte reply), falling back to a padded 0x11 request on the long handle.
     let candidates: Vec<(&HidHandle, u8, usize)> = if let Some(sh) = short_handle {
-        vec![(sh, 0x10, 7), (handle, 0x11, report_len)]
+        if prefer_short_only {
+            vec![(sh, 0x10, 7)]
+        } else {
+            vec![(sh, 0x10, 7), (handle, 0x11, report_len)]
+        }
     } else {
         vec![(handle, 0x11, report_len)]
     };
@@ -182,11 +232,14 @@ fn hidpp10_read_long_register(
         req[4] = param0;
         req[5] = param1;
         handle.flush_queue();
-        if !tx_handle.write_overlapped(&req, 60) {
+        if let Some(sh) = short_handle {
+            sh.flush_queue();
+        }
+        if !tx_handle.write_overlapped(&req, 80) {
             continue;
         }
-        let deadline = Instant::now() + Duration::from_millis(60);
-        for _ in 0..8 {
+        let deadline = Instant::now() + Duration::from_millis(100);
+        for _ in 0..16 {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 break;
             };
@@ -197,14 +250,56 @@ fn hidpp10_read_long_register(
             match classify_hidpp10_register_reply(&resp, n, reg, param0) {
                 ReplyMatch::Reply => {
                     resp.truncate(n);
-                    return Some(resp);
+                    return RegisterRead::Reply(resp);
                 }
-                ReplyMatch::Error(_) => return None,
+                ReplyMatch::Error(code) => return RegisterRead::Error(code),
                 ReplyMatch::Other => continue,
             }
         }
+        if let Some(sh) = short_handle {
+            let mut short_resp = [0u8; 7];
+            let drain_deadline = Instant::now() + Duration::from_millis(HIDPP_SHORT_DRAIN_MS);
+            for _ in 0..16 {
+                let Some(remaining) = drain_deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let Some(n) =
+                    sh.read_overlapped(&mut short_resp, remaining.as_millis().max(1) as u32)
+                else {
+                    break;
+                };
+                match classify_hidpp10_register_reply(&short_resp, n, reg, param0) {
+                    ReplyMatch::Error(code) => return RegisterRead::Error(code),
+                    ReplyMatch::Reply | ReplyMatch::Other => continue,
+                }
+            }
+        }
     }
-    None
+    RegisterRead::Timeout
+}
+
+fn hidpp10_read_long_register(
+    handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
+    report_id: u8,
+    report_len: usize,
+    reg: u8,
+    param0: u8,
+    param1: u8,
+) -> Option<Vec<u8>> {
+    match hidpp10_read_long_register_status(
+        handle,
+        short_handle,
+        report_id,
+        report_len,
+        reg,
+        param0,
+        param1,
+        false,
+    ) {
+        RegisterRead::Reply(v) => Some(v),
+        RegisterRead::Error(_) | RegisterRead::Timeout => None,
+    }
 }
 
 fn decode_hidpp10_device_type(code: u8) -> Option<DeviceKind> {
@@ -272,6 +367,117 @@ fn parse_bolt_device_name(resp: &[u8]) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BoltSlotState {
+    Paired {
+        name: Option<String>,
+        kind: DeviceKind,
+    },
+    Empty,
+    Unknown,
+}
+
+/// Classifies a Bolt `0xB5` (`0x50 + slot`) register read.
+/// Returns `Some(Some(kind))` when paired, `Some(None)` when confirmed empty
+/// (zero WPID or `ERR_INVALID_PARAM_VALUE`), or `None` when uncertain.
+fn classify_bolt_slot_register(res: &RegisterRead) -> Option<Option<DeviceKind>> {
+    match res {
+        RegisterRead::Reply(info) => Some(parse_bolt_pairing_info(info)),
+        RegisterRead::Error(HIDPP_ERR_INVALID_PARAM_VALUE) => Some(None),
+        RegisterRead::Error(_) | RegisterRead::Timeout => None,
+    }
+}
+
+fn read_bolt_slot_name(
+    handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
+    report_id: u8,
+    report_len: usize,
+    dev_idx: u8,
+    prefer_short_only: bool,
+) -> Option<String> {
+    let mut name_bytes = Vec::new();
+    let mut offset = 1u8;
+    for _ in 0..4 {
+        let RegisterRead::Reply(resp) = hidpp10_read_long_register_status(
+            handle,
+            short_handle,
+            report_id,
+            report_len,
+            HIDPP10_REG_PAIRING_INFO,
+            0x60 + dev_idx,
+            offset,
+            prefer_short_only,
+        ) else {
+            break;
+        };
+        let Some((total_len, chunk)) = parse_bolt_name_chunk(&resp) else {
+            break;
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        let remaining = total_len.saturating_sub(name_bytes.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        name_bytes.extend_from_slice(&chunk[..take]);
+        if name_bytes.len() >= total_len || name_bytes.len() >= 52 {
+            break;
+        }
+        offset = (name_bytes.len() + 1) as u8;
+    }
+    let name = String::from_utf8_lossy(&name_bytes).trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+fn discover_bolt_slots(
+    handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
+    report_id: u8,
+    report_len: usize,
+) -> [BoltSlotState; 6] {
+    let mut slots = std::array::from_fn(|_| BoltSlotState::Unknown);
+    let mut short_worked = false;
+    for slot in 1u8..=6 {
+        let res = hidpp10_read_long_register_status(
+            handle,
+            short_handle,
+            report_id,
+            report_len,
+            HIDPP10_REG_PAIRING_INFO,
+            0x50 + slot,
+            0,
+            short_worked,
+        );
+        slots[usize::from(slot - 1)] = match classify_bolt_slot_register(&res) {
+            Some(Some(kind)) => {
+                if short_handle.is_some() {
+                    short_worked = true;
+                }
+                let name = read_bolt_slot_name(
+                    handle,
+                    short_handle,
+                    report_id,
+                    report_len,
+                    slot,
+                    short_worked,
+                );
+                BoltSlotState::Paired { name, kind }
+            }
+            Some(None) => {
+                if short_handle.is_some() {
+                    short_worked = true;
+                }
+                BoltSlotState::Empty
+            }
+            None => BoltSlotState::Unknown,
+        };
+    }
+    slots
+}
+
 fn read_receiver_paired_slot(
     handle: &HidHandle,
     short_handle: Option<&HidHandle>,
@@ -294,39 +500,8 @@ fn read_receiver_paired_slot(
             0,
         )?;
         let kind = parse_bolt_pairing_info(&info)?;
-        let mut name_bytes = Vec::new();
-        let mut offset = 1u8;
-        for _ in 0..4 {
-            let Some(resp) = hidpp10_read_long_register(
-                handle,
-                short_handle,
-                report_id,
-                report_len,
-                HIDPP10_REG_PAIRING_INFO,
-                0x60 + dev_idx,
-                offset,
-            ) else {
-                break;
-            };
-            let Some((total_len, chunk)) = parse_bolt_name_chunk(&resp) else {
-                break;
-            };
-            if chunk.is_empty() {
-                break;
-            }
-            let remaining = total_len.saturating_sub(name_bytes.len());
-            if remaining == 0 {
-                break;
-            }
-            let take = chunk.len().min(remaining);
-            name_bytes.extend_from_slice(&chunk[..take]);
-            if name_bytes.len() >= total_len || name_bytes.len() >= 52 {
-                break;
-            }
-            offset = (name_bytes.len() + 1) as u8;
-        }
-        let name = String::from_utf8_lossy(&name_bytes).trim().to_string();
-        Some(((!name.is_empty()).then_some(name), kind))
+        let name = read_bolt_slot_name(handle, short_handle, report_id, report_len, dev_idx, false);
+        Some((name, kind))
     } else {
         let info = hidpp10_read_long_register(
             handle,
@@ -354,19 +529,23 @@ fn read_receiver_paired_slot(
 
 fn find_feature_result(
     handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
     report_id: u8,
     report_len: usize,
     dev_idx: u8,
     feature_id: u16,
+    timeout_ms: u32,
 ) -> Result<Option<u8>, Option<u8>> {
     let resp = hidpp_exchange(
         handle,
+        short_handle,
         report_id,
         report_len,
         dev_idx,
         0x00, // IRoot
         0x0A, // getFeature (func 0, sw 0xA)
         &[(feature_id >> 8) as u8, (feature_id & 0xFF) as u8],
+        timeout_ms,
     )?;
     let idx = resp[4];
     Ok((idx != 0).then_some(idx))
@@ -374,14 +553,23 @@ fn find_feature_result(
 
 fn find_feature(
     handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
     report_id: u8,
     report_len: usize,
     dev_idx: u8,
     feature_id: u16,
 ) -> Option<u8> {
-    find_feature_result(handle, report_id, report_len, dev_idx, feature_id)
-        .ok()
-        .flatten()
+    find_feature_result(
+        handle,
+        short_handle,
+        report_id,
+        report_len,
+        dev_idx,
+        feature_id,
+        HIDPP_DEFAULT_TIMEOUT_MS,
+    )
+    .ok()
+    .flatten()
 }
 
 fn decode_hidpp_battery(percent: u8, state: u8) -> Option<(u8, ChargeStatus)> {
@@ -424,11 +612,86 @@ enum HidppBatteryProbe {
     Absent,
 }
 
-fn probe_hidpp_battery(
+fn should_retry_unified_after_probe(
+    unified_timed_out: bool,
+    known_paired: bool,
+    device_responded: bool,
+) -> bool {
+    unified_timed_out && !known_paired && device_responded
+}
+
+fn probe_unified_battery(
     handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
     report_id: u8,
     report_len: usize,
     dev_idx: u8,
+    timeout_ms: u32,
+    retry_find_timeout: Option<u32>,
+) -> Result<Option<(u8, ChargeStatus)>, Option<u8>> {
+    let find_res = match find_feature_result(
+        handle,
+        short_handle,
+        report_id,
+        report_len,
+        dev_idx,
+        0x1004,
+        timeout_ms,
+    ) {
+        Err(None) if let Some(retry_ms) = retry_find_timeout => find_feature_result(
+            handle,
+            short_handle,
+            report_id,
+            report_len,
+            dev_idx,
+            0x1004,
+            retry_ms,
+        ),
+        other => other,
+    };
+    match find_res {
+        Ok(Some(fidx)) => {
+            let reply = match hidpp_exchange(
+                handle,
+                short_handle,
+                report_id,
+                report_len,
+                dev_idx,
+                fidx,
+                0x1A,
+                &[],
+                timeout_ms,
+            ) {
+                Err(None) => hidpp_exchange(
+                    handle,
+                    short_handle,
+                    report_id,
+                    report_len,
+                    dev_idx,
+                    fidx,
+                    0x1A,
+                    &[],
+                    HIDPP_RETRY_TIMEOUT_MS,
+                ),
+                other => other,
+            };
+            match reply {
+                Ok(r) => Ok(decode_unified_battery(r[4], r[5], r[6])),
+                Err(e) => Err(e),
+            }
+        }
+        Ok(None) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn probe_hidpp_battery(
+    handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
+    report_id: u8,
+    report_len: usize,
+    dev_idx: u8,
+    known_paired: bool,
 ) -> HidppBatteryProbe {
     let mut saw_resource_error = false;
     let mut note_err = |err: Option<u8>| {
@@ -436,32 +699,75 @@ fn probe_hidpp_battery(
             saw_resource_error = true;
         }
     };
+    let timeout_ms = if known_paired {
+        HIDPP_PAIRED_TIMEOUT_MS
+    } else {
+        HIDPP_DEFAULT_TIMEOUT_MS
+    };
+    let retry_find = known_paired.then_some(HIDPP_RETRY_TIMEOUT_MS);
+    let mut unified_timed_out = false;
+    let mut device_responded = false;
 
     // 1. Unified Battery (0x1004) - modern G Pro X Superlight / G915 X / MX / Bolt devices
-    match find_feature_result(handle, report_id, report_len, dev_idx, 0x1004) {
-        Ok(Some(fidx)) => {
-            match hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x1A, &[]) {
-                Ok(r) => {
-                    if let Some((pct, status)) = decode_unified_battery(r[4], r[5], r[6]) {
-                        return HidppBatteryProbe::Live(pct, status);
-                    }
-                }
-                Err(e) => note_err(e),
-            }
-        }
+    match probe_unified_battery(
+        handle,
+        short_handle,
+        report_id,
+        report_len,
+        dev_idx,
+        timeout_ms,
+        retry_find,
+    ) {
+        Ok(Some((pct, status))) => return HidppBatteryProbe::Live(pct, status),
         Ok(None) => {}
         Err(e) => {
             if e == Some(HIDPP_ERR_RESOURCE_ERROR) && (1..=6).contains(&dev_idx) {
                 return HidppBatteryProbe::Sleeping;
+            }
+            if e.is_none() {
+                unified_timed_out = true;
             }
             note_err(e);
         }
     }
 
     // 2. Battery Status (0x1000)
-    match find_feature_result(handle, report_id, report_len, dev_idx, 0x1000) {
+    match find_feature_result(
+        handle,
+        short_handle,
+        report_id,
+        report_len,
+        dev_idx,
+        0x1000,
+        timeout_ms,
+    ) {
         Ok(Some(fidx)) => {
-            match hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x0A, &[]) {
+            device_responded = true;
+            let reply = match hidpp_exchange(
+                handle,
+                short_handle,
+                report_id,
+                report_len,
+                dev_idx,
+                fidx,
+                0x0A,
+                &[],
+                timeout_ms,
+            ) {
+                Err(None) => hidpp_exchange(
+                    handle,
+                    short_handle,
+                    report_id,
+                    report_len,
+                    dev_idx,
+                    fidx,
+                    0x0A,
+                    &[],
+                    HIDPP_RETRY_TIMEOUT_MS,
+                ),
+                other => other,
+            };
+            match reply {
                 Ok(r) => {
                     if let Some((pct, status)) = decode_hidpp_battery(r[4], r[6]) {
                         return HidppBatteryProbe::Live(pct, status);
@@ -470,14 +776,49 @@ fn probe_hidpp_battery(
                 Err(e) => note_err(e),
             }
         }
-        Ok(None) => {}
+        Ok(None) => {
+            device_responded = true;
+        }
         Err(e) => note_err(e),
     }
 
     // 3. Battery Voltage (0x1001) - G Pro Wireless / G305 / G502 Lightspeed
-    match find_feature_result(handle, report_id, report_len, dev_idx, 0x1001) {
+    match find_feature_result(
+        handle,
+        short_handle,
+        report_id,
+        report_len,
+        dev_idx,
+        0x1001,
+        timeout_ms,
+    ) {
         Ok(Some(fidx)) => {
-            match hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x0A, &[]) {
+            device_responded = true;
+            let reply = match hidpp_exchange(
+                handle,
+                short_handle,
+                report_id,
+                report_len,
+                dev_idx,
+                fidx,
+                0x0A,
+                &[],
+                timeout_ms,
+            ) {
+                Err(None) => hidpp_exchange(
+                    handle,
+                    short_handle,
+                    report_id,
+                    report_len,
+                    dev_idx,
+                    fidx,
+                    0x0A,
+                    &[],
+                    HIDPP_RETRY_TIMEOUT_MS,
+                ),
+                other => other,
+            };
+            match reply {
                 Ok(r) => {
                     let mv = u16::from_be_bytes([r[4], r[5]]);
                     let flags = r[6];
@@ -498,8 +839,30 @@ fn probe_hidpp_battery(
                 Err(e) => note_err(e),
             }
         }
-        Ok(None) => {}
+        Ok(None) => {
+            device_responded = true;
+        }
         Err(e) => note_err(e),
+    }
+
+    // A previously unknown device may wake on the first packet and answer 0x1000/0x1001
+    // after 0x1004 already timed out. Retry 0x1004 once in that case.
+    if should_retry_unified_after_probe(unified_timed_out, known_paired, device_responded) {
+        match probe_unified_battery(
+            handle,
+            short_handle,
+            report_id,
+            report_len,
+            dev_idx,
+            HIDPP_RETRY_TIMEOUT_MS,
+            None,
+        ) {
+            Ok(Some((pct, status))) => return HidppBatteryProbe::Live(pct, status),
+            Err(Some(HIDPP_ERR_RESOURCE_ERROR)) if (1..=6).contains(&dev_idx) => {
+                return HidppBatteryProbe::Sleeping;
+            }
+            _ => {}
+        }
     }
 
     if saw_resource_error && (1..=6).contains(&dev_idx) {
@@ -610,14 +973,30 @@ fn decode_legacy_headset_battery(resp: &[u8]) -> Option<(u8, ChargeStatus)> {
 
 /// Direct HID++ 20-byte headset voltage fallback for G533 (`0x0A66`), G535 (`0x0AC4`),
 /// G933/G935/G733/G Pro X Wireless when standard `IRoot` feature lookup does not reply.
-fn read_legacy_headset_battery(handle: &HidHandle, pid: u16) -> Option<(u8, ChargeStatus)> {
+fn read_legacy_headset_battery(
+    handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
+    pid: u16,
+) -> Option<(u8, ChargeStatus)> {
     let (feat_idx, func_sw) = legacy_headset_query(pid)?;
-    let r = hidpp_exchange(handle, 0x11, 20, 0xFF, feat_idx, func_sw, &[]).ok()?;
+    let r = hidpp_exchange(
+        handle,
+        short_handle,
+        0x11,
+        20,
+        0xFF,
+        feat_idx,
+        func_sw,
+        &[],
+        HIDPP_DEFAULT_TIMEOUT_MS,
+    )
+    .ok()?;
     decode_legacy_headset_battery(&r)
 }
 
 fn read_hidpp_device_name_and_kind(
     handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
     report_id: u8,
     report_len: usize,
     dev_idx: u8,
@@ -625,47 +1004,76 @@ fn read_hidpp_device_name_and_kind(
     if report_len < 20 {
         return (None, None);
     }
-    let Some(fidx) = find_feature(handle, report_id, report_len, dev_idx, 0x0005) else {
+    let Some(fidx) = find_feature(handle, short_handle, report_id, report_len, dev_idx, 0x0005)
+    else {
         return (None, None);
     };
 
-    let kind = hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x2A, &[])
-        .ok()
-        .and_then(|r| match r[4] {
-            0 | 2 => Some(DeviceKind::Keyboard),
-            3..=5 => Some(DeviceKind::Mouse),
-            6 => Some(DeviceKind::Headset),
-            7 => Some(DeviceKind::Gamepad),
-            _ => None,
-        });
+    let kind = hidpp_exchange(
+        handle,
+        short_handle,
+        report_id,
+        report_len,
+        dev_idx,
+        fidx,
+        0x2A,
+        &[],
+        HIDPP_DEFAULT_TIMEOUT_MS,
+    )
+    .ok()
+    .and_then(|r| match r[4] {
+        0 | 2 => Some(DeviceKind::Keyboard),
+        3..=5 => Some(DeviceKind::Mouse),
+        6 => Some(DeviceKind::Headset),
+        7 => Some(DeviceKind::Gamepad),
+        _ => None,
+    });
 
-    let name = hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x0A, &[])
-        .ok()
-        .and_then(|r| {
-            let total_len = (r[4] as usize).min(48);
-            if total_len == 0 {
-                return None;
+    let name = hidpp_exchange(
+        handle,
+        short_handle,
+        report_id,
+        report_len,
+        dev_idx,
+        fidx,
+        0x0A,
+        &[],
+        HIDPP_DEFAULT_TIMEOUT_MS,
+    )
+    .ok()
+    .and_then(|r| {
+        let total_len = (r[4] as usize).min(48);
+        if total_len == 0 {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(total_len);
+        while bytes.len() < total_len {
+            let off = bytes.len() as u8;
+            let Ok(chunk) = hidpp_exchange(
+                handle,
+                short_handle,
+                report_id,
+                report_len,
+                dev_idx,
+                fidx,
+                0x1A,
+                &[off],
+                HIDPP_DEFAULT_TIMEOUT_MS,
+            ) else {
+                break;
+            };
+            let take = (total_len - bytes.len()).min(chunk.len().saturating_sub(4));
+            if take == 0 {
+                break;
             }
-            let mut bytes = Vec::with_capacity(total_len);
-            while bytes.len() < total_len {
-                let off = bytes.len() as u8;
-                let Ok(chunk) =
-                    hidpp_exchange(handle, report_id, report_len, dev_idx, fidx, 0x1A, &[off])
-                else {
-                    break;
-                };
-                let take = (total_len - bytes.len()).min(chunk.len().saturating_sub(4));
-                if take == 0 {
-                    break;
-                }
-                bytes.extend_from_slice(&chunk[4..4 + take]);
-            }
-            if let Some(nul) = bytes.iter().position(|&b| b == 0) {
-                bytes.truncate(nul);
-            }
-            let s = String::from_utf8_lossy(&bytes).trim().to_string();
-            if s.is_empty() { None } else { Some(s) }
-        });
+            bytes.extend_from_slice(&chunk[4..4 + take]);
+        }
+        if let Some(nul) = bytes.iter().position(|&b| b == 0) {
+            bytes.truncate(nul);
+        }
+        let s = String::from_utf8_lossy(&bytes).trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    });
 
     (name, kind)
 }
@@ -735,6 +1143,31 @@ fn resolve_slot_name(base_name: &str, feat_name: Option<String>, dev_idx: u8) ->
     } else {
         base_name.to_string()
     }
+}
+
+fn resolve_live_slot_identity(
+    base_name: &str,
+    name_idx: u8,
+    feat_name: Option<String>,
+    feat_kind: Option<DeviceKind>,
+    paired: Option<(Option<&str>, DeviceKind)>,
+    cached: Option<&CachedLogiSlot>,
+) -> (String, DeviceKind) {
+    let generic_name = resolve_slot_name(base_name, None, name_idx);
+    let cached_name = cached
+        .filter(|c| c.name != generic_name)
+        .map(|c| c.name.as_str());
+    let has_feat_name = feat_name.is_some();
+    let paired_name = paired.and_then(|(n, _)| n);
+    let slot_name = feat_name
+        .or_else(|| paired_name.map(ToOwned::to_owned))
+        .or_else(|| cached_name.map(ToOwned::to_owned))
+        .unwrap_or(generic_name);
+    let kind = feat_kind
+        .or_else(|| paired.map(|(_, k)| k))
+        .or_else(|| cached.filter(|_| !has_feat_name).map(|c| c.kind))
+        .unwrap_or_else(|| guess_logi_kind(&slot_name));
+    (slot_name, kind)
 }
 
 #[derive(Clone)]
@@ -860,30 +1293,101 @@ pub fn poll_logitech_cached(
         };
         let key_hash = crate::hid_util::physical_id_hash(&phys_key);
 
-        // Try a direct HID++ device first, then the six receiver slots.
-        for dev_idx in std::iter::once(0xFF).chain(1..=6) {
+        let is_bolt_receiver = dev.pid == LOGI_BOLT_PID && !bluetooth && report_len == 20;
+        let bolt_slots = is_bolt_receiver.then(|| {
+            let slots = discover_bolt_slots(&handle, short_handle.as_ref(), report_id, report_len);
+            if slots.iter().any(|s| !matches!(s, BoltSlotState::Unknown)) {
+                saw_receiver_reply = true;
+            }
+            crate::diagnostics::protocol_result(&dev.path, || {
+                let parts: Vec<String> = slots
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| match s {
+                        BoltSlotState::Paired { .. } => format!("{}:paired", i + 1),
+                        BoltSlotState::Empty => format!("{}:empty", i + 1),
+                        BoltSlotState::Unknown => format!("{}:unknown", i + 1),
+                    })
+                    .collect();
+                format!("Bolt 0xB5 {}", parts.join(" "))
+            });
+            slots
+        });
+
+        // Bolt receivers expose only pairing slots 1..=6; other receivers and
+        // direct devices try 0xFF first, then slots 1..=6.
+        let slot_indices: &[u8] = if is_bolt_receiver {
+            &[1, 2, 3, 4, 5, 6]
+        } else {
+            &[0xFF, 1, 2, 3, 4, 5, 6]
+        };
+        for &dev_idx in slot_indices {
             let slot_block_id = format!("hid:{key_hash:016x}:{dev_idx}");
             if blocked.contains(slot_block_id.as_str()) {
                 continue;
             }
-            match probe_hidpp_battery(&handle, report_id, report_len, dev_idx) {
+            let bolt_slot = bolt_slots.as_ref().and_then(|s| {
+                (1..=6)
+                    .contains(&dev_idx)
+                    .then(|| &s[usize::from(dev_idx - 1)])
+            });
+            if matches!(bolt_slot, Some(BoltSlotState::Empty)) {
+                cache.known.remove(&(phys_key.clone(), dev_idx));
+                continue;
+            }
+            let paired_info = match bolt_slot {
+                Some(BoltSlotState::Paired { name, kind }) => Some((name.as_deref(), *kind)),
+                _ => None,
+            };
+            let id_idx = if bluetooth { 0xFF } else { dev_idx };
+            let known_paired =
+                paired_info.is_some() || cache.known.contains_key(&(phys_key.clone(), id_idx));
+
+            let probe = probe_hidpp_battery(
+                &handle,
+                short_handle.as_ref(),
+                report_id,
+                report_len,
+                dev_idx,
+                known_paired,
+            );
+            if is_bolt_receiver {
+                let state = match probe {
+                    HidppBatteryProbe::Live(_, _) => "live",
+                    HidppBatteryProbe::Sleeping => "sleeping",
+                    HidppBatteryProbe::Absent => "absent",
+                };
+                crate::diagnostics::protocol_result(&dev.path, || {
+                    format!("Bolt slot {dev_idx}={state}")
+                });
+            }
+            match probe {
                 HidppBatteryProbe::Live(pct, status) => {
                     found_any = true;
                     // Receiver slots and direct Bluetooth devices can report their
                     // own name and type (feature 0x0005). A receiver itself (0xFF)
                     // is not queried, as before.
                     let (feat_name, feat_kind) = if dev_idx != 0xFF || bluetooth {
-                        read_hidpp_device_name_and_kind(&handle, report_id, report_len, dev_idx)
+                        read_hidpp_device_name_and_kind(
+                            &handle,
+                            short_handle.as_ref(),
+                            report_id,
+                            report_len,
+                            dev_idx,
+                        )
                     } else {
                         (None, None)
                     };
                     // A direct Bluetooth device is never a numbered receiver slot.
                     let name_idx = if bluetooth { 0xFF } else { dev_idx };
-                    let slot_name = resolve_slot_name(&base_name, feat_name, name_idx);
-                    let kind = feat_kind.unwrap_or_else(|| guess_logi_kind(&slot_name));
-                    // Keep one stable identity for a direct Bluetooth device even
-                    // when it only answered on a slot index.
-                    let id_idx = if bluetooth { 0xFF } else { dev_idx };
+                    let (slot_name, kind) = resolve_live_slot_identity(
+                        &base_name,
+                        name_idx,
+                        feat_name,
+                        feat_kind,
+                        paired_info,
+                        cache.known.get(&(phys_key.clone(), id_idx)),
+                    );
                     let stable_id = dev.stable_id(format!("logitech:{:04x}:{id_idx}", dev.pid));
                     cache.known.insert(
                         (phys_key.clone(), id_idx),
@@ -917,7 +1421,6 @@ pub fn poll_logitech_cached(
                     }
                 }
                 HidppBatteryProbe::Sleeping => {
-                    let id_idx = if bluetooth { 0xFF } else { dev_idx };
                     if let Some(cached) = cache.known.get(&(phys_key.clone(), id_idx)) {
                         found_any = true;
                         saw_receiver_reply = true;
@@ -939,6 +1442,40 @@ pub fn poll_logitech_cached(
                         if dev_idx == 0xFF || bluetooth {
                             break;
                         }
+                    } else if let Some((paired_name, paired_kind)) = paired_info {
+                        found_any = true;
+                        saw_receiver_reply = true;
+                        let stable_id = dev.stable_id(format!("logitech:{:04x}:{id_idx}", dev.pid));
+                        let slot_name = resolve_slot_name(
+                            &base_name,
+                            paired_name.map(ToOwned::to_owned),
+                            id_idx,
+                        );
+                        cache.known.insert(
+                            (phys_key.clone(), id_idx),
+                            CachedLogiSlot {
+                                id: stable_id.clone(),
+                                name: slot_name.clone(),
+                                kind: paired_kind,
+                                connection,
+                                container_id: dev.container_id.clone(),
+                            },
+                        );
+                        emitted_slots.insert((phys_key.clone(), id_idx));
+                        out.push(DeviceBattery {
+                            id: stable_id,
+                            kind: paired_kind,
+                            name: slot_name,
+                            connection,
+                            percent: None,
+                            status: ChargeStatus::Sleeping,
+                            container_id: dev.container_id.clone(),
+                            eta_minutes: None,
+                            since_charge_mins: None,
+                            battery_parts: None,
+                            history_points: Vec::new(),
+                            last_seen: Instant::now(),
+                        });
                     } else if !bluetooth {
                         saw_receiver_reply = true;
                         if let Some((paired_name, paired_kind)) = read_receiver_paired_slot(
@@ -981,14 +1518,53 @@ pub fn poll_logitech_cached(
                         }
                     }
                 }
-                HidppBatteryProbe::Absent => {}
+                HidppBatteryProbe::Absent => {
+                    if let Some((paired_name, paired_kind)) = paired_info {
+                        found_any = true;
+                        let (slot_name, kind) = resolve_live_slot_identity(
+                            &base_name,
+                            id_idx,
+                            None,
+                            None,
+                            Some((paired_name, paired_kind)),
+                            cache.known.get(&(phys_key.clone(), id_idx)),
+                        );
+                        let stable_id = dev.stable_id(format!("logitech:{:04x}:{id_idx}", dev.pid));
+                        cache.known.insert(
+                            (phys_key.clone(), id_idx),
+                            CachedLogiSlot {
+                                id: stable_id.clone(),
+                                name: slot_name.clone(),
+                                kind,
+                                connection,
+                                container_id: dev.container_id.clone(),
+                            },
+                        );
+                        emitted_slots.insert((phys_key.clone(), id_idx));
+                        out.push(DeviceBattery {
+                            id: stable_id,
+                            kind,
+                            name: slot_name,
+                            connection,
+                            percent: None,
+                            status: ChargeStatus::Sleeping,
+                            container_id: dev.container_id.clone(),
+                            eta_minutes: None,
+                            since_charge_mins: None,
+                            battery_parts: None,
+                            history_points: Vec::new(),
+                            last_seen: Instant::now(),
+                        });
+                    }
+                }
             }
         }
 
         if found_any || saw_receiver_reply {
             seen.insert(key);
         } else if report_len == 20
-            && let Some((pct, status)) = read_legacy_headset_battery(&handle, dev.pid)
+            && let Some((pct, status)) =
+                read_legacy_headset_battery(&handle, short_handle.as_ref(), dev.pid)
         {
             seen.insert(key);
             out.push(DeviceBattery {
@@ -1437,6 +2013,81 @@ mod tests {
             assembled.extend_from_slice(&bytes[..take]);
         }
         assert_eq!(String::from_utf8(assembled).unwrap(), "Signature M650 L");
+    }
+
+    #[test]
+    fn classifies_bolt_slot_register_reads() {
+        let paired_kb =
+            RegisterRead::Reply(reply(&[0x11, 0xFF, 0x83, 0xB5, 0x51, 0x01, 0x78, 0xB3]));
+        assert_eq!(
+            classify_bolt_slot_register(&paired_kb),
+            Some(Some(DeviceKind::Keyboard))
+        );
+        let empty_wpid =
+            RegisterRead::Reply(reply(&[0x11, 0xFF, 0x83, 0xB5, 0x52, 0x02, 0x00, 0x00]));
+        assert_eq!(classify_bolt_slot_register(&empty_wpid), Some(None));
+        assert_eq!(
+            classify_bolt_slot_register(&RegisterRead::Error(HIDPP_ERR_INVALID_PARAM_VALUE)),
+            Some(None)
+        );
+        assert_eq!(
+            classify_bolt_slot_register(&RegisterRead::Error(0x05)),
+            None
+        );
+        assert_eq!(classify_bolt_slot_register(&RegisterRead::Timeout), None);
+    }
+
+    #[test]
+    fn retries_unified_battery_only_when_unknown_device_responded_later() {
+        assert!(should_retry_unified_after_probe(true, false, true));
+        assert!(!should_retry_unified_after_probe(false, false, true));
+        assert!(!should_retry_unified_after_probe(true, true, true));
+        assert!(!should_retry_unified_after_probe(true, false, false));
+    }
+
+    #[test]
+    fn preserves_slot_identity_when_feature_name_times_out() {
+        let cached = CachedLogiSlot {
+            id: "logitech:c548:1".into(),
+            name: "MX Keys S".into(),
+            kind: DeviceKind::Keyboard,
+            connection: ConnectionType::Wireless24G,
+            container_id: None,
+        };
+        // Live feature 0x0005 name/kind wins and updates if a new device is paired.
+        assert_eq!(
+            resolve_live_slot_identity(
+                "USB Receiver",
+                1,
+                Some("MX Master 3S".into()),
+                Some(DeviceKind::Mouse),
+                Some((Some("MX Keys S"), DeviceKind::Keyboard)),
+                Some(&cached),
+            ),
+            ("MX Master 3S".into(), DeviceKind::Mouse)
+        );
+        // Bolt 0xB5 paired name/kind used when feature 0x0005 times out.
+        assert_eq!(
+            resolve_live_slot_identity(
+                "USB Receiver",
+                1,
+                None,
+                None,
+                Some((Some("MX Anywhere 3S"), DeviceKind::Mouse)),
+                Some(&cached),
+            ),
+            ("MX Anywhere 3S".into(), DeviceKind::Mouse)
+        );
+        // Cached non-generic name/kind preserved when both feature 0x0005 and 0xB5 are absent.
+        assert_eq!(
+            resolve_live_slot_identity("USB Receiver", 1, None, None, None, Some(&cached)),
+            ("MX Keys S".into(), DeviceKind::Keyboard)
+        );
+        // Falls back to generic name when nothing richer is known.
+        assert_eq!(
+            resolve_live_slot_identity("USB Receiver", 2, None, None, None, None),
+            ("USB Receiver #2".into(), DeviceKind::Mouse)
+        );
     }
 
     #[test]
