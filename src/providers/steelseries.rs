@@ -206,6 +206,21 @@ const KNOWN_STEELSERIES: &[SsSpec] = &[
         name: "Arctis 7+ P",
         proto: SsProtocol::NovaDiscrete,
     },
+    SsSpec {
+        pid: 0x2212,
+        name: "Arctis 7P+",
+        proto: SsProtocol::NovaDiscrete,
+    },
+    SsSpec {
+        pid: 0x2216,
+        name: "Arctis 7X+",
+        proto: SsProtocol::NovaDiscrete,
+    },
+    SsSpec {
+        pid: 0x2236,
+        name: "Arctis 7+ Destiny 2",
+        proto: SsProtocol::NovaDiscrete,
+    },
 ];
 
 fn parse_nova_status_packet(resp: &[u8], discrete: bool) -> Option<(Option<u8>, ChargeStatus)> {
@@ -1334,6 +1349,70 @@ mod tests {
         assert_eq!(
             parse_rival_mouse_packet(&chg),
             Some((Some(42), ChargeStatus::Charging))
+        );
+    }
+
+    #[test]
+    fn arctis_7_plus_variants_use_discrete_25_percent_steps() {
+        for pid in [0x2212u16, 0x2216, 0x2236] {
+            let mut dev = HidDeviceEntry {
+                path: Vec::new(),
+                path_str: format!(r"\\?\hid#vid_1038&pid_{pid:04x}&mi_03#test"),
+                vid: STEELSERIES_VID,
+                pid,
+                usage_page: 0xFFC0,
+                usage: 0x0001,
+                input_len: 65,
+                output_len: 65,
+                feature_len: 515,
+                product: "Arctis 7P+".into(),
+                container_id: None,
+            };
+            assert!(matches!(
+                headset_protocol(&dev),
+                Some((SsProtocol::NovaDiscrete, Some(_)))
+            ));
+            dev.usage_page = 0xFF00;
+            assert!(headset_protocol(&dev).is_none());
+            dev.usage_page = 0x000C;
+            assert!(headset_protocol(&dev).is_none());
+        }
+
+        // Exact reported #88 packet: b2=0x03 b3=0x04 b4=0x03 b5=0x00 -> 100% discharging (was 4%)
+        assert_eq!(
+            parse_nova_reply(
+                &[0x00, 0xB0, 0x03, 0x04, 0x03, 0x00],
+                SsProtocol::NovaDiscrete
+            ),
+            Some((Some(100), ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            parse_nova_reply(
+                &[0x00, 0xB0, 0x03, 0x01, 0x03, 0x00],
+                SsProtocol::NovaDiscrete
+            ),
+            Some((Some(25), ChargeStatus::Discharging))
+        );
+        assert_eq!(
+            parse_nova_reply(
+                &[0x00, 0xB0, 0x03, 0x03, 0x01, 0x00],
+                SsProtocol::NovaDiscrete
+            ),
+            Some((Some(75), ChargeStatus::Charging))
+        );
+        assert_eq!(
+            parse_nova_reply(
+                &[0x00, 0xB0, 0x03, 0x04, 0x01, 0x00],
+                SsProtocol::NovaDiscrete
+            ),
+            Some((Some(100), ChargeStatus::Full))
+        );
+        assert_eq!(
+            parse_nova_reply(
+                &[0x00, 0xB0, 0x00, 0x00, 0x00, 0x00],
+                SsProtocol::NovaDiscrete
+            ),
+            Some((None, ChargeStatus::Sleeping))
         );
     }
 

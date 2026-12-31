@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.32.6] - 2026-12-31
+
+### Fixed
+- **SteelSeries Arctis 7P+ / 7X+ / 7+ Destiny 2 Battery Scale (#88):** Mapped `1038:2212` (`Arctis 7P+`), `1038:2216` (`Arctis 7X+`), and `1038:2236` (`Arctis 7+ Destiny 2`) to `SsProtocol::NovaDiscrete` (0–4 steps × 25%). Previously they fell back to `NovaPercentage` and displayed discrete bar levels (`4`, `1`) literally as `4%` and `1%`. Thanks to `@czmenz`.
+
 ## [2.32.5] - 2026-12-31
 
 ### Fixed
