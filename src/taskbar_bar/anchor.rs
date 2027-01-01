@@ -68,6 +68,16 @@ pub(super) struct TaskbarAnchor {
     pub(super) dock_edge: DockEdge,
 }
 
+impl TaskbarAnchor {
+    pub(super) fn has_island_band(&self) -> bool {
+        !self.is_explorer
+            && ((self.tray_rc.right > self.tray_rc.left && self.tray_rc.bottom > self.tray_rc.top)
+                || (self.left_rc.right > self.left_rc.left
+                    && self.left_rc.bottom > self.left_rc.top)
+                || self.interior_islands.is_some())
+    }
+}
+
 pub(super) struct AnchorSnapshot {
     monitors: Vec<TaskbarAnchor>,
     rustyfiles: Vec<TaskbarAnchor>,

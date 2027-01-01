@@ -976,7 +976,6 @@ impl TaskbarWidget {
                 is_docked,
                 anchor.has_backdrop,
                 st.pill_bg,
-                st.glass_effect,
                 st.style,
                 st.spacing,
                 &scale,
@@ -993,7 +992,7 @@ impl TaskbarWidget {
                 let tb_w = (tb_rc.right - tb_rc.left).max(1);
                 let dock_scale = (tb_w as f32 / scale(56).max(1) as f32).clamp(0.65, 1.30);
                 let eff = sf * dock_scale;
-                let bar_w = if !anchor.has_backdrop {
+                let bar_w = if !anchor.has_backdrop || anchor.has_island_band() {
                     (((tb_w as f32) * sf).round() as i32).clamp(scale(42), scale(88))
                 } else {
                     ((((tb_w - scale(4)).max(scale(42)) as f32) * sf).round() as i32)
@@ -1062,7 +1061,7 @@ impl TaskbarWidget {
                     let ref_h = tb_h.min(scale(48));
                     let raw_bar_h = (((ref_h - scale(10)) as f32) * sf).round() as i32;
                     raw_bar_h.clamp(scale(24), (tb_h - 4).max(scale(24)))
-                } else if !anchor.has_backdrop {
+                } else if !anchor.has_backdrop || anchor.has_island_band() {
                     (((tb_h as f32) * sf).round() as i32).clamp(scale(20), tb_h.max(scale(20)))
                 } else {
                     ((((tb_h - scale(4)).max(scale(20)) as f32) * sf).round() as i32)
@@ -1289,17 +1288,14 @@ impl BarMetrics {
         is_docked: bool,
         has_backdrop: bool,
         pill_bg: bool,
-        glass_effect: bool,
         style: TaskbarStyle,
         spacing: TaskbarSpacing,
         scale: &impl Fn(i32) -> i32,
     ) -> Self {
         let is_floating_island = !is_docked && !has_backdrop;
-        let use_unified_capsule = !is_docked && pill_bg && (!has_backdrop || glass_effect);
-        let pad_x = if use_unified_capsule && is_floating_island {
+        let use_unified_capsule = !is_docked && pill_bg;
+        let pad_x = if use_unified_capsule {
             scale(11)
-        } else if use_unified_capsule {
-            scale(6)
         } else if spacing == TaskbarSpacing::Tight {
             scale(1)
         } else {
@@ -2363,26 +2359,11 @@ mod tests {
             assert!(
                 chip_width_for(&devices[0], true, 144, style, TaskbarSpacing::Normal, 0.8) > bare
             );
-            let m_tight = BarMetrics::compute(
-                true,
-                true,
-                true,
-                false,
-                style,
-                TaskbarSpacing::Tight,
-                &|v| v,
-            );
-            let m_normal = BarMetrics::compute(
-                true,
-                true,
-                true,
-                false,
-                style,
-                TaskbarSpacing::Normal,
-                &|v| v,
-            );
-            let m_wide =
-                BarMetrics::compute(true, true, true, false, style, TaskbarSpacing::Wide, &|v| v);
+            let m_tight =
+                BarMetrics::compute(true, true, true, style, TaskbarSpacing::Tight, &|v| v);
+            let m_normal =
+                BarMetrics::compute(true, true, true, style, TaskbarSpacing::Normal, &|v| v);
+            let m_wide = BarMetrics::compute(true, true, true, style, TaskbarSpacing::Wide, &|v| v);
             assert!(m_tight.h_gap < m_normal.h_gap && m_normal.h_gap < m_wide.h_gap);
             assert!(m_tight.v_gap < m_normal.v_gap && m_normal.v_gap < m_wide.v_gap);
             let (no_caption, base_height) = vertical_chip_metrics(style, &[None], |v| v * 2, 0.8);
@@ -3116,5 +3097,88 @@ mod tests {
             rustyfiles_dock_edge(&monitor, &monitor, &offscreen, 96, true),
             None
         );
+    }
+
+    #[test]
+    fn rustyfiles_maximized_backdrop_keeps_rounded_pill_capsule() {
+        let s = |v: i32| v;
+        let style = TaskbarStyle::Full;
+        let spacing = TaskbarSpacing::Normal;
+
+        // RustyFiles with solid/blur maximized backdrop keeps unified rounded pill capsule.
+        let rf_backdrop = BarMetrics::compute(false, true, true, style, spacing, &s);
+        assert!(rf_backdrop.use_unified_capsule);
+        assert!(!rf_backdrop.is_floating_island);
+        assert_eq!(rf_backdrop.pad_x, 11);
+        assert_eq!(rf_backdrop.pad_y, 9);
+        assert_eq!(
+            render::capsule_radius_for(rf_backdrop, 96, 44, false, &s),
+            22.0
+        );
+        assert_eq!(
+            render::capsule_radius_for(rf_backdrop, 48, 120, true, &s),
+            22.0
+        );
+
+        // Borderless RustyFiles dock (pill_bg = false) stays flat with 4px chip hover radius.
+        let rf_borderless = BarMetrics::compute(false, true, false, style, spacing, &s);
+        assert!(!rf_borderless.use_unified_capsule);
+        assert!(!rf_borderless.is_floating_island);
+        assert_eq!(
+            render::capsule_radius_for(rf_borderless, 96, 44, false, &s),
+            4.0
+        );
+
+        // Explorer native docked taskbar behavior is unchanged.
+        let explorer = BarMetrics::compute(true, true, true, style, spacing, &s);
+        assert!(!explorer.use_unified_capsule);
+        assert!(!explorer.is_floating_island);
+        assert_eq!(explorer.pad_x, 2);
+        assert_eq!(render::capsule_radius_for(explorer, 96, 44, false, &s), 4.0);
+
+        // TaskbarAnchor::has_island_band distinguishes island docks from backdrop-only and Explorer.
+        let island_rc = RECT {
+            left: 1710,
+            top: 1028,
+            right: 1908,
+            bottom: 1076,
+        };
+        let empty_rc = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let base_anchor = TaskbarAnchor {
+            hwnd: null_mut(),
+            tray_hwnd: null_mut(),
+            monitor: null_mut(),
+            tb_rc: RECT {
+                left: 0,
+                top: 1028,
+                right: 1920,
+                bottom: 1076,
+            },
+            tray_rc: island_rc,
+            left_rc: empty_rc,
+            interior_islands: None,
+            dpi: 96,
+            is_explorer: false,
+            has_backdrop: true,
+            dock_edge: DockEdge::Bottom,
+        };
+        assert!(base_anchor.has_island_band());
+
+        let backdrop_only = TaskbarAnchor {
+            tray_rc: empty_rc,
+            ..base_anchor
+        };
+        assert!(!backdrop_only.has_island_band());
+
+        let explorer_anchor = TaskbarAnchor {
+            is_explorer: true,
+            ..base_anchor
+        };
+        assert!(!explorer_anchor.has_island_band());
     }
 }

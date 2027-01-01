@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.33.2] - 2027-01-01
+
+### Fixed
+- **RustyFiles maximized backdrop pill shape (#97):** Kept BatTray's full rounded pill capsule and island-matched height on RustyFiles docks when a solid or blur maximized backdrop appears behind the islands, instead of collapsing into a 4 px rectangle — thanks `@riyaddl`.
+
 ## [2.33.1] - 2027-01-01
 
 ### Added

@@ -2029,6 +2029,21 @@ fn paint_horizontal_chips(canvas: &mut Canvas, state: &mut BarState, layout: &Ba
     }
 }
 
+pub(super) fn capsule_radius_for(
+    metrics: BarMetrics,
+    w: i32,
+    h: i32,
+    vertical: bool,
+    scale: &impl Fn(i32) -> i32,
+) -> f32 {
+    if metrics.use_unified_capsule {
+        let min_dim = if vertical { w } else { h };
+        (min_dim as f32 * 0.5).min(scale(22) as f32)
+    } else {
+        scale(4) as f32
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_layered_bar(
     hwnd: HWND,
@@ -2055,20 +2070,12 @@ pub(super) fn paint_layered_bar(
         is_docked,
         state.has_backdrop,
         state.pill_bg,
-        state.glass_effect,
         state.style,
         state.spacing,
         &s,
     );
     let addon_theme = state.addon_theme;
-    let capsule_radius = if metrics.use_unified_capsule && metrics.is_floating_island {
-        let min_dim = if state.dock_edge.is_vertical() { w } else { h };
-        (min_dim as f32 * 0.5).min(s(22) as f32)
-    } else if metrics.use_unified_capsule {
-        (s(5) as f32).min(w.min(h) as f32 * 0.5)
-    } else {
-        s(4) as f32
-    };
+    let capsule_radius = capsule_radius_for(metrics, w, h, state.dock_edge.is_vertical(), &s);
     let radius = s(4) as f32;
 
     if metrics.use_unified_capsule {
@@ -2456,7 +2463,7 @@ mod tests {
             let w = chip_width_for(&dev, false, 96, style, state.spacing, 1.0) + 8;
             let h = 38;
             let mut canvas = Canvas::new(w, h).expect("canvas");
-            let metrics = BarMetrics::compute(true, true, false, false, style, state.spacing, &s);
+            let metrics = BarMetrics::compute(true, true, false, style, state.spacing, &s);
             let layout = BarLayout {
                 w,
                 h,

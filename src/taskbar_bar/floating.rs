@@ -322,15 +322,7 @@ pub(super) fn place(
     let dpi = monitor_dpi(monitor, MDT_EFFECTIVE_DPI).map_or(96, |d| d.0.max(96));
     let scale = |v: i32| (v as f32 * dpi as f32 / 96.0).round() as i32;
     let sf = st.bar_scale.factor();
-    let metrics = BarMetrics::compute(
-        false,
-        false,
-        st.pill_bg,
-        st.glass_effect,
-        st.style,
-        st.spacing,
-        &scale,
-    );
+    let metrics = BarMetrics::compute(false, false, st.pill_bg, st.style, st.spacing, &scale);
     let available = work.right - work.left;
     let widths = st
         .devices
