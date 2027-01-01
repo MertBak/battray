@@ -15,6 +15,7 @@ mod model;
 mod polling;
 mod popup;
 mod providers;
+mod registry;
 mod rename_dialog;
 mod rustyfiles_sync;
 mod status_export;
