@@ -303,6 +303,8 @@ pub const CMD_DEV_RENAME_BASE: u32 = 2300;
 pub const CMD_DEV_RENAME_MAX: u32 = 2315;
 pub const CMD_DEV_COLOR_BASE: u32 = 2400;
 pub const CMD_DEV_COLOR_MAX: u32 = 2415;
+pub const CMD_DEV_COLOR_PICK_BASE: u32 = 2420;
+pub const CMD_DEV_COLOR_PICK_MAX: u32 = 2435;
 pub const CMD_DEV_THRESH_BASE: u32 = 2500;
 pub const CMD_DEV_THRESH_MAX: u32 = 2515;
 pub const CMD_DEV_ICON_BASE: u32 = 2600;
@@ -1058,6 +1060,11 @@ mod tests {
             ("CMD_DEV_DOWN", CMD_DEV_DOWN_BASE, CMD_DEV_DOWN_MAX),
             ("CMD_DEV_RENAME", CMD_DEV_RENAME_BASE, CMD_DEV_RENAME_MAX),
             ("CMD_DEV_COLOR", CMD_DEV_COLOR_BASE, CMD_DEV_COLOR_MAX),
+            (
+                "CMD_DEV_COLOR_PICK",
+                CMD_DEV_COLOR_PICK_BASE,
+                CMD_DEV_COLOR_PICK_MAX,
+            ),
             ("CMD_DEV_THRESH", CMD_DEV_THRESH_BASE, CMD_DEV_THRESH_MAX),
             ("CMD_DEV_ICON", CMD_DEV_ICON_BASE, CMD_DEV_ICON_MAX),
             ("CMD_DEV_HIDE", CMD_DEV_HIDE_BASE, CMD_DEV_HIDE_MAX),

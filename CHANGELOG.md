@@ -3,6 +3,15 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.32.9] - 2027-01-01
+
+### Added
+- **MCHOSE V3 Series Support (`3837:1018`, `1014`, `1016`, `4026–4038`) (#94):** Added MCHOSE V3 M-frame (`0x4D` / `0x0900`) battery and charging support for the A7 V3, K7 V2, A5 V3, K5, R7 Ultra, V7, and G3 V3 (`UP=0xFF01 U=0x0001`, 64-byte interrupt reports). Thanks to `@Ghan1r`.
+- **Custom RGB / HEX Device Color Picker (#92):** Right-clicking the color swatch button next to Rename now opens the native Windows Color Picker (zero extra dependencies) and persists arbitrary `#RRGGBB` device colors in `config.ini` and backups (`device_colors=`). Left-clicking continues to cycle the 10 curated presets and Auto. Thanks to `@MrCjxer`.
+
+### Changed
+- **CI Maintenance (#93):** Updated GitHub Actions to `actions/checkout@v7`, `actions/upload-artifact@v7`, and `actions/github-script@v9`. Thanks to `@Augus1217`.
+
 ## [2.32.8] - 2027-01-01
 
 ### Added

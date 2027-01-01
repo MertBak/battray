@@ -15,6 +15,7 @@ enum Protocol {
     XiberiaK05S,
     Rainy75,
     MchoseAx5,
+    MchoseV3,
     Aula,
     Sc900Pro,
     OgmProV2,
@@ -111,6 +112,10 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         {
             ("MCHOSE Wireless Mouse", Mouse, Wireless24G, MchoseAx5)
         }
+        (0x3837, 0x1014 | 0x1016 | 0x1018) => {
+            ("MCHOSE Wireless Mouse", Mouse, Wireless24G, MchoseV3)
+        }
+        (0x3837, 0x4026..=0x402A | 0x4030..=0x4038) => ("MCHOSE Mouse", Mouse, Usb, MchoseV3),
         (0x38A6, 0x0001) => ("AULA A7Pro", Headset, Wireless24G, Aula),
         (0x10D6, 0xB011) => ("Dark Project HS5 V2", Headset, Wireless24G, DarkProject),
         (0x3329, 0x4B18 | 0x4B19 | 0x4B28 | 0x4B29)
@@ -269,6 +274,7 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         Xiberia | XiberiaK05S | Aula | DarkProject => interrupt_collection(dev, 0xFF90, 1, 64),
         Rainy75 => interrupt_collection(dev, 0xFF1C, 0x92, 64),
         MchoseAx5 => interrupt_collection(dev, 0xFF01, 1, 65) && dev.feature_len == 65,
+        MchoseV3 => interrupt_collection(dev, 0xFF01, 1, 64),
         Maxwell => interrupt_collection(dev, 0xFF13, 1, 62),
         Vaxee => (dev.usage_page, dev.usage, dev.feature_len) == (0xFF05, 1, 64),
         Sc900Pro => interrupt_collection(dev, 0xFF05, 1, 33) && dev.feature_len == 9,
@@ -1279,6 +1285,100 @@ fn read_mchose_ax5(handle: &HidHandle) -> Option<Reading> {
     None
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MchoseV3Reply {
+    Reading(Reading),
+    BusySleeping,
+}
+
+fn build_mchose_v3_info_query() -> [u8; 64] {
+    let mut frame = [0u8; 64];
+    // MCHOSE V3 M-frame: [0x4D, version=0x01, flags=0x01 (XOR), len=0, cmd=0x0900 LE, biz=0, seq=0, xor]
+    frame[..9].copy_from_slice(&[0x4D, 0x01, 0x01, 0x00, 0x00, 0x09, 0x00, 0x00, 0x08]);
+    frame
+}
+
+fn parse_mchose_v3_info(report: &[u8]) -> Option<MchoseV3Reply> {
+    for off in [0usize, 1] {
+        if report.len() < off + 8 || report[off] != 0x4D || report[off + 1] != 0x01 {
+            continue;
+        }
+        let declared = report[off + 3] as usize;
+        if report.len() < off + 8 + declared {
+            continue;
+        }
+        let cmd = u16::from_le_bytes([report[off + 4], report[off + 5]]);
+        if cmd != 0x0900 {
+            continue;
+        }
+        let payload = &report[off + 8..off + 8 + declared];
+        if declared < 14 {
+            return (payload.first() == Some(&0xFF)).then_some(MchoseV3Reply::BusySleeping);
+        }
+        let connect = payload[10];
+        let charge = payload[11];
+        let percent = payload[12];
+        if connect == 0 || percent == 0 {
+            return Some(MchoseV3Reply::Reading((None, ChargeStatus::Sleeping)));
+        }
+        if (1..=100).contains(&percent) {
+            let status = if charge == 1 {
+                powered(percent)
+            } else {
+                ChargeStatus::Discharging
+            };
+            return Some(MchoseV3Reply::Reading((Some(percent), status)));
+        }
+        return None;
+    }
+    None
+}
+
+fn read_mchose_v3(dev: &HidDeviceEntry) -> Option<Reading> {
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    let req = build_mchose_v3_info_query();
+    let mut saw_busy = false;
+    let mut result = None;
+    for attempt in 0..3 {
+        if attempt > 0 && !crate::hid_util::sleep_for_poll(50) {
+            break;
+        }
+        handle.flush_queue();
+        if !handle.write_overlapped(&req, 350) {
+            break;
+        }
+        let mut resp = [0u8; 64];
+        let mut retry = false;
+        for _ in 0..6 {
+            let Some(n) = handle.read_overlapped(&mut resp, 350) else {
+                break;
+            };
+            match parse_mchose_v3_info(&resp[..n]) {
+                Some(MchoseV3Reply::Reading(reading)) => {
+                    result = Some(reading);
+                    break;
+                }
+                Some(MchoseV3Reply::BusySleeping) => {
+                    saw_busy = true;
+                    retry = true;
+                    break;
+                }
+                None => continue,
+            }
+        }
+        if result.is_some() || !retry {
+            break;
+        }
+    }
+    let reading = result.or_else(|| saw_busy.then_some((None, ChargeStatus::Sleeping)));
+    crate::diagnostics::protocol_result(&dev.path, || match reading {
+        Some((Some(pct), status)) => format!("MCHOSE V3 4D/0900 {pct}% {status:?}"),
+        Some((None, ChargeStatus::Sleeping)) => "MCHOSE V3 4D/0900 sleeping/busy".into(),
+        _ => "MCHOSE V3 4D/0900: no matching reply".into(),
+    });
+    reading
+}
+
 fn parse_roccat_kone(report: &[u8]) -> Option<Reading> {
     match report {
         [0, 0x90, 0x0A, 4, 0, 0, percent @ 0..=100, ..] => {
@@ -1415,6 +1515,7 @@ fn read_device(
         PulseExplore => read_pulse_explore(&HidHandle::open_feature(&dev.path)?, dev.feature_len),
         Vaxee => read_vaxee(&HidHandle::open_feature(&dev.path)?),
         MchoseAx5 => read_mchose_ax5(&HidHandle::open_feature(&dev.path)?),
+        MchoseV3 => read_mchose_v3(dev),
         MousePix(seq) => read_mousepix(&HidHandle::open_feature(&dev.path)?, seq, receiver),
         protocol => {
             let handle = HidHandle::open_rw_overlapped(&dev.path)?;
@@ -1454,7 +1555,7 @@ pub(super) fn claims_collection(device: &HidDeviceEntry) -> bool {
 }
 
 fn display_name<'a>(entry: &'a HidDeviceEntry, spec: &Profile, fallback: &'a str) -> &'a str {
-    if matches!(spec.protocol, Protocol::MchoseAx5) {
+    if matches!(spec.protocol, Protocol::MchoseAx5 | Protocol::MchoseV3) {
         let trimmed = entry.product.trim();
         if !trimmed.is_empty() {
             return trimmed;
@@ -1973,6 +2074,101 @@ mod tests {
         );
         mouse[10] = !1;
         assert_eq!(parse_mchose_ax5(&mouse), None);
+    }
+
+    #[test]
+    fn mchose_v3_matches_a7_v3_collection_and_parses_4d_info() {
+        let mut entry = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: r"\\?\hid#vid_3837&pid_1018&mi_02&col02#test".into(),
+            vid: 0x3837,
+            pid: 0x1018,
+            usage_page: 0xFF01,
+            usage: 0x0001,
+            input_len: 64,
+            output_len: 64,
+            feature_len: 64,
+            product: "MCHOSE A7 V3".into(),
+            container_id: None,
+        };
+        let spec = profile(&entry).expect("MCHOSE A7 V3 should match");
+        assert!(matches!(spec.protocol, Protocol::MchoseV3));
+        assert_eq!(display_name(&entry, &spec, spec.name), "MCHOSE A7 V3");
+
+        entry.usage_page = 0xFF0B;
+        entry.input_len = 61;
+        entry.output_len = 61;
+        assert!(!claims_collection(&entry));
+
+        let q = build_mchose_v3_info_query();
+        assert_eq!(
+            &q[..9],
+            &[0x4D, 0x01, 0x01, 0x00, 0x00, 0x09, 0x00, 0x00, 0x08]
+        );
+        assert!(q[9..].iter().all(|&b| b == 0));
+
+        // 0x0900 reply with 14-byte payload: connect=1, charge=0, battery=96%
+        let mut ok = [0u8; 64];
+        ok[..8].copy_from_slice(&[0x4D, 0x01, 0x01, 14, 0x00, 0x09, 0x00, 0x00]);
+        ok[8 + 10] = 1;
+        ok[8 + 11] = 0;
+        ok[8 + 12] = 96;
+        assert_eq!(
+            parse_mchose_v3_info(&ok),
+            Some(MchoseV3Reply::Reading((
+                Some(96),
+                ChargeStatus::Discharging
+            )))
+        );
+
+        // Charging at 72%
+        ok[8 + 11] = 1;
+        ok[8 + 12] = 72;
+        assert_eq!(
+            parse_mchose_v3_info(&ok),
+            Some(MchoseV3Reply::Reading((Some(72), ChargeStatus::Charging)))
+        );
+
+        // Full at 100%
+        ok[8 + 12] = 100;
+        assert_eq!(
+            parse_mchose_v3_info(&ok),
+            Some(MchoseV3Reply::Reading((Some(100), ChargeStatus::Full)))
+        );
+
+        // Disconnected / sleeping (connectStatus == 0)
+        ok[8 + 10] = 0;
+        assert_eq!(
+            parse_mchose_v3_info(&ok),
+            Some(MchoseV3Reply::Reading((None, ChargeStatus::Sleeping)))
+        );
+
+        // 1-byte 0xFF busy/sleeping reply
+        let mut busy = [0u8; 64];
+        busy[..9].copy_from_slice(&[0x4D, 0x01, 0x01, 1, 0x00, 0x09, 0x00, 0x00, 0xFF]);
+        assert_eq!(
+            parse_mchose_v3_info(&busy),
+            Some(MchoseV3Reply::BusySleeping)
+        );
+
+        // Unsolicited 0x0600 push frame ignored
+        let mut push = [0u8; 64];
+        push[..8].copy_from_slice(&[0x4D, 0x01, 0x01, 14, 0x00, 0x06, 0x00, 0x00]);
+        assert_eq!(parse_mchose_v3_info(&push), None);
+
+        // Offset-1 buffer (if leading report ID byte is prepended)
+        let mut off1 = [0u8; 65];
+        ok[8 + 10] = 1;
+        ok[8 + 11] = 0;
+        ok[8 + 12] = 88;
+        off1[1..].copy_from_slice(&ok);
+        assert_eq!(
+            parse_mchose_v3_info(&off1),
+            Some(MchoseV3Reply::Reading((
+                Some(88),
+                ChargeStatus::Discharging
+            )))
+        );
     }
 
     #[test]

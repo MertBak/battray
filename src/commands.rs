@@ -425,6 +425,26 @@ impl AppState {
                     self.save_and_refresh();
                 }
             }
+            CMD_DEV_COLOR_PICK_BASE..=CMD_DEV_COLOR_PICK_MAX => {
+                let idx = (cmd - CMD_DEV_COLOR_PICK_BASE) as usize;
+                if let Some(dev) = self.target_visible_device(idx, device_id) {
+                    let initial = taskbar_bar::brand_color_rgb_with_override(
+                        &dev.name,
+                        &dev.id,
+                        self.config.device_colors.get(&dev.id).copied(),
+                        false,
+                    )
+                    .unwrap_or((0, 184, 252));
+                    if let Some((r, g, b)) = choose_device_color(hwnd, initial) {
+                        self.config
+                            .device_colors
+                            .insert(dev.id, config::DeviceBrandColor::Custom(r, g, b));
+                        self.config.brand_colors_bar = true;
+                        self.config.monochrome_bar = false;
+                        self.save_and_refresh();
+                    }
+                }
+            }
             CMD_DEV_THRESH_BASE..=CMD_DEV_THRESH_MAX => {
                 let idx = (cmd - CMD_DEV_THRESH_BASE) as usize;
                 if let Some(dev) = self.target_visible_device(idx, device_id) {
@@ -754,4 +774,47 @@ impl AppState {
         let s = tr();
         self.tray.show_info_balloon(s.backup_label, s.import_done);
     }
+}
+
+fn choose_device_color(owner: HWND, initial: (u8, u8, u8)) -> Option<(u8, u8, u8)> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        CC_ANYCOLOR, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW,
+    };
+
+    let to_colorref = |(r, g, b): (u8, u8, u8)| -> u32 {
+        u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)
+    };
+    let mut custom_colors = [0x00FF_FFFFu32; 16];
+    let presets = [
+        config::DeviceBrandColor::Green,
+        config::DeviceBrandColor::Blue,
+        config::DeviceBrandColor::Orange,
+        config::DeviceBrandColor::Yellow,
+        config::DeviceBrandColor::Red,
+        config::DeviceBrandColor::Purple,
+        config::DeviceBrandColor::Teal,
+        config::DeviceBrandColor::Pink,
+        config::DeviceBrandColor::Indigo,
+        config::DeviceBrandColor::Silver,
+    ];
+    for (slot, preset) in custom_colors.iter_mut().zip(presets) {
+        *slot = to_colorref(preset.rgb(false));
+    }
+
+    let mut cc: CHOOSECOLORW = unsafe { std::mem::zeroed() };
+    cc.lStructSize = std::mem::size_of::<CHOOSECOLORW>() as u32;
+    cc.hwndOwner = owner;
+    cc.rgbResult = to_colorref(initial);
+    cc.lpCustColors = custom_colors.as_mut_ptr();
+    cc.Flags = CC_ANYCOLOR | CC_FULLOPEN | CC_RGBINIT;
+
+    if unsafe { ChooseColorW(&mut cc) } == 0 {
+        return None;
+    }
+    let c = cc.rgbResult;
+    Some((
+        (c & 0xFF) as u8,
+        ((c >> 8) & 0xFF) as u8,
+        ((c >> 16) & 0xFF) as u8,
+    ))
 }

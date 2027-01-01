@@ -301,26 +301,40 @@ pub enum DeviceBrandColor {
     Pink,
     Indigo,
     Silver,
+    Custom(u8, u8, u8),
 }
 
 impl DeviceBrandColor {
-    pub fn as_str(self) -> &'static str {
+    pub fn as_string(self) -> String {
         match self {
-            Self::Green => "green",
-            Self::Blue => "blue",
-            Self::Orange => "orange",
-            Self::Yellow => "yellow",
-            Self::Red => "red",
-            Self::Purple => "purple",
-            Self::Teal => "teal",
-            Self::Pink => "pink",
-            Self::Indigo => "indigo",
-            Self::Silver => "silver",
+            Self::Green => "green".into(),
+            Self::Blue => "blue".into(),
+            Self::Orange => "orange".into(),
+            Self::Yellow => "yellow".into(),
+            Self::Red => "red".into(),
+            Self::Purple => "purple".into(),
+            Self::Teal => "teal".into(),
+            Self::Pink => "pink".into(),
+            Self::Indigo => "indigo".into(),
+            Self::Silver => "silver".into(),
+            Self::Custom(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
         }
     }
 
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
+        let trimmed = s.trim();
+        if let Some(hex) = trimmed.strip_prefix('#').or(Some(trimmed))
+            && hex.len() == 6
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+            && let (Ok(r), Ok(g), Ok(b)) = (
+                u8::from_str_radix(&hex[0..2], 16),
+                u8::from_str_radix(&hex[2..4], 16),
+                u8::from_str_radix(&hex[4..6], 16),
+            )
+        {
+            return Some(Self::Custom(r, g, b));
+        }
+        match trimmed.to_ascii_lowercase().as_str() {
             "green" => Some(Self::Green),
             "blue" => Some(Self::Blue),
             "orange" => Some(Self::Orange),
@@ -336,6 +350,9 @@ impl DeviceBrandColor {
     }
 
     pub fn rgb(self, light: bool) -> (u8, u8, u8) {
+        if let Self::Custom(r, g, b) = self {
+            return (r, g, b);
+        }
         let (dark_rgb, light_rgb) = match self {
             Self::Green => ((68, 214, 44), (22, 163, 74)),
             Self::Blue => ((0, 184, 252), (2, 132, 199)),
@@ -347,6 +364,7 @@ impl DeviceBrandColor {
             Self::Pink => ((244, 114, 182), (219, 39, 119)),
             Self::Indigo => ((96, 165, 250), (37, 99, 235)),
             Self::Silver => ((226, 232, 240), (71, 85, 105)),
+            Self::Custom(..) => unreachable!(),
         };
         if light { light_rgb } else { dark_rgb }
     }
@@ -363,7 +381,7 @@ impl DeviceBrandColor {
             Some(Self::Teal) => Some(Self::Pink),
             Some(Self::Pink) => Some(Self::Indigo),
             Some(Self::Indigo) => Some(Self::Silver),
-            Some(Self::Silver) => None,
+            Some(Self::Silver) | Some(Self::Custom(..)) => None,
         }
     }
 }
@@ -1330,7 +1348,7 @@ impl AppConfig {
                     if clean_id.is_empty() {
                         None
                     } else {
-                        Some(format!("{}={}", clean_id, color.as_str()))
+                        Some(format!("{}={}", clean_id, color.as_string()))
                     }
                 })
                 .collect();
@@ -2170,16 +2188,34 @@ mod tests {
         }
         assert_eq!(seen.len(), 10);
         assert_eq!(DeviceBrandColor::cycle(cur), None);
+        assert_eq!(
+            DeviceBrandColor::cycle(Some(DeviceBrandColor::Custom(1, 2, 3))),
+            None
+        );
+        assert_eq!(
+            DeviceBrandColor::from_str("#ff6600"),
+            Some(DeviceBrandColor::Custom(0xFF, 0x66, 0x00))
+        );
+        assert_eq!(
+            DeviceBrandColor::from_str("00ffcc"),
+            Some(DeviceBrandColor::Custom(0x00, 0xFF, 0xCC))
+        );
+        assert_eq!(DeviceBrandColor::from_str("#xyz123"), None);
 
         let mut cfg = AppConfig::default();
         cfg.device_colors
             .insert("hid:kb1".into(), DeviceBrandColor::Purple);
         cfg.device_colors
             .insert("bt:phone".into(), DeviceBrandColor::Teal);
+        cfg.device_colors.insert(
+            "hid:custom".into(),
+            DeviceBrandColor::Custom(0xFF, 0x66, 0x00),
+        );
         cfg.device_colors
             .insert("xinput:0".into(), DeviceBrandColor::Red);
 
         let ini = cfg.to_ini();
+        assert!(ini.contains("hid:custom=#ff6600"));
         let reparsed = AppConfig::parse_ini(&ini);
         assert_eq!(
             reparsed.device_colors.get("hid:kb1").copied(),
@@ -2188,6 +2224,10 @@ mod tests {
         assert_eq!(
             reparsed.device_colors.get("bt:phone").copied(),
             Some(DeviceBrandColor::Teal)
+        );
+        assert_eq!(
+            reparsed.device_colors.get("hid:custom").copied(),
+            Some(DeviceBrandColor::Custom(0xFF, 0x66, 0x00))
         );
         assert!(!reparsed.device_colors.contains_key("xinput:0"));
 
