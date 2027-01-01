@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.32.8] - 2027-01-01
+
+### Added
+- **Per-Device Custom Brand Color (#92):** Added a color swatch button right next to Rename on each device card that cycles through 10 curated dark/light-tuned colors (`green`, `blue`, `orange`, `yellow`, `red`, `purple`, `teal`, `pink`, `indigo`, `silver`) and back to Auto. Picking a custom color automatically enables **Brand Colors**, persists in `config.ini` & backups (`device_colors=`), migrates with device IDs, and applies across the flyout icon, taskbar widget, and hover tooltips. Thanks to `@MrCjxer`.
+
 ## [2.32.7] - 2026-12-31
 
 ### Added

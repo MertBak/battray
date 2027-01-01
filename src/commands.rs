@@ -408,6 +408,23 @@ impl AppState {
                     }
                 }
             }
+            CMD_DEV_COLOR_BASE..=CMD_DEV_COLOR_MAX => {
+                let idx = (cmd - CMD_DEV_COLOR_BASE) as usize;
+                if let Some(dev) = self.target_visible_device(idx, device_id) {
+                    let cur = self.config.device_colors.get(&dev.id).copied();
+                    match config::DeviceBrandColor::cycle(cur) {
+                        Some(next) => {
+                            self.config.device_colors.insert(dev.id, next);
+                            self.config.brand_colors_bar = true;
+                            self.config.monochrome_bar = false;
+                        }
+                        None => {
+                            self.config.device_colors.remove(&dev.id);
+                        }
+                    }
+                    self.save_and_refresh();
+                }
+            }
             CMD_DEV_THRESH_BASE..=CMD_DEV_THRESH_MAX => {
                 let idx = (cmd - CMD_DEV_THRESH_BASE) as usize;
                 if let Some(dev) = self.target_visible_device(idx, device_id) {

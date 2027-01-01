@@ -14,6 +14,7 @@ mod widgets_protocol;
 
 use crate::popup::palette::TaskbarTheme;
 pub(crate) use render::brand_color_rgb_for_device;
+pub(crate) use render::brand_color_rgb_with_override;
 #[cfg(test)]
 use render::downsample_mask;
 use render::{Canvas, measure_text_width, paint_layered_bar, render_text_mask};
@@ -172,6 +173,7 @@ struct BarState {
     color_yellow_pct: u8,
     low_battery_threshold: u8,
     device_thresholds: HashMap<String, u8>,
+    device_colors: HashMap<String, crate::config::DeviceBrandColor>,
     position: TaskbarPosition,
     offset_px: i32,
     monitor_idx: u8,
@@ -327,6 +329,7 @@ impl TaskbarWidget {
                 brand_colors: false,
                 low_battery_threshold: 20,
                 device_thresholds: HashMap::new(),
+                device_colors: HashMap::new(),
                 position: TaskbarPosition::Right,
                 offset_px: 0,
                 monitor_idx,
@@ -509,6 +512,7 @@ impl TaskbarWidget {
             st.brand_colors = config.brand_colors_bar;
             st.low_battery_threshold = config.low_battery_threshold;
             st.device_thresholds.clone_from(&config.device_thresholds);
+            st.device_colors.clone_from(&config.device_colors);
             st.position = config.taskbar_position;
             st.offset_px = config.taskbar_offset_px.clamp(
                 -crate::config::TASKBAR_OFFSET_MAX_PX,
@@ -1866,7 +1870,14 @@ fn show_hover_tooltip(bar_hwnd: HWND, state: &mut BarState, chip_idx: usize) {
         }
     } else {
         (state.brand_colors && !is_low && !dev.is_inactive())
-            .then(|| brand_color_rgb_for_device(&dev.name, &dev.id, light))
+            .then(|| {
+                brand_color_rgb_with_override(
+                    &dev.name,
+                    &dev.id,
+                    state.device_colors.get(&dev.id).copied(),
+                    light,
+                )
+            })
             .flatten()
             .unwrap_or_else(|| battery_bar_rgb(dev.percent, dev.status))
     };

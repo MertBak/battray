@@ -289,6 +289,85 @@ impl TaskbarTone {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceBrandColor {
+    Green,
+    Blue,
+    Orange,
+    Yellow,
+    Red,
+    Purple,
+    Teal,
+    Pink,
+    Indigo,
+    Silver,
+}
+
+impl DeviceBrandColor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Green => "green",
+            Self::Blue => "blue",
+            Self::Orange => "orange",
+            Self::Yellow => "yellow",
+            Self::Red => "red",
+            Self::Purple => "purple",
+            Self::Teal => "teal",
+            Self::Pink => "pink",
+            Self::Indigo => "indigo",
+            Self::Silver => "silver",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "green" => Some(Self::Green),
+            "blue" => Some(Self::Blue),
+            "orange" => Some(Self::Orange),
+            "yellow" => Some(Self::Yellow),
+            "red" => Some(Self::Red),
+            "purple" => Some(Self::Purple),
+            "teal" => Some(Self::Teal),
+            "pink" => Some(Self::Pink),
+            "indigo" => Some(Self::Indigo),
+            "silver" => Some(Self::Silver),
+            _ => None,
+        }
+    }
+
+    pub fn rgb(self, light: bool) -> (u8, u8, u8) {
+        let (dark_rgb, light_rgb) = match self {
+            Self::Green => ((68, 214, 44), (22, 163, 74)),
+            Self::Blue => ((0, 184, 252), (2, 132, 199)),
+            Self::Orange => ((255, 118, 40), (234, 88, 12)),
+            Self::Yellow => ((250, 204, 21), (202, 138, 4)),
+            Self::Red => ((248, 82, 82), (220, 38, 38)),
+            Self::Purple => ((168, 85, 247), (126, 34, 206)),
+            Self::Teal => ((45, 212, 191), (13, 148, 136)),
+            Self::Pink => ((244, 114, 182), (219, 39, 119)),
+            Self::Indigo => ((96, 165, 250), (37, 99, 235)),
+            Self::Silver => ((226, 232, 240), (71, 85, 105)),
+        };
+        if light { light_rgb } else { dark_rgb }
+    }
+
+    pub fn cycle(current: Option<Self>) -> Option<Self> {
+        match current {
+            None => Some(Self::Green),
+            Some(Self::Green) => Some(Self::Blue),
+            Some(Self::Blue) => Some(Self::Orange),
+            Some(Self::Orange) => Some(Self::Yellow),
+            Some(Self::Yellow) => Some(Self::Red),
+            Some(Self::Red) => Some(Self::Purple),
+            Some(Self::Purple) => Some(Self::Teal),
+            Some(Self::Teal) => Some(Self::Pink),
+            Some(Self::Pink) => Some(Self::Indigo),
+            Some(Self::Indigo) => Some(Self::Silver),
+            Some(Self::Silver) => None,
+        }
+    }
+}
+
 pub fn normalize_taskbar_opacity(pct: u8) -> u8 {
     if pct <= 62 {
         50
@@ -368,6 +447,7 @@ pub struct AppConfig {
     pub paused_devices: HashMap<String, String>,
     pub device_aliases: HashMap<String, String>,
     pub device_icons: HashMap<String, DeviceKind>,
+    pub device_colors: HashMap<String, DeviceBrandColor>,
     pub device_order: Vec<String>,
 }
 
@@ -434,6 +514,7 @@ impl Default for AppConfig {
             paused_devices: HashMap::new(),
             device_aliases: HashMap::new(),
             device_icons: HashMap::new(),
+            device_colors: HashMap::new(),
             device_order: Vec::new(),
         }
     }
@@ -598,6 +679,10 @@ impl AppConfig {
             }
             if let Some(value) = self.device_icons.remove(old) {
                 self.device_icons.entry(new.clone()).or_insert(value);
+                changed = true;
+            }
+            if let Some(value) = self.device_colors.remove(old) {
+                self.device_colors.entry(new.clone()).or_insert(value);
                 changed = true;
             }
             if let Some(value) = self.device_thresholds.remove(old) {
@@ -929,6 +1014,19 @@ impl AppConfig {
                         }
                     }
                 }
+                "device_colors" => {
+                    for entry in v.split('|') {
+                        let Some((id, color_s)) = entry.split_once('=') else {
+                            continue;
+                        };
+                        let id = sanitize_alias(id);
+                        if !id.is_empty()
+                            && let Some(color) = DeviceBrandColor::from_str(color_s)
+                        {
+                            cfg.device_colors.insert(id, color);
+                        }
+                    }
+                }
                 "device_order" => {
                     cfg.device_order.clear();
                     for part in v.split(',') {
@@ -962,6 +1060,7 @@ impl AppConfig {
         cfg.hidden_devices.retain(|id| persistent(id));
         cfg.device_aliases.retain(|id, _| persistent(id));
         cfg.device_icons.retain(|id, _| persistent(id));
+        cfg.device_colors.retain(|id, _| persistent(id));
         cfg.device_thresholds.retain(|id, _| persistent(id));
         cfg.paused_devices.retain(|id, _| persistent(id));
         cfg.device_order.retain(|id| persistent(id));
@@ -1220,6 +1319,24 @@ impl AppConfig {
             pairs.sort_unstable();
             if !pairs.is_empty() {
                 out.push_str(&format!("device_icons={}\n", pairs.join("|")));
+            }
+        }
+        if !self.device_colors.is_empty() {
+            let mut pairs: Vec<String> = self
+                .device_colors
+                .iter()
+                .filter_map(|(id, color)| {
+                    let clean_id = sanitize_alias(id);
+                    if clean_id.is_empty() {
+                        None
+                    } else {
+                        Some(format!("{}={}", clean_id, color.as_str()))
+                    }
+                })
+                .collect();
+            pairs.sort_unstable();
+            if !pairs.is_empty() {
+                out.push_str(&format!("device_colors={}\n", pairs.join("|")));
             }
         }
         if !self.device_order.is_empty() {
@@ -2040,6 +2157,46 @@ mod tests {
         assert_eq!(
             parsed.device_order,
             vec!["sony:0ce6:usb".to_string(), "razer:00c1".to_string()]
+        );
+    }
+
+    #[test]
+    fn device_colors_cycle_roundtrip_filter_and_migrate() {
+        let mut cur = None;
+        let mut seen = Vec::new();
+        for _ in 0..10 {
+            cur = DeviceBrandColor::cycle(cur);
+            seen.push(cur.unwrap());
+        }
+        assert_eq!(seen.len(), 10);
+        assert_eq!(DeviceBrandColor::cycle(cur), None);
+
+        let mut cfg = AppConfig::default();
+        cfg.device_colors
+            .insert("hid:kb1".into(), DeviceBrandColor::Purple);
+        cfg.device_colors
+            .insert("bt:phone".into(), DeviceBrandColor::Teal);
+        cfg.device_colors
+            .insert("xinput:0".into(), DeviceBrandColor::Red);
+
+        let ini = cfg.to_ini();
+        let reparsed = AppConfig::parse_ini(&ini);
+        assert_eq!(
+            reparsed.device_colors.get("hid:kb1").copied(),
+            Some(DeviceBrandColor::Purple)
+        );
+        assert_eq!(
+            reparsed.device_colors.get("bt:phone").copied(),
+            Some(DeviceBrandColor::Teal)
+        );
+        assert!(!reparsed.device_colors.contains_key("xinput:0"));
+
+        let mut migrated = reparsed;
+        assert!(migrated.migrate_device_ids(&[("bt:phone".into(), "hid:phone".into())]));
+        assert!(!migrated.device_colors.contains_key("bt:phone"));
+        assert_eq!(
+            migrated.device_colors.get("hid:phone").copied(),
+            Some(DeviceBrandColor::Teal)
         );
     }
 

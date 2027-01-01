@@ -849,7 +849,14 @@ fn resolve_chip_palette(
         };
     }
     let brand = (state.brand_colors && !is_low && !dev.is_inactive())
-        .then(|| brand_color_rgb_for_device(&dev.name, &dev.id, light))
+        .then(|| {
+            brand_color_rgb_with_override(
+                &dev.name,
+                &dev.id,
+                state.device_colors.get(&dev.id).copied(),
+                light,
+            )
+        })
         .flatten();
     let bar_rgb = if let Some(rgb) = brand {
         rgb
@@ -2106,6 +2113,17 @@ pub(super) fn paint_layered_bar(
     }
 }
 
+pub(crate) fn brand_color_rgb_with_override(
+    name: &str,
+    id: &str,
+    custom: Option<crate::config::DeviceBrandColor>,
+    light: bool,
+) -> Option<(u8, u8, u8)> {
+    custom
+        .map(|c| c.rgb(light))
+        .or_else(|| brand_color_rgb_for_device(name, id, light))
+}
+
 /// Optional brand accent color, checking display name first then falling back to device ID
 /// so renamed devices still match provider prefixes (`razer:`, `steelseries:`, etc.).
 pub(crate) fn brand_color_rgb_for_device(
@@ -2263,6 +2281,28 @@ mod tests {
             Some((168, 85, 247))
         );
         assert_eq!(brand_color_rgb("Unknown Generic Mouse", false), None);
+        assert_eq!(
+            brand_color_rgb_with_override(
+                "Unknown Generic Mouse",
+                "hid:kb1",
+                Some(crate::config::DeviceBrandColor::Purple),
+                false
+            ),
+            Some((168, 85, 247))
+        );
+        assert_eq!(
+            brand_color_rgb_with_override(
+                "Razer Viper V3 Pro",
+                "razer:1532:00C0",
+                Some(crate::config::DeviceBrandColor::Pink),
+                true
+            ),
+            Some((219, 39, 119))
+        );
+        assert_eq!(
+            brand_color_rgb_with_override("Razer Viper V3 Pro", "razer:1532:00C0", None, false),
+            Some((68, 214, 44))
+        );
 
         let mut c = Canvas::new(40, 40).expect("canvas");
         c.stroke_ring_arc(20.0, 20.0, 14.0, 3.0, 0.5, 68, 214, 44, 255);
@@ -2302,6 +2342,7 @@ mod tests {
             brand_colors: false,
             low_battery_threshold: 20,
             device_thresholds: std::collections::HashMap::new(),
+            device_colors: std::collections::HashMap::new(),
             position: TaskbarPosition::Right,
             offset_px: 0,
             monitor_idx: 0,
@@ -2377,6 +2418,7 @@ mod tests {
                 brand_colors: false,
                 low_battery_threshold: 20,
                 device_thresholds: std::collections::HashMap::new(),
+                device_colors: std::collections::HashMap::new(),
                 position: TaskbarPosition::Right,
                 offset_px: 0,
                 monitor_idx: 0,

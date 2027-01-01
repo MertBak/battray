@@ -438,6 +438,7 @@ pub(super) unsafe fn paint_devices_view(
                             | HoverTarget::CardUp(i)
                             | HoverTarget::CardDown(i)
                             | HoverTarget::CardRename(i)
+                            | HoverTarget::CardColor(i)
                             | HoverTarget::CardThresh(i)
                             | HoverTarget::CardExpand(i)
                             | HoverTarget::CardHide(i) if i == idx
@@ -520,9 +521,10 @@ pub(super) unsafe fn paint_devices_view(
                     }
                 }
                 let glyph_col = if state.config.brand_colors_bar {
-                    if let Some((kr, kg, kb)) = crate::taskbar_bar::brand_color_rgb_for_device(
+                    if let Some((kr, kg, kb)) = crate::taskbar_bar::brand_color_rgb_with_override(
                         &dev.name,
                         &dev.id,
+                        state.config.device_colors.get(&dev.id).copied(),
                         theme.light,
                     ) {
                         let raw = rgb(kr, kg, kb);
@@ -880,6 +882,59 @@ pub(super) unsafe fn paint_devices_view(
                     }
                     hit.rename = Some(ren_rc);
                     cursor_right = ren_rc.left - s(2);
+
+                    let color_rc = RECT {
+                        left: cursor_right - btn_sz,
+                        top: btn_top,
+                        right: cursor_right,
+                        bottom: btn_bottom,
+                    };
+                    if show_secondary {
+                        let hov = hover.amount(HoverTarget::CardColor(idx));
+                        draw_hover_box(
+                            canvas,
+                            &color_rc,
+                            action_radius,
+                            fill,
+                            theme.btn_hover,
+                            hov,
+                        );
+                        let cx = (color_rc.left + color_rc.right) as f32 * 0.5;
+                        let cy = (color_rc.top + color_rc.bottom) as f32 * 0.5;
+                        let r = s(4) as f32;
+                        if let Some(custom) = state.config.device_colors.get(&dev.id).copied() {
+                            let (cr, cg, cb) = custom.rgb(theme.light);
+                            canvas.stroke_circle(
+                                cx,
+                                cy,
+                                r + 1.5,
+                                1.1,
+                                blend_color(theme.card_border, theme.text_primary, hov),
+                            );
+                            canvas.fill_circle(cx, cy, r, rgb(cr, cg, cb));
+                        } else if state.config.brand_colors_bar
+                            && let Some((cr, cg, cb)) =
+                                crate::taskbar_bar::brand_color_rgb_for_device(
+                                    &dev.name,
+                                    &dev.id,
+                                    theme.light,
+                                )
+                        {
+                            canvas.stroke_circle(cx, cy, r + 1.2, 1.0, secondary_fg);
+                            canvas.fill_circle(cx, cy, r * 0.85, rgb(cr, cg, cb));
+                        } else {
+                            canvas.stroke_circle(
+                                cx,
+                                cy,
+                                r,
+                                1.3,
+                                blend_color(secondary_fg, theme.text_primary, hov),
+                            );
+                        }
+                        visible_leftmost = color_rc.left;
+                    }
+                    hit.color = Some(color_rc);
+                    cursor_right = color_rc.left - s(2);
 
                     if idx + 1 < dev_count {
                         let dn_rc = RECT {

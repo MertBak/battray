@@ -73,9 +73,9 @@ use crate::model::{BatteryEta, ChargeStatus, DeviceBattery, DeviceKind};
 use crate::tray::{
     CMD_ACCENT_AUTO, CMD_ACCENT_CYAN, CMD_ACCENT_GREEN, CMD_ACCENT_ORANGE, CMD_ACCENT_PURPLE,
     CMD_ACCENT_ROSE, CMD_BT_IDLE_0, CMD_BT_IDLE_15, CMD_BT_IDLE_30, CMD_BT_IDLE_60,
-    CMD_CHECK_UPDATES, CMD_CLEAR_LOW_CMD, CMD_CLEAR_SOUND, CMD_DEV_DOWN_BASE, CMD_DEV_HIDE_BASE,
-    CMD_DEV_ICON_BASE, CMD_DEV_RENAME_BASE, CMD_DEV_THRESH_BASE, CMD_DEV_UP_BASE,
-    CMD_EXPORT_CONFIG, CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_FULL_TARGET_80,
+    CMD_CHECK_UPDATES, CMD_CLEAR_LOW_CMD, CMD_CLEAR_SOUND, CMD_DEV_COLOR_BASE, CMD_DEV_DOWN_BASE,
+    CMD_DEV_HIDE_BASE, CMD_DEV_ICON_BASE, CMD_DEV_RENAME_BASE, CMD_DEV_THRESH_BASE,
+    CMD_DEV_UP_BASE, CMD_EXPORT_CONFIG, CMD_FONT_CHOOSE, CMD_FONT_PRESET_BASE, CMD_FULL_TARGET_80,
     CMD_FULL_TARGET_90, CMD_FULL_TARGET_100, CMD_IMPORT_CONFIG, CMD_INTERVAL_30, CMD_INTERVAL_60,
     CMD_INTERVAL_180, CMD_INTERVAL_300, CMD_LANG_AUTO, CMD_LANG_DE, CMD_LANG_EN, CMD_LANG_ES,
     CMD_LANG_FR, CMD_LANG_JA, CMD_LANG_KO, CMD_LANG_PL, CMD_LANG_PT, CMD_LANG_RU, CMD_LANG_TR,
@@ -494,6 +494,7 @@ enum HoverTarget {
     CardUp(usize),
     CardDown(usize),
     CardRename(usize),
+    CardColor(usize),
     CardThresh(usize),
     CardExpand(usize),
     ChartRange,
@@ -517,6 +518,7 @@ struct CardHitRects {
     up: Option<RECT>,
     down: Option<RECT>,
     rename: Option<RECT>,
+    color: Option<RECT>,
     thresh: Option<RECT>,
     expand: Option<RECT>,
     hide: Option<RECT>,
@@ -531,6 +533,7 @@ impl Default for CardHitRects {
             up: None,
             down: None,
             rename: None,
+            color: None,
             thresh: None,
             expand: None,
             hide: None,
@@ -2244,6 +2247,7 @@ unsafe extern "system" fn popup_wnd_proc(
                     post_device_action(state, idx, CMD_DEV_RENAME_BASE);
                     hide_immediately(hwnd, state);
                 }
+                HoverTarget::CardColor(idx) => post_device_action(state, idx, CMD_DEV_COLOR_BASE),
                 HoverTarget::CardIcon(idx) => post_device_action(state, idx, CMD_DEV_ICON_BASE),
                 HoverTarget::CardHide(idx) => post_device_action(state, idx, CMD_DEV_HIDE_BASE),
                 HoverTarget::CardThresh(idx) => post_device_action(state, idx, CMD_DEV_THRESH_BASE),
@@ -2433,6 +2437,11 @@ fn hit_test(state: &PopupState, x: i32, y: i32) -> HoverTarget {
                     && pt_in_rect(&r, x, y)
                 {
                     return HoverTarget::CardRename(i);
+                }
+                if let Some(r) = card.color
+                    && pt_in_rect(&r, x, y)
+                {
+                    return HoverTarget::CardColor(i);
                 }
                 if let Some(r) = card.thresh
                     && pt_in_rect(&r, x, y)
@@ -3814,9 +3823,11 @@ mod tests {
             paint_devices_view(&mut canvas, 368, 270, &|n| n, &theme, &mut st);
             DeleteDC(dc);
             let r = st.card_hits[0].rename.unwrap();
+            let cr = st.card_hits[0].color.unwrap();
             // A new poll updates model state before Windows processes the queued repaint.
             st.devices[0] = make("new unpainted device");
             assert!(hit_test(&st, r.left + 1, r.top + 1) == HoverTarget::CardRename(0));
+            assert!(hit_test(&st, cr.left + 1, cr.top + 1) == HoverTarget::CardColor(0));
             post_device_action(&mut st, 0, CMD_DEV_RENAME_BASE);
             DestroyWindow(st.owner_hwnd);
         }
