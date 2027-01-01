@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.32.11] - 2027-01-01
+
+### Added
+- **Razer `FF14` Report 02 Headset Family (`1532:0565`/`056E`, `0574`, `056C`, `0568`/`0567`, `0588`/`0587`):** Added 64-byte Report ID `0x02` (`UP=0xFF14` / `0xFF00`) battery and charging telemetry for the Razer BlackShark V2 HyperSpeed (2.4 GHz & USB), Barracuda X Chroma, Kraken V4, Kraken V4 Pro (hub & USB), and Kraken Kitty V3 Pro (2.4 GHz & USB), with raw hex diagnostics for unrecognized replies.
+
 ## [2.32.10] - 2027-01-01
 
 ### Added
