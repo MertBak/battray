@@ -10,31 +10,39 @@ use std::{
 };
 
 pub(super) fn matches_device(d: &HidDeviceEntry) -> bool {
-    d.vid == 0x1532 && matches!(d.pid, 0x0579 | 0x057a)
+    d.vid == 0x1532 && matches!(d.pid, 0x0576 | 0x0577 | 0x0579 | 0x057a)
 }
+
+fn is_pro_pid(pid: u16) -> bool {
+    matches!(pid, 0x0576 | 0x0577)
+}
+
 fn collection(d: &HidDeviceEntry) -> bool {
     matches_device(d)
-        && d.pid == 0x057a // verified receiver only, do not command an untested cable
+        && matches!(d.pid, 0x0577 | 0x057a) // verified receivers only; do not command untested cables
         && d.usage_page == 0xff14
         && d.usage == 1
         && d.input_len == 64
         && d.output_len == 64
 }
-// Protocol facts from the Windows capture in HaloBattery issue #292.
+
+// Protocol facts from the Windows capture in HaloBattery issue #292 and OpenRazer PR #2794.
 // Initialize once per connection, then listen; repeated queries may reset RF.
 fn checksum(frame: &[u8]) -> u8 {
     frame[..62].iter().fold(0, |a, b| a ^ b)
 }
-fn query(class: u8, direction: u8) -> [u8; 64] {
+
+fn query(class: u8, direction: u8, extra_zeros: u8) -> [u8; 64] {
     let mut f = [0; 64];
     f[0] = 2;
     f[2] = 0x60;
-    f[6] = 4;
+    f[6] = 4 + extra_zeros;
     f[9] = direction;
     f[10] = class;
     f[62] = checksum(&f);
     f
 }
+
 #[derive(Debug, PartialEq, Eq)]
 enum Report {
     Battery(u8),
@@ -42,6 +50,7 @@ enum Report {
     Link(bool),
     Unavailable,
 }
+
 fn decode(f: &[u8]) -> Option<Report> {
     if f.len() != 64
         || f[0] != 2
@@ -62,6 +71,7 @@ fn decode(f: &[u8]) -> Option<Report> {
         _ => None,
     }
 }
+
 #[derive(Default)]
 struct Reading {
     percent: Option<u8>,
@@ -69,15 +79,18 @@ struct Reading {
     sampled: Option<Instant>,
     linked: Option<bool>,
 }
+
 struct Reader {
     stop: Arc<AtomicBool>,
     reading: Arc<Mutex<Reading>>,
 }
+
 impl Drop for Reader {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
 }
+
 fn receive(h: &HidHandle, r: &Mutex<Reading>, ms: u32) -> Option<bool> {
     let mut f = [0; 64];
     let n = h.read_event(&mut f, ms)?;
@@ -110,14 +123,18 @@ fn receive(h: &HidHandle, r: &Mutex<Reading>, ms: u32) -> Option<bool> {
     }
     Some(false)
 }
-fn initialize(h: &HidHandle, r: &Mutex<Reading>, stop: &AtomicBool) {
+
+fn initialize(h: &HidHandle, r: &Mutex<Reading>, stop: &AtomicBool, is_pro: bool) {
     for (class, direction, wait) in [
         (2, 0, 35),
         (0x2a, 0, 540),
         (0x2a, 0x80, 90),
         (0x21, 0x80, 150),
     ] {
-        if stop.load(Ordering::Relaxed) || !h.write_overlapped(&query(class, direction), 200) {
+        let extra_zeros = u8::from(is_pro && class == 0x21 && direction == 0x80);
+        if stop.load(Ordering::Relaxed)
+            || !h.write_overlapped(&query(class, direction, extra_zeros), 200)
+        {
             return;
         }
         let until = Instant::now() + Duration::from_millis(wait);
@@ -128,8 +145,9 @@ fn initialize(h: &HidHandle, r: &Mutex<Reading>, stop: &AtomicBool) {
         }
     }
 }
+
 impl Reader {
-    fn start(path: Vec<u16>) -> Self {
+    fn start(path: Vec<u16>, is_pro: bool) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let reading = Arc::new(Mutex::new(Reading::default()));
         let s = Arc::clone(&stop);
@@ -141,7 +159,7 @@ impl Reader {
                     return;
                 };
                 let mut queried = Instant::now();
-                initialize(&h, &r, &s);
+                initialize(&h, &r, &s, is_pro);
                 let mut pending = r
                     .lock()
                     .map(|c| c.linked == Some(true) && c.percent.is_none())
@@ -173,7 +191,7 @@ impl Reader {
                         {
                             pending = false;
                             queried = Instant::now();
-                            initialize(&h, &r, &s);
+                            initialize(&h, &r, &s, is_pro);
                         }
                     }
                 }
@@ -181,10 +199,12 @@ impl Reader {
         Self { stop, reading }
     }
 }
+
 #[derive(Default)]
 pub(super) struct Readers {
     readers: HashMap<String, Reader>,
 }
+
 impl Readers {
     pub(super) fn retain(&mut self, devices: &[HidDeviceEntry]) {
         self.readers.retain(|k, _| {
@@ -193,15 +213,17 @@ impl Readers {
                 .any(|d| collection(d) && d.physical_key() == k)
         });
     }
+
     pub(super) fn poll(&mut self, d: &HidDeviceEntry) -> Option<DeviceBattery> {
         if !collection(d) {
             return None;
         }
+        let is_pro = is_pro_pid(d.pid);
         let reader = self
             .readers
             .entry(d.physical_key().to_owned())
             .or_insert_with(|| {
-                let reader = Reader::start(d.path.clone());
+                let reader = Reader::start(d.path.clone(), is_pro);
                 let deadline = Instant::now() + Duration::from_millis(1250);
                 while Instant::now() < deadline {
                     if reader
@@ -231,9 +253,13 @@ impl Readers {
         };
         Some(DeviceBattery {
             id: d.stable_id(format!("razer:{:04x}", d.pid)),
-            name: "Razer BlackShark V3".into(),
+            name: if is_pro {
+                "Razer BlackShark V3 Pro".into()
+            } else {
+                "Razer BlackShark V3".into()
+            },
             kind: DeviceKind::Headset,
-            connection: if d.pid == 0x057a {
+            connection: if matches!(d.pid, 0x0577 | 0x057a) {
                 ConnectionType::Wireless24G
             } else {
                 ConnectionType::Usb
@@ -249,16 +275,51 @@ impl Readers {
         })
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn capture_query() {
-        let f = query(0x21, 0x80);
+        let f = query(0x21, 0x80, 0);
         assert_eq!(f[..14], [2, 0, 0x60, 0, 0, 0, 4, 0, 0, 0x80, 0x21, 0, 0, 0]);
         assert_eq!(f[62], 0xc7);
-        assert_eq!(query(0x2a, 0x80)[62], 0xcc);
+        assert_eq!(query(0x2a, 0x80, 0)[62], 0xcc);
+
+        let pro = query(0x21, 0x80, 1);
+        assert_eq!(
+            pro[..14],
+            [2, 0, 0x60, 0, 0, 0, 5, 0, 0, 0x80, 0x21, 0, 0, 0]
+        );
+        assert_eq!(pro[62], 0xc6);
     }
+
+    #[test]
+    fn matches_v3_and_v3_pro_receivers() {
+        let make = |pid| HidDeviceEntry {
+            path: Vec::new(),
+            path_str: String::new(),
+            vid: 0x1532,
+            pid,
+            usage_page: 0xff14,
+            usage: 1,
+            input_len: 64,
+            output_len: 64,
+            feature_len: 0,
+            product: String::new(),
+            container_id: None,
+        };
+        assert!(matches_device(&make(0x0576)));
+        assert!(matches_device(&make(0x0577)));
+        assert!(matches_device(&make(0x0579)));
+        assert!(matches_device(&make(0x057a)));
+        assert!(collection(&make(0x0577)));
+        assert!(collection(&make(0x057a)));
+        assert!(!collection(&make(0x0576)));
+        assert!(!collection(&make(0x0579)));
+    }
+
     #[test]
     fn capture_reply() {
         let mut f = [0; 64];
@@ -271,6 +332,7 @@ mod tests {
         f[13] = 80;
         assert_eq!(decode(&f), None);
     }
+
     #[test]
     fn link_and_charge() {
         let mut f = [0; 64];

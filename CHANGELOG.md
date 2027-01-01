@@ -3,6 +3,16 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.33.1] - 2027-01-01
+
+### Added
+- **Razer BlackShark V3 Pro (`1532:0577`):** Added receiver-only battery, charging, and link listener support using the V3 Pro's 1-byte zero-padded battery query (`f[6] = 5`).
+- **Razer Avnera Feature `0xFF` Headsets:** Added native Avnera battery and charging protocol support for **BlackShark V2 Pro (2020)** (`1532:0528`), **Barracuda X (2021)** (`1532:0536`), **Nari** (`1532:051C`), **Nari Ultimate** (`1532:051A`), and **Nari Essential** (`1532:051E`).
+- **Razer Airoha PA Bridge Headsets:** Added native `PA` bridge protocol (with guaranteed local-mode restore) for **BlackShark V2 Pro (2023)** (`1532:0555`) and **Barracuda Pro** (`1532:053A`).
+
+### Changed
+- **Modularized Razer Provider (`src/providers/razer/`):** Split the 2,600-line `src/providers/razer.rs` into focused submodules (`mod.rs`, `blackshark_v3.rs`, `barracuda_x.rs`, `headsets.rs`).
+
 ## [2.33.0] - 2027-01-01
 
 ### Added
