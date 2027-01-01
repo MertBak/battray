@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.33.3] - 2027-01-01
+
+### Added
+- **Ninjutso Sora V2, Ten / Ten Air, Sora V3 & Sprime PM1 (`#98`):** Added native NinjaForce HID feature-report battery & charging support for **Ninjutso Sora V2** (`1915:AE1C` 2.4 GHz receiver, `1915:AE11` USB cable, and 8K variants `AE8A`/`AE8C`/`AE12`/`AE14`/`AE16`), **Sprime PM1** (`1915:AC1C`/`AC11`/`AD8C`), **Ninjutso Ten / Ten Air** (`093A:EB01`/`E020`), and **Ninjutso Sora V3** (`093A:EB02`/`E010`) — thanks `@DrenovD`.
+
 ## [2.33.2] - 2027-01-01
 
 ### Fixed

@@ -48,6 +48,8 @@ enum Protocol {
     AtkNano,
     ZhuAudio,
     CoolerMaster,
+    NinjutsoSoraV2,
+    NinjutsoFeature06,
 }
 
 struct Profile {
@@ -79,6 +81,21 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
         (0x1915, 0x07A0) if dev.product.trim().eq_ignore_ascii_case("OGM V2") => {
             ("Waizowl OGM Pro V2", Mouse, Usb, OgmProV2)
         }
+        (0x1915, 0xAE1C) => ("Ninjutso Sora V2", Mouse, Wireless24G, NinjutsoSoraV2),
+        (0x1915, 0xAE11) => ("Ninjutso Sora V2", Mouse, Usb, NinjutsoSoraV2),
+        (0x1915, 0xAE8A | 0xAE8C) => ("Ninjutso Sora V2 8K", Mouse, Wireless24G, NinjutsoSoraV2),
+        (0x1915, 0xAE12 | 0xAE14 | 0xAE16) => ("Ninjutso Sora V2 8K", Mouse, Usb, NinjutsoSoraV2),
+        (0x1915, 0xAC1C | 0xAD8C) => ("Sprime PM1", Mouse, Wireless24G, NinjutsoSoraV2),
+        (0x1915, 0xAC11) => ("Sprime PM1", Mouse, Usb, NinjutsoSoraV2),
+        (0x093A, 0xEB01) => (
+            "Ninjutso Ten / Ten Air",
+            Mouse,
+            Wireless24G,
+            NinjutsoFeature06,
+        ),
+        (0x093A, 0xE020) => ("Ninjutso Ten / Ten Air", Mouse, Usb, NinjutsoFeature06),
+        (0x093A, 0xEB02) => ("Ninjutso Sora V3", Mouse, Wireless24G, NinjutsoFeature06),
+        (0x093A, 0xE010) => ("Ninjutso Sora V3", Mouse, Usb, NinjutsoFeature06),
         (0x3837, 0x6009..=0x600A | 0x600D) => ("MCHOSE V9 Turbo", Headset, Wireless24G, Blk),
         (0x291D, 0x385D) => ("MCHOSE Wireless Headset", Headset, Wireless24G, Blk),
         (0x36F9, 0xC001)
@@ -358,6 +375,8 @@ fn profile(dev: &HidDeviceEntry) -> Option<Profile> {
                 && matches!((dev.input_len, dev.output_len), (33, 33) | (65, 65))
                 && crate::diagnostics::interface_name(&dev.path_str).starts_with("mi_03")
         }
+        NinjutsoSoraV2 => (dev.usage_page, dev.usage) == (0xFFA0, 1) && dev.feature_len >= 32,
+        NinjutsoFeature06 => (dev.usage_page, dev.usage, dev.feature_len) == (0xFF01, 1, 16),
     };
     qualifies.then_some(Profile {
         name,
@@ -1489,6 +1508,114 @@ fn read_cooler_master(dev: &HidDeviceEntry, handle: &HidHandle) -> Option<(&'sta
     })
 }
 
+fn parse_ninjutso_sora_v2(report: &[u8], cable: bool, is_8k: bool) -> Option<Reading> {
+    if report.len() < 13 || report[0] != 0x05 || report[1] != 0x15 || report[9] > 100 {
+        return None;
+    }
+    let charging = report[10] != 0;
+    let full = report[11] != 0;
+    let online = cable || report[12] != 0 || (is_8k && charging);
+    if !online {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    let percent = if report[9] == 0 { 100 } else { report[9] };
+    let status = if full || (percent == 100 && (charging || cable)) {
+        ChargeStatus::Full
+    } else if charging || cable {
+        ChargeStatus::Charging
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(percent), status))
+}
+
+fn read_ninjutso_sora_v2(dev: &HidDeviceEntry, handle: &HidHandle, cable: bool) -> Option<Reading> {
+    let is_8k = matches!(dev.pid, 0xAE8A | 0xAE8C | 0xAE12 | 0xAE14 | 0xAE16 | 0xAD8C);
+    let mut request = [0u8; 32];
+    request[0] = 0x05;
+    request[1] = 0x15;
+    request[4] = 0x01;
+    let mut last_raw: Option<[u8; 32]> = None;
+    let mut saw_sleeping = false;
+    for attempt in 0..4 {
+        if attempt > 0 && !crate::hid_util::sleep_for_poll(90) {
+            break;
+        }
+        if !handle.set_feature(&request) {
+            break;
+        }
+        if !crate::hid_util::sleep_for_poll(20) {
+            break;
+        }
+        let mut reply = [0u8; 32];
+        reply[0] = 0x05;
+        if handle.get_feature(&mut reply) {
+            last_raw = Some(reply);
+            if let Some(reading) = parse_ninjutso_sora_v2(&reply, cable, is_8k) {
+                if reading.1 == ChargeStatus::Sleeping {
+                    saw_sleeping = true;
+                    continue;
+                }
+                return Some(reading);
+            }
+        }
+    }
+    if saw_sleeping {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    crate::diagnostics::protocol_result(&dev.path, || match last_raw {
+        Some(raw) => {
+            let hex: Vec<String> = raw.iter().take(16).map(|b| format!("{b:02X}")).collect();
+            format!("Ninjutso Sora V2 rx={}", hex.join(" "))
+        }
+        None => "Ninjutso Sora V2: no feature reply".into(),
+    });
+    None
+}
+
+fn parse_ninjutso_feature06(report: &[u8], cmd: u8) -> Option<u8> {
+    (report.len() == 16 && report[0] == 0x06 && report[1] == cmd).then_some(report[8])
+}
+
+fn query_ninjutso_feature06(handle: &HidHandle, cmd: u8) -> Option<u8> {
+    let mut request = [0u8; 16];
+    request[0] = 0x06;
+    request[1] = cmd;
+    request[4] = 0x01;
+    if !handle.set_feature(&request) {
+        return None;
+    }
+    for _ in 0..3 {
+        if !crate::hid_util::sleep_for_poll(30) {
+            return None;
+        }
+        let mut reply = [0u8; 16];
+        reply[0] = 0x06;
+        if handle.get_feature(&mut reply)
+            && let Some(val) = parse_ninjutso_feature06(&reply, cmd)
+        {
+            return Some(val);
+        }
+    }
+    None
+}
+
+fn read_ninjutso_feature06(dev: &HidDeviceEntry, handle: &HidHandle) -> Option<Reading> {
+    let is_sora_v3 = matches!(dev.pid, 0xEB02 | 0xE010);
+    if dev.pid != 0xE010 && !is_sora_v3 && query_ninjutso_feature06(handle, 0x13)? == 0 {
+        return Some((None, ChargeStatus::Sleeping));
+    }
+    let level =
+        query_ninjutso_feature06(handle, 0x12).filter(|&v| v <= 100 && (!is_sora_v3 || v > 0))?;
+    let charging = query_ninjutso_feature06(handle, 0x11)? != 0;
+    let status = if charging {
+        powered(level)
+    } else {
+        ChargeStatus::Discharging
+    };
+    Some((Some(level), status))
+}
+
 fn read_device(
     dev: &HidDeviceEntry,
     spec: &Profile,
@@ -1517,6 +1644,10 @@ fn read_device(
         MchoseAx5 => read_mchose_ax5(&HidHandle::open_feature(&dev.path)?),
         MchoseV3 => read_mchose_v3(dev),
         MousePix(seq) => read_mousepix(&HidHandle::open_feature(&dev.path)?, seq, receiver),
+        NinjutsoSoraV2 => {
+            read_ninjutso_sora_v2(dev, &HidHandle::open_feature(&dev.path)?, !receiver)
+        }
+        NinjutsoFeature06 => read_ninjutso_feature06(dev, &HidHandle::open_feature(&dev.path)?),
         protocol => {
             let handle = HidHandle::open_rw_overlapped(&dev.path)?;
             match protocol {
@@ -2489,5 +2620,130 @@ mod tests {
         report[1] = 0x46;
         report[11] = 50;
         assert_eq!(parse_cooler_master(0x01B7, &report), None);
+    }
+
+    #[test]
+    fn ninjutso_sora_v2_and_feature06_profiles_and_packets() {
+        let mut dev = HidDeviceEntry {
+            path: Vec::new(),
+            path_str: r"\\?\hid#vid_1915&pid_ae1c&mi_01&col04#test".into(),
+            vid: 0x1915,
+            pid: 0xAE1C,
+            usage_page: 0xFFA0,
+            usage: 0x0001,
+            input_len: 0,
+            output_len: 0,
+            feature_len: 704,
+            product: "Ninjutso Sora V2".into(),
+            container_id: None,
+        };
+        let p = profile(&dev).expect("Ninjutso Sora V2 mi_01&col04");
+        assert_eq!(p.name, "Ninjutso Sora V2");
+        assert_eq!(p.kind, DeviceKind::Mouse);
+        assert_eq!(p.connection, ConnectionType::Wireless24G);
+        assert!(claims_collection(&dev));
+
+        // Other interfaces on 1915:AE1C must not be claimed.
+        dev.path_str = r"\\?\hid#vid_1915&pid_ae1c&mi_00#test".into();
+        dev.usage_page = 0x0001;
+        dev.usage = 0x0002;
+        dev.input_len = 7;
+        dev.feature_len = 0;
+        assert!(!claims_collection(&dev));
+
+        dev.path_str = r"\\?\hid#vid_1915&pid_ae1c&mi_01&col03#test".into();
+        dev.usage_page = 0x000C;
+        dev.usage = 0x0001;
+        dev.input_len = 3;
+        dev.feature_len = 0;
+        assert!(!claims_collection(&dev));
+
+        // USB, 8K, Sprime PM1, Ten / Ten Air, and Sora V3 mappings.
+        dev.usage_page = 0xFFA0;
+        dev.usage = 0x0001;
+        dev.feature_len = 32;
+        dev.pid = 0xAE11;
+        assert_eq!(
+            profile(&dev).expect("Sora V2 USB").connection,
+            ConnectionType::Usb
+        );
+        dev.pid = 0xAE8C;
+        assert_eq!(
+            profile(&dev).expect("Sora V2 8K").name,
+            "Ninjutso Sora V2 8K"
+        );
+        dev.pid = 0xAC1C;
+        assert_eq!(profile(&dev).expect("Sprime PM1").name, "Sprime PM1");
+
+        dev.vid = 0x093A;
+        dev.usage_page = 0xFF01;
+        dev.usage = 0x0001;
+        dev.feature_len = 16;
+        dev.pid = 0xEB01;
+        assert_eq!(
+            profile(&dev).expect("Ten / Ten Air").name,
+            "Ninjutso Ten / Ten Air"
+        );
+        dev.pid = 0xEB02;
+        assert_eq!(profile(&dev).expect("Sora V3").name, "Ninjutso Sora V3");
+
+        // Sora V2 report 0x05 / command 0x15 parsing.
+        let mut r = [0u8; 32];
+        r[0] = 0x05;
+        r[1] = 0x15;
+        r[9] = 66;
+        r[10] = 0;
+        r[11] = 0;
+        r[12] = 1;
+        assert_eq!(
+            parse_ninjutso_sora_v2(&r, false, false),
+            Some((Some(66), ChargeStatus::Discharging))
+        );
+
+        r[9] = 45;
+        r[10] = 1;
+        assert_eq!(
+            parse_ninjutso_sora_v2(&r, false, false),
+            Some((Some(45), ChargeStatus::Charging))
+        );
+
+        r[9] = 66;
+        r[10] = 0;
+        r[12] = 0;
+        assert_eq!(
+            parse_ninjutso_sora_v2(&r, false, false),
+            Some((None, ChargeStatus::Sleeping))
+        );
+
+        // USB cable reports online=0 and 0 means 100%.
+        r[9] = 0;
+        r[10] = 1;
+        r[11] = 1;
+        r[12] = 0;
+        assert_eq!(
+            parse_ninjutso_sora_v2(&r, true, false),
+            Some((Some(100), ChargeStatus::Full))
+        );
+
+        // Reject malformed replies.
+        assert_eq!(parse_ninjutso_sora_v2(&r[..12], false, false), None);
+        let mut bad = r;
+        bad[0] = 0x04;
+        assert_eq!(parse_ninjutso_sora_v2(&bad, false, false), None);
+        let mut bad = r;
+        bad[1] = 0x16;
+        assert_eq!(parse_ninjutso_sora_v2(&bad, false, false), None);
+        let mut bad = r;
+        bad[9] = 101;
+        assert_eq!(parse_ninjutso_sora_v2(&bad, false, false), None);
+
+        // Feature report 0x06 parsing.
+        let mut f6 = [0u8; 16];
+        f6[0] = 0x06;
+        f6[1] = 0x12;
+        f6[8] = 71;
+        assert_eq!(parse_ninjutso_feature06(&f6, 0x12), Some(71));
+        assert_eq!(parse_ninjutso_feature06(&f6, 0x13), None);
+        assert_eq!(parse_ninjutso_feature06(&f6[..15], 0x12), None);
     }
 }
