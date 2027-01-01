@@ -16,6 +16,193 @@ const VIPER_RECEIVER_ID: &str = "razer:00c1@";
 const BLACKSHARK_V3_X_RECEIVER: u16 = 0x057D;
 const BLACKSHARK_V3_X_USB: u16 = 0x057C;
 
+const BARRACUDA_V2_PRO_RECEIVER: u16 = 0x0592;
+const BARRACUDA_V2_PRO_USB: u16 = 0x0593;
+const PROTOCOL40_REPORT_ID: u8 = 0x02;
+const PROTOCOL40_TX: u8 = 0x60;
+const PROTOCOL40_REPORT_LEN: usize = 64;
+
+fn is_barracuda_v2_pro(entry: &HidDeviceEntry) -> bool {
+    entry.vid == RAZER_VID
+        && matches!(entry.pid, BARRACUDA_V2_PRO_RECEIVER | BARRACUDA_V2_PRO_USB)
+        && matches!(entry.usage_page, 0xFF14 | 0xFF00 | 0xFF82)
+        && entry.usage == 0x0001
+        && entry.input_len == PROTOCOL40_REPORT_LEN as u16
+        && entry.output_len == PROTOCOL40_REPORT_LEN as u16
+}
+
+fn protocol40_request(tx: u8, size: u8, class: u8, command: u8) -> [u8; PROTOCOL40_REPORT_LEN] {
+    let mut f = [0u8; PROTOCOL40_REPORT_LEN];
+    f[0] = PROTOCOL40_REPORT_ID;
+    f[1] = 0x00;
+    f[2] = tx;
+    f[6] = size;
+    f[7] = class;
+    f[8] = command;
+    f[62] = f[3..62].iter().fold(0u8, |crc, &b| crc ^ b);
+    f
+}
+
+fn protocol40_reply(frame: &[u8], tx: u8, class: u8, command: u8) -> Option<Result<(u8, u8), u8>> {
+    if frame.len() < 63
+        || frame[0] != PROTOCOL40_REPORT_ID
+        || frame[2] != tx
+        || frame[7] != class
+        || frame[8] != command
+    {
+        return None;
+    }
+    if frame[1] != 0x02 {
+        return Some(Err(frame[1]));
+    }
+    let xor_3 = frame[3..62].iter().fold(0u8, |acc, &b| acc ^ b);
+    let xor_0 = frame[0..62].iter().fold(0u8, |acc, &b| acc ^ b);
+    if frame[62] != xor_3 && frame[62] != xor_0 {
+        return None;
+    }
+    Some(Ok((frame[9], frame[10])))
+}
+
+fn protocol40_battery_percent(raw: u8) -> Option<u8> {
+    (1..=100).contains(&raw).then_some(raw)
+}
+
+fn protocol40_charge_status(percent: u8, charging_raw: Option<u8>) -> ChargeStatus {
+    match charging_raw {
+        Some(1 | 4 | 5) => {
+            if percent >= 100 {
+                ChargeStatus::Full
+            } else {
+                ChargeStatus::Charging
+            }
+        }
+        Some(2) => {
+            if percent >= 100 {
+                ChargeStatus::Full
+            } else {
+                ChargeStatus::Discharging
+            }
+        }
+        Some(0) => ChargeStatus::Discharging,
+        _ => ChargeStatus::Unknown,
+    }
+}
+
+fn poll_barracuda_v2_pro(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
+    if !is_barracuda_v2_pro(dev) {
+        return None;
+    }
+    let connection = if dev.pid == BARRACUDA_V2_PRO_USB {
+        ConnectionType::Usb
+    } else {
+        ConnectionType::Wireless24G
+    };
+    let build_device = |percent: Option<u8>, status: ChargeStatus| DeviceBattery {
+        id: dev.stable_id(format!("razer:{:04x}", dev.pid)),
+        name: "Razer Barracuda V2 Pro".into(),
+        kind: DeviceKind::Headset,
+        connection,
+        percent,
+        status,
+        container_id: dev.container_id.clone(),
+        eta_minutes: None,
+        since_charge_mins: None,
+        battery_parts: None,
+        history_points: Vec::new(),
+        last_seen: Instant::now(),
+    };
+
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+    let mut rbuf = [0u8; PROTOCOL40_REPORT_LEN];
+
+    type Protocol40Reply = Option<Result<(u8, u8), u8>>;
+    let mut query_once =
+        |size: u8, class: u8, cmd: u8, timeout_ms: u64| -> (Protocol40Reply, Vec<String>) {
+            let req = protocol40_request(PROTOCOL40_TX, size, class, cmd);
+            let mut unexpected = Vec::new();
+            if !handle.write_overlapped(&req, 300) {
+                return (None, unexpected);
+            }
+            let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+            while Instant::now() < deadline && !crate::hid_util::poll_stopped() {
+                let rem = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(u128::from(timeout_ms)) as u32;
+                let Some(n) = handle.read_overlapped(&mut rbuf, rem.max(1)) else {
+                    break;
+                };
+                if let Some(reply) = protocol40_reply(&rbuf[..n], PROTOCOL40_TX, class, cmd) {
+                    match reply {
+                        Ok(pair) => return (Some(Ok(pair)), unexpected),
+                        Err(0x01) => {
+                            if unexpected.len() < 2 {
+                                unexpected.push(fmt_hex_prefix(&rbuf[..n], 16));
+                            }
+                            continue;
+                        }
+                        Err(status) => {
+                            if unexpected.len() < 2 {
+                                unexpected.push(fmt_hex_prefix(&rbuf[..n], 16));
+                            }
+                            return (Some(Err(status)), unexpected);
+                        }
+                    }
+                }
+                if unexpected.len() < 2 {
+                    unexpected.push(fmt_hex_prefix(&rbuf[..n], 16));
+                }
+            }
+            (None, unexpected)
+        };
+
+    // Optional wake/connect command (rzDevice40Headset.connectDevice).
+    let (conn_res, conn_rx) = query_once(0, 0x00, 0x87, 300);
+    let _ = crate::hid_util::sleep_for_poll(20);
+
+    // Battery query (class 0x07, cmd 0x80).
+    let (mut batt_res, mut batt_rx) = query_once(0, 0x07, 0x80, 600);
+    if matches!(batt_res, None | Some(Err(0x01))) && crate::hid_util::sleep_for_poll(80) {
+        let (retry_res, retry_rx) = query_once(0, 0x07, 0x80, 600);
+        batt_res = retry_res;
+        if batt_rx.is_empty() {
+            batt_rx = retry_rx;
+        }
+    }
+
+    if let Some(Ok((b9, b10))) = batt_res
+        && let Some(pct) = protocol40_battery_percent(b10)
+    {
+        let (chg_res, _chg_rx) = query_once(2, 0x07, 0x84, 600);
+        let chg_raw = match chg_res {
+            Some(Ok((_, c))) => Some(c),
+            _ => None,
+        };
+        crate::diagnostics::protocol_result(&dev.path, || {
+            format!("BarracudaV2Pro batt={pct}% raw=[{b9:02X} {b10:02X}] chg={chg_raw:?}")
+        });
+        return Some(build_device(
+            Some(pct),
+            protocol40_charge_status(pct, chg_raw),
+        ));
+    }
+
+    crate::diagnostics::protocol_result(&dev.path, || {
+        format!(
+            "BarracudaV2Pro conn={conn_res:?} conn_rx=[{}] batt={batt_res:?} batt_rx=[{}]",
+            conn_rx.join(" | "),
+            batt_rx.join(" | ")
+        )
+    });
+
+    if dev.pid == BARRACUDA_V2_PRO_RECEIVER {
+        Some(build_device(None, ChargeStatus::Disconnected))
+    } else {
+        None
+    }
+}
+
 pub(super) const BARRACUDA_X_2022_YS_TECH: u16 = 0x0550;
 pub(super) const BARRACUDA_X_2022_MACRONIX: u16 = 0x0552;
 pub(super) const BARRACUDA_REPORT_ID_MACRONIX: u8 = 0x01;
@@ -1294,6 +1481,13 @@ pub(super) fn poll_razer(
             }
             continue;
         }
+        if matches!(dev.pid, BARRACUDA_V2_PRO_RECEIVER | BARRACUDA_V2_PRO_USB) {
+            if let Some(device) = poll_barracuda_v2_pro(dev) {
+                resolved.insert(dev.physical_key());
+                out.push(device);
+            }
+            continue;
+        }
         if dev.feature_len < 91 {
             continue;
         }
@@ -1847,5 +2041,108 @@ mod tests {
             guess_razer_kind(0x025D, "Razer Ornata V2"),
             DeviceKind::Keyboard
         );
+    }
+
+    #[test]
+    fn barracuda_v2_pro_collection_filter() {
+        let make = |pid, usage_page, usage, input_len, output_len, feature_len| HidDeviceEntry {
+            path: Vec::new(),
+            path_str: String::new(),
+            vid: RAZER_VID,
+            pid,
+            usage_page,
+            usage,
+            input_len,
+            output_len,
+            feature_len,
+            product: "Barracuda V2 Pro HID".into(),
+            container_id: None,
+        };
+
+        assert!(is_barracuda_v2_pro(&make(0x0592, 0xFF14, 1, 64, 64, 0)));
+        assert!(is_barracuda_v2_pro(&make(0x0593, 0xFF14, 1, 64, 64, 0)));
+        assert!(!is_barracuda_v2_pro(&make(0x0592, 0xFF13, 1, 62, 62, 0)));
+        assert!(!is_barracuda_v2_pro(&make(0x0592, 0x000B, 5, 2, 2, 0)));
+        assert!(!is_barracuda_v2_pro(&make(0x0592, 0x000C, 1, 2, 0, 0)));
+    }
+
+    #[test]
+    fn barracuda_v2_pro_protocol40_frames_and_replies() {
+        let conn = protocol40_request(PROTOCOL40_TX, 0, 0x00, 0x87);
+        assert_eq!(&conn[..9], &[2, 0, 0x60, 0, 0, 0, 0, 0x00, 0x87]);
+        assert_eq!(conn[62], 0x87);
+
+        let batt = protocol40_request(PROTOCOL40_TX, 0, 0x07, 0x80);
+        assert_eq!(&batt[..9], &[2, 0, 0x60, 0, 0, 0, 0, 0x07, 0x80]);
+        assert_eq!(batt[62], 0x87);
+
+        let chg = protocol40_request(PROTOCOL40_TX, 2, 0x07, 0x84);
+        assert_eq!(&chg[..9], &[2, 0, 0x60, 0, 0, 0, 2, 0x07, 0x84]);
+        assert_eq!(chg[62], 0x81);
+
+        let mut reply = batt;
+        reply[1] = 0x02;
+        reply[9] = 0x00;
+        reply[10] = 73;
+        reply[62] = reply[3..62].iter().fold(0u8, |crc, &b| crc ^ b);
+        assert_eq!(
+            protocol40_reply(&reply, PROTOCOL40_TX, 0x07, 0x80),
+            Some(Ok((0x00, 73)))
+        );
+        assert_eq!(protocol40_battery_percent(73), Some(73));
+
+        reply[9] = 73;
+        reply[62] = reply[3..62].iter().fold(0u8, |crc, &b| crc ^ b);
+        assert_eq!(
+            protocol40_reply(&reply, PROTOCOL40_TX, 0x07, 0x80),
+            Some(Ok((73, 73)))
+        );
+
+        assert_eq!(protocol40_battery_percent(0), None);
+        assert_eq!(protocol40_battery_percent(0xFF), None);
+
+        // XOR over 0..62 fallback is also accepted.
+        reply[62] = reply[0..62].iter().fold(0u8, |crc, &b| crc ^ b);
+        assert_eq!(
+            protocol40_reply(&reply, PROTOCOL40_TX, 0x07, 0x80),
+            Some(Ok((73, 73)))
+        );
+
+        // Bad checksum rejected.
+        reply[62] ^= 0xFF;
+        assert_eq!(protocol40_reply(&reply, PROTOCOL40_TX, 0x07, 0x80), None);
+
+        // Non-success status reported as Err.
+        reply[1] = 0x01;
+        assert_eq!(
+            protocol40_reply(&reply, PROTOCOL40_TX, 0x07, 0x80),
+            Some(Err(0x01))
+        );
+
+        // Charging status decoding.
+        assert_eq!(
+            protocol40_charge_status(50, Some(0)),
+            ChargeStatus::Discharging
+        );
+        assert_eq!(
+            protocol40_charge_status(50, Some(1)),
+            ChargeStatus::Charging
+        );
+        assert_eq!(
+            protocol40_charge_status(50, Some(2)),
+            ChargeStatus::Discharging
+        );
+        assert_eq!(protocol40_charge_status(100, Some(2)), ChargeStatus::Full);
+        assert_eq!(
+            protocol40_charge_status(50, Some(4)),
+            ChargeStatus::Charging
+        );
+        assert_eq!(protocol40_charge_status(100, Some(4)), ChargeStatus::Full);
+        assert_eq!(
+            protocol40_charge_status(50, Some(5)),
+            ChargeStatus::Charging
+        );
+        assert_eq!(protocol40_charge_status(50, Some(6)), ChargeStatus::Unknown);
+        assert_eq!(protocol40_charge_status(50, None), ChargeStatus::Unknown);
     }
 }

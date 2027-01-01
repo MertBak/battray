@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.32.10] - 2027-01-01
+
+### Added
+- **Razer Barracuda V2 Pro Support (`1532:0592`, `1532:0593`) (#95):** Added battery and charging support for the Razer Barracuda V2 Pro 2.4 GHz receiver (`1532:0592`) and USB cable (`1532:0593`) over Razer's 64-byte Protocol 40 interrupt channel (`UP=0xFF14 U=0x0001`, Report ID `0x02`), with raw hex diagnostics for unrecognized replies. Thanks to `@ThalionD`.
+
 ## [2.32.9] - 2027-01-01
 
 ### Added
