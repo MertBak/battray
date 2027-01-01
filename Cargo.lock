@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "battray"
-version = "2.32.11"
+version = "2.32.12"
 dependencies = [
  "rf-glass",
  "windows",

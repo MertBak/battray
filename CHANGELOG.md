@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.32.12] - 2027-01-01
+
+### Fixed
+- **RustyFiles Add-on HyperGlass & DWM Materials in Release Zip (#96):** Built the RustyFiles add-on release artifact (`battray-<ver>-x64.zip`) in CI with `--features rustyfiles-glass` (while keeping standalone `battray.exe` and `BatTray-Setup.exe` zero-bloat on `windows-sys` only). Previously CI zipped the default non-glass binary into `battray-<ver>-x64.zip`, compiling in `presenter_stub.rs` and forcing `Material: Solid` instead of HyperGlass / Mica / Acrylic. Thanks to `@thebefast6239`.
+
 ## [2.32.11] - 2027-01-01
 
 ### Added

@@ -145,12 +145,62 @@ jobs:
             throw "Signed BatTray-Setup.exe signature status is $($sig.Status)"
           }
 
+      - name: Build RustyFiles Add-on binary (with HyperGlass)
+        run: cargo build --release --locked --features rustyfiles-glass --target-dir target/addon
+
+      - name: Report RustyFiles Add-on binary size
+        shell: pwsh
+        run: |
+          $standalone = Get-Item "target/release/battray.exe"
+          $addon = Get-Item "target/addon/release/battray.exe"
+          Write-Output ("RustyFiles add-on binary size: {0:N1} KB ({1} bytes)" -f ($addon.Length / 1KB), $addon.Length)
+          if ($addon.Length -le $standalone.Length) {
+            throw "Expected rustyfiles-glass add-on binary ($($addon.Length) bytes) to be larger than standalone binary ($($standalone.Length) bytes)"
+          }
+
+      - name: Upload unsigned addon battray.exe for SignPath
+        id: upload-unsigned-addon-exe
+        if: startsWith(github.ref, 'refs/tags/v') && env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: battray-unsigned-addon-exe
+          path: target/addon/release/battray.exe
+          archive: false
+
+      - name: Sign addon battray.exe via SignPath
+        if: startsWith(github.ref, 'refs/tags/v') && env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: battray
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.upload-unsigned-addon-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: target/addon/release/signed-exe
+
+      - name: Install signed addon battray.exe and verify signature
+        if: startsWith(github.ref, 'refs/tags/v') && env.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != ''
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        shell: pwsh
+        run: |
+          Copy-Item -Force "target/addon/release/signed-exe/battray.exe" "target/addon/release/battray.exe"
+          $sig = Get-AuthenticodeSignature "target/addon/release/battray.exe"
+          if ($sig.Status -ne 'Valid') {
+            throw "Signed addon battray.exe signature status is $($sig.Status)"
+          }
+
       - name: Build rustyfiles Add-on zip
         shell: pwsh
         run: |
           $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           $zipPath = "target/release/battray-$ver-x64.zip"
-          Compress-Archive -Path "target/release/battray.exe" -DestinationPath $zipPath -Force
+          Compress-Archive -Path "target/addon/release/battray.exe" -DestinationPath $zipPath -Force
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath))
           try {
