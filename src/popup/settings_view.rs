@@ -1922,7 +1922,7 @@ unsafe fn paint_system_general_group<S: Fn(i32) -> i32>(
             true,
             &mut state.setting_hits,
         );
-        if ctx.theme.addon {
+        if crate::addon_look::is_addon() {
             y = ctx.draw_info_line(canvas, y, 30, s_tr.addon_updates_by_rustyfiles, true);
         } else {
             y = ctx.draw_toggle_row(
@@ -2192,7 +2192,7 @@ unsafe fn paint_settings_footer<S: Fn(i32) -> i32>(
             ctx.theme,
             s,
         );
-        if !ctx.theme.addon {
+        if !crate::addon_look::is_addon() {
             if state.installing_update || state.checking_updates {
                 let label = if state.installing_update {
                     ctx.s_tr.menu_installing_update

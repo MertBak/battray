@@ -421,8 +421,16 @@ fn parse_nova_reply(packet: &[u8], proto: SsProtocol) -> Option<(Option<u8>, Cha
 
 fn poll_nova(dev: &HidDeviceEntry, proto: SsProtocol) -> Option<(Option<u8>, ChargeStatus)> {
     let handle = HidHandle::open_rw_overlapped(&dev.path)?;
-    let out_len = (dev.output_len as usize).max(65);
-    let in_len = (dev.input_len as usize).max(65);
+    let out_len = if dev.output_len >= 64 {
+        usize::from(dev.output_len)
+    } else {
+        65
+    };
+    let in_len = if dev.input_len >= 64 {
+        usize::from(dev.input_len)
+    } else {
+        65
+    };
 
     // Drain any pending async notifications without blocking
     let mut drain = vec![0u8; in_len];
@@ -960,7 +968,10 @@ fn headset_protocol(dev: &HidDeviceEntry) -> Option<(SsProtocol, Option<&'static
     }
     let spec = KNOWN_STEELSERIES.iter().find(|s| s.pid == dev.pid);
     let Some(model) = spec else {
-        return (dev.usage_page == 0xFFC0 && dev.usage == 1 && dev.input_len >= 64)
+        return (dev.usage_page == 0xFFC0
+            && dev.usage == 1
+            && dev.input_len >= 64
+            && dev.output_len >= 64)
             .then_some((SsProtocol::NovaPercentage, None));
     };
     let matches = match model.proto {

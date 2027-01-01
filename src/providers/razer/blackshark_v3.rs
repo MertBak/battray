@@ -83,6 +83,8 @@ struct Reading {
 struct Reader {
     stop: Arc<AtomicBool>,
     reading: Arc<Mutex<Reading>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    started_at: Instant,
 }
 
 impl Drop for Reader {
@@ -152,7 +154,7 @@ impl Reader {
         let reading = Arc::new(Mutex::new(Reading::default()));
         let s = Arc::clone(&stop);
         let r = Arc::clone(&reading);
-        let _ = std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("battray-blackshark-v3".into())
             .spawn(move || {
                 let Some(h) = HidHandle::open_rw_overlapped(&path) else {
@@ -196,7 +198,12 @@ impl Reader {
                     }
                 }
             });
-        Self { stop, reading }
+        Self {
+            stop,
+            reading,
+            handle: handle.ok(),
+            started_at: Instant::now(),
+        }
     }
 }
 
@@ -219,28 +226,40 @@ impl Readers {
             return None;
         }
         let is_pro = is_pro_pid(d.pid);
-        let reader = self
-            .readers
-            .entry(d.physical_key().to_owned())
-            .or_insert_with(|| {
-                let reader = Reader::start(d.path.clone(), is_pro);
-                let deadline = Instant::now() + Duration::from_millis(1250);
-                while Instant::now() < deadline {
-                    if reader
-                        .reading
-                        .lock()
-                        .map(|sample| sample.percent.is_some())
-                        .unwrap_or(false)
-                    {
-                        break;
-                    }
-                    if !crate::hid_util::sleep_for_poll(25) {
-                        break;
-                    }
+        let key = d.physical_key().to_owned();
+        let needs_restart = self.readers.get(&key).is_some_and(|existing| {
+            existing.handle.as_ref().is_none_or(|h| h.is_finished())
+                && existing.started_at.elapsed() >= Duration::from_secs(5)
+        });
+        if needs_restart {
+            self.readers
+                .insert(key.clone(), Reader::start(d.path.clone(), is_pro));
+        }
+        let reader = self.readers.entry(key).or_insert_with(|| {
+            let reader = Reader::start(d.path.clone(), is_pro);
+            let deadline = Instant::now() + Duration::from_millis(1250);
+            while Instant::now() < deadline {
+                if reader
+                    .reading
+                    .lock()
+                    .map(|sample| sample.percent.is_some())
+                    .unwrap_or(false)
+                {
+                    break;
                 }
-                reader
-            });
+                if !crate::hid_util::sleep_for_poll(25) {
+                    break;
+                }
+            }
+            reader
+        });
         let r = reader.reading.lock().ok()?;
+        crate::diagnostics::listener_result(&d.path, || {
+            format!(
+                "BlackShark V3 linked={:?} pct={:?} chg={:?}",
+                r.linked, r.percent, r.charging
+            )
+        });
         let status = if r.linked == Some(false) {
             ChargeStatus::Disconnected
         } else {

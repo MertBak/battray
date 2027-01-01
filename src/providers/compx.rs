@@ -484,10 +484,10 @@ fn parse_glorious_feature_reply(buf: &[u8], is_wired: bool) -> Option<(Option<u8
     if buf[1] == 0xA4 {
         return Some((None, ChargeStatus::Sleeping));
     }
-    if buf[1] != 0xA1 || buf[6] != 0x83 {
+    if buf[1] != 0xA1 || buf[6] != 0x83 || buf[8] > 100 {
         return None;
     }
-    let pct = buf[8].clamp(1, 100);
+    let pct = buf[8].max(1);
     let status = if is_wired {
         if pct >= 100 {
             ChargeStatus::Full
@@ -1112,6 +1112,10 @@ mod tests {
             parse_glorious_feature_reply(&pkt, false),
             Some((None, ChargeStatus::Sleeping))
         );
+
+        pkt[1] = 0xA1;
+        pkt[8] = 0xFF;
+        assert_eq!(parse_glorious_feature_reply(&pkt, false), None);
     }
 
     #[test]

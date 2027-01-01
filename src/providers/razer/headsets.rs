@@ -841,7 +841,7 @@ fn poll_pa_bridge_headset(dev: &HidDeviceEntry, spec: &PaBridgeSpec) -> Option<D
 
     let (percent, status) = match (level, charging) {
         (Some(pct), Some(0)) => (Some(pct), ChargeStatus::Discharging),
-        (Some(pct), Some(_)) => (
+        (Some(pct), Some(1)) => (
             Some(pct),
             if pct >= 100 {
                 ChargeStatus::Full
@@ -849,7 +849,7 @@ fn poll_pa_bridge_headset(dev: &HidDeviceEntry, spec: &PaBridgeSpec) -> Option<D
                 ChargeStatus::Charging
             },
         ),
-        (Some(pct), None) => (Some(pct), ChargeStatus::Unknown),
+        (Some(pct), _) => (Some(pct), ChargeStatus::Unknown),
         (None, _) => (None, ChargeStatus::Disconnected),
     };
 

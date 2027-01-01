@@ -3,6 +3,20 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.33.4] - 2027-01-01
+
+### Fixed
+- **Audit P1 bug & reliability fixes:**
+  - **Laptop Measured ETA (`src/providers/mod.rs`):** Stopped history estimation from overwriting Windows' hardware-measured `sys:laptop` remaining-time ETA.
+  - **USB UPS 1-bit status flags (`src/providers/power.rs`):** Added `HIDP_BUTTON_CAPS` / `HidP_GetUsages` support for 1-bit `Charging`/`Discharging`/`ACPresent` flags and reused the open feature handle instead of opening a duplicate metadata handle.
+  - **Ninjutso Ten / Ten Air USB (`src/providers/oem.rs`):** Excluded wired `093A:E020` from the wireless link (`0x13`) check.
+  - **Razer headsets (`src/providers/razer/`):** Deferred `Disconnected` specialized-headset results so remaining HID collections are still probed, rejected non-boolean charging sentinels in the PA bridge parser, removed swapped dead Nari rows from `RAZER_HEADSET_PIDS`, and added automatic restart + diagnostics logging for stopped BlackShark V3 listeners.
+  - **SteelSeries Nova & Glorious (`src/providers/steelseries.rs`, `src/providers/compx.rs`):** Matched 64-byte Nova output report lengths (instead of forcing 65 bytes), required `output_len >= 64` for unlisted fallbacks, and rejected invalid Glorious `> 100` battery values instead of clamping `0xFF` to `100%`.
+  - **HID overlapped I/O & crash logger (`src/hid_util.rs`, `src/crash_log.rs`):** Wrapped `PendingIo::buffer` in `UnsafeCell<Vec<u8>>` to avoid aliasing UB; made the Windows unhandled-exception filter heap-free (`CreateFileW`/`WriteFile` on a stack buffer), scrubbed `C:\Users\<user>\` paths and control chars from panic messages, and bounded `last-crash.txt` reads.
+  - **RustyFiles Add-on UI & Popup (`src/popup.rs`, `src/popup/canvas.rs`, `src/addon_look.rs`, `src/rustyfiles_sync.rs`):** Added `GdiFlush()` before DirectComposition DIB reads, killed the 500 ms HyperGlass timer while hidden, called `glass::shown()` after `ShowWindow`/reposition, moved `addon_mode` onto `PopupInner` outside `RefCell`, gated update UI and `effective_dpi()` properly on `is_addon()` / `follows_look()`, and resolved standalone RustyFiles font availability.
+  - **Taskbar & multi-monitor (`src/taskbar_bar.rs`, `src/taskbar_bar/anchor.rs`):** Cached `monitor_name()` (invalidated on `WM_DISPLAYCHANGE`) to stop twice-per-second `QueryDisplayConfig` calls on the UI thread, switched non-Explorer fullscreen guards to `fullscreen_on_monitor`, cleared hover state on hide, prevented hidden RustyFiles backdrops from blocking Explorer fallback, and narrowed `has_island_band()` to real side islands.
+  - **Core, autostart & CI (`src/main.rs`, `src/commands.rs`, `src/config.rs`, `.github/workflows/ci.yml`):** Unified `AppState::begin_shutdown()`, saved `follow_rustyfiles_look` before spawning `--wait-restart`, synced add-on look/language after backup import, canonicalized junction targets and protected foreign `Run\BatTray` entries during autostart refresh, pinned `winget-release` to `BatTray-Setup\.exe$` with a `!prerelease` guard, and removed stale `v2.23.0` root `SHA256SUMS.txt` / `.sig` files.
+
 ## [2.33.3] - 2027-01-01
 
 ### Added

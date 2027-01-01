@@ -3,8 +3,9 @@ use std::mem::zeroed;
 use std::time::Instant;
 
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-    HIDP_CAPS, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, HidD_FreePreparsedData, HidP_Feature,
-    HidP_GetCaps, HidP_GetSpecificValueCaps, HidP_GetUsageValue, PHIDP_PREPARSED_DATA,
+    HIDP_BUTTON_CAPS, HIDP_CAPS, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, HidD_FreePreparsedData,
+    HidP_Feature, HidP_GetCaps, HidP_GetSpecificButtonCaps, HidP_GetSpecificValueCaps,
+    HidP_GetUsageValue, HidP_GetUsages, PHIDP_PREPARSED_DATA,
 };
 
 use crate::hid_util::{HidDeviceEntry, HidHandle};
@@ -113,81 +114,138 @@ fn read_ups_from_descriptor(
     entry: &HidDeviceEntry,
     handle: &HidHandle,
 ) -> Option<(u8, ChargeStatus)> {
-    let metadata = HidHandle::open_metadata(&entry.path)?;
-    let descriptor = PreparsedGuard(metadata.preparsed_data()?);
+    let descriptor = PreparsedGuard(handle.preparsed_data()?);
     let mut caps: HIDP_CAPS = unsafe { zeroed() };
     if unsafe { HidP_GetCaps(descriptor.0, &mut caps) } != HIDP_STATUS_SUCCESS {
         return None;
     }
     let report_len = caps.FeatureReportByteLength;
     let field_count = caps.NumberFeatureValueCaps;
+    let button_count = caps.NumberFeatureButtonCaps;
     if field_count == 0 || !(2..=4096).contains(&report_len) {
         return None;
     }
 
     let mut report_cache: HashMap<u8, Vec<u8>> = HashMap::new();
-    let mut read_usage = |page: u16, usage: u16| -> Option<(u32, i32, i32)> {
-        let mut values = vec![unsafe { zeroed::<HIDP_VALUE_CAPS>() }; usize::from(field_count)];
-        let mut count = field_count;
-        if unsafe {
-            HidP_GetSpecificValueCaps(
-                HidP_Feature,
-                page,
-                0,
-                usage,
-                values.as_mut_ptr(),
-                &mut count,
-                descriptor.0,
-            )
-        } != HIDP_STATUS_SUCCESS
-        {
-            return None;
-        }
-        let values = &values[..usize::from(count).min(values.len())];
-        for cap in values {
-            let report_id = cap.ReportID;
-            let report = match report_cache.get(&report_id) {
-                Some(buf) => buf,
-                None => {
+    let read_usage =
+        |page: u16, usage: u16, cache: &mut HashMap<u8, Vec<u8>>| -> Option<(u32, i32, i32)> {
+            let mut values = vec![unsafe { zeroed::<HIDP_VALUE_CAPS>() }; usize::from(field_count)];
+            let mut count = field_count;
+            if unsafe {
+                HidP_GetSpecificValueCaps(
+                    HidP_Feature,
+                    page,
+                    0,
+                    usage,
+                    values.as_mut_ptr(),
+                    &mut count,
+                    descriptor.0,
+                )
+            } != HIDP_STATUS_SUCCESS
+            {
+                return None;
+            }
+            let values = &values[..usize::from(count).min(values.len())];
+            for cap in values {
+                let report = if let Some(buf) = cache.get(&cap.ReportID) {
+                    buf.clone()
+                } else {
                     let mut buf = vec![0u8; usize::from(report_len)];
-                    buf[0] = report_id;
+                    buf[0] = cap.ReportID;
                     if !handle.get_feature(&mut buf) {
                         continue;
                     }
-                    report_cache.entry(report_id).or_insert(buf)
+                    cache.insert(cap.ReportID, buf.clone());
+                    buf
+                };
+                let mut raw = 0u32;
+                if unsafe {
+                    HidP_GetUsageValue(
+                        HidP_Feature,
+                        page,
+                        cap.LinkCollection,
+                        usage,
+                        &mut raw,
+                        descriptor.0,
+                        report.as_ptr(),
+                        report.len() as u32,
+                    )
+                } == HIDP_STATUS_SUCCESS
+                {
+                    return Some((raw, cap.LogicalMin, cap.LogicalMax));
                 }
-            };
-            let mut raw = 0u32;
+            }
+            None
+        };
+    let read_button_flag =
+        |page: u16, usage: u16, cache: &mut HashMap<u8, Vec<u8>>| -> Option<bool> {
+            if button_count == 0 {
+                return None;
+            }
+            let mut buttons =
+                vec![unsafe { zeroed::<HIDP_BUTTON_CAPS>() }; usize::from(button_count)];
+            let mut count = button_count;
             if unsafe {
-                HidP_GetUsageValue(
+                HidP_GetSpecificButtonCaps(
                     HidP_Feature,
                     page,
-                    cap.LinkCollection,
+                    0,
                     usage,
-                    &mut raw,
+                    buttons.as_mut_ptr(),
+                    &mut count,
                     descriptor.0,
-                    report.as_ptr(),
-                    report.len() as u32,
                 )
-            } == HIDP_STATUS_SUCCESS
+            } != HIDP_STATUS_SUCCESS
             {
-                return Some((raw, cap.LogicalMin, cap.LogicalMax));
+                return None;
             }
-        }
-        None
-    };
+            let buttons = &buttons[..usize::from(count).min(buttons.len())];
+            for cap in buttons {
+                let mut report = if let Some(buf) = cache.get(&cap.ReportID) {
+                    buf.clone()
+                } else {
+                    let mut buf = vec![0u8; usize::from(report_len)];
+                    buf[0] = cap.ReportID;
+                    if !handle.get_feature(&mut buf) {
+                        continue;
+                    }
+                    cache.insert(cap.ReportID, buf.clone());
+                    buf
+                };
+                let mut usage_count = 16u32;
+                let mut active = [0u16; 16];
+                if unsafe {
+                    HidP_GetUsages(
+                        HidP_Feature,
+                        page,
+                        cap.LinkCollection,
+                        active.as_mut_ptr(),
+                        &mut usage_count,
+                        descriptor.0,
+                        report.as_mut_ptr(),
+                        report.len() as u32,
+                    )
+                } == HIDP_STATUS_SUCCESS
+                {
+                    let used = (usage_count as usize).min(active.len());
+                    return Some(active[..used].contains(&usage));
+                }
+            }
+            None
+        };
 
-    let (raw_cap, lmin, lmax) = read_usage(0x0085, 0x0066)?;
+    let (raw_cap, lmin, lmax) = read_usage(0x0085, 0x0066, &mut report_cache)?;
     let pct = scale_ups_percent(raw_cap, lmin, lmax)?;
-    let charging = read_usage(0x0085, 0x0044)
-        .or_else(|| read_usage(0x0084, 0x0044))
-        .map(|(v, _, _)| v != 0);
-    let discharging = read_usage(0x0085, 0x0045)
-        .or_else(|| read_usage(0x0084, 0x0045))
-        .map(|(v, _, _)| v != 0);
-    let ac_present = read_usage(0x0085, 0x00D0)
-        .or_else(|| read_usage(0x0084, 0x00D0))
-        .map(|(v, _, _)| v != 0);
+    let mut read_flag = |usage: u16| -> Option<bool> {
+        read_usage(0x0085, usage, &mut report_cache)
+            .or_else(|| read_usage(0x0084, usage, &mut report_cache))
+            .map(|(v, _, _)| v != 0)
+            .or_else(|| read_button_flag(0x0085, usage, &mut report_cache))
+            .or_else(|| read_button_flag(0x0084, usage, &mut report_cache))
+    };
+    let charging = read_flag(0x0044);
+    let discharging = read_flag(0x0045);
+    let ac_present = read_flag(0x00D0);
 
     crate::diagnostics::protocol_result(&entry.path, || {
         format!(

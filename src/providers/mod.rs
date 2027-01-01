@@ -610,7 +610,9 @@ impl DevicePoller {
                 fresh_percent,
                 dev.status,
             );
-            dev.eta_minutes = eta;
+            if dev.eta_minutes.is_none() {
+                dev.eta_minutes = eta;
+            }
             dev.since_charge_mins = since_charge;
             dev.history_points = sparkline;
             self.last_stats.insert(

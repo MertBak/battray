@@ -73,9 +73,36 @@ impl TaskbarAnchor {
         !self.is_explorer
             && ((self.tray_rc.right > self.tray_rc.left && self.tray_rc.bottom > self.tray_rc.top)
                 || (self.left_rc.right > self.left_rc.left
-                    && self.left_rc.bottom > self.left_rc.top)
-                || self.interior_islands.is_some())
+                    && self.left_rc.bottom > self.left_rc.top))
     }
+}
+
+static MONITOR_NAME_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<isize, String>>> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn invalidate_monitor_name_cache() {
+    if let Some(lock) = MONITOR_NAME_CACHE.get()
+        && let Ok(mut map) = lock.lock()
+    {
+        map.clear();
+    }
+}
+
+fn cached_monitor_name(monitor: HMONITOR) -> String {
+    let key = monitor as isize;
+    let lock = MONITOR_NAME_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(map) = lock.lock()
+        && let Some(name) = map.get(&key)
+    {
+        return name.clone();
+    }
+    let name = super::widgets_protocol::monitor_name(monitor);
+    if !name.is_empty()
+        && let Ok(mut map) = lock.lock()
+    {
+        map.insert(key, name.clone());
+    }
+    name
 }
 
 pub(super) struct AnchorSnapshot {
@@ -96,7 +123,7 @@ impl AnchorSnapshot {
             if !anchor.monitor.is_null() {
                 monitor_names
                     .entry(anchor.monitor as isize)
-                    .or_insert_with(|| super::widgets_protocol::monitor_name(anchor.monitor));
+                    .or_insert_with(|| cached_monitor_name(anchor.monitor));
             }
         }
         Self {
@@ -760,7 +787,8 @@ fn enumerate_rustyfiles_taskbars() -> (Vec<TaskbarAnchor>, HashSet<isize>) {
         let hidden = unsafe { IsWindowVisible(hwnd) } == 0 || is_off_monitor(&glass, &mi.rcMonitor);
         if hidden {
             // Hidden rustyfiles flyouts can share the dock islands' Win32 styles.
-            if edge.is_some() {
+            // A hidden backdrop alone should not suppress Explorer fallback.
+            if !is_backdrop && edge.is_some() {
                 state.hidden_monitors.insert(hmon as isize);
             }
             return 1;

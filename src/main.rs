@@ -238,6 +238,23 @@ fn bar_devices_for(visible: &[DeviceBattery], config: &AppConfig) -> Vec<DeviceB
 }
 
 impl AppState {
+    pub(crate) fn begin_shutdown(&mut self) {
+        self.exiting = true;
+        if let Some(ref mut bar) = self.bar {
+            bar.hide();
+            bar.shutdown_protocol();
+        }
+        self.tray.remove_all();
+        let (lock, cv) = &*self.shared;
+        if let Ok(mut ctrl) = lock.lock() {
+            ctrl.stop = true;
+            cv.notify_all();
+        }
+        unsafe {
+            PostQuitMessage(0);
+        }
+    }
+
     fn sync_poll_control(&self, refresh_now: bool) {
         let (lock, cv) = &*self.shared;
         if let Ok(mut ctrl) = lock.lock() {
@@ -1136,6 +1153,7 @@ fn main() {
         let mut app = host.app.borrow_mut();
         if let Some(ref mut bar) = app.bar {
             bar.hide();
+            bar.shutdown_protocol();
         }
         app.tray.remove_all();
         if IsWindow(hwnd) != 0 {
@@ -1529,26 +1547,16 @@ fn dispatch_host_message(
             0
         }
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {
+            if msg == WM_DISPLAYCHANGE {
+                taskbar_bar::invalidate_monitor_name_cache();
+            }
             app.apply_latest_to_ui();
             0
         }
         WM_QUERYENDSESSION => 1,
         WM_ENDSESSION => {
             if wparam != 0 {
-                app.exiting = true;
-                if let Some(ref mut bar) = app.bar {
-                    bar.hide();
-                    bar.shutdown_protocol();
-                }
-                app.tray.remove_all();
-                let (lock, cv) = &*app.shared;
-                if let Ok(mut ctrl) = lock.lock() {
-                    ctrl.stop = true;
-                    cv.notify_all();
-                }
-                unsafe {
-                    PostQuitMessage(0);
-                }
+                app.begin_shutdown();
             }
             0
         }

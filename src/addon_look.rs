@@ -900,6 +900,9 @@ pub fn effective_dpi_for(dpi: u32, text_percent: u32) -> u32 {
 
 /// Effective UI DPI including `text_percent` (add-on mode only).
 pub fn effective_dpi(dpi: u32) -> u32 {
+    if !follows_look() {
+        return dpi;
+    }
     let guard = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     match guard.as_ref() {
         Some(live) => effective_dpi_for(dpi, live.look.text_percent),

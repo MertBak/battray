@@ -618,6 +618,7 @@ struct PopupState {
 struct PopupInner {
     state: RefCell<PopupState>,
     pacer_pending: Arc<AtomicBool>,
+    addon_mode: bool,
 }
 
 pub struct PopupWindow {
@@ -821,6 +822,9 @@ fn begin_close(hwnd: HWND, state: &mut PopupState) {
     cancel_pending_pin(hwnd, state);
     state.visible = false;
     state.last_hidden_at = Instant::now();
+    if let Some(addon) = state.addon.as_mut() {
+        set_glass_timer(hwnd, addon, 0);
+    }
     state.motion_started = None;
     state.card_transition = None;
     state.hover_transition = None;
@@ -1121,6 +1125,7 @@ impl PopupWindow {
             let inner = Rc::new(PopupInner {
                 state: RefCell::new(popup_state),
                 pacer_pending,
+                addon_mode,
             });
             let ptr = Rc::as_ptr(&inner) as isize;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
@@ -1299,22 +1304,19 @@ impl PopupWindow {
         }
         if self.inner.state.borrow().addon.is_some() {
             sync_addon_material(self.hwnd, &mut self.inner.state.borrow_mut(), true);
-            let mut state = self.inner.state.borrow_mut();
-            if let Some(addon) = state.addon.as_mut()
-                && addon.glass_attached
-            {
-                glass::shown(self.hwnd as isize);
-                if !addon.glass_shown {
-                    set_glass_timer(self.hwnd, addon, 50);
-                }
-            }
-            drop(state);
             apply_popup_opacity(self.hwnd, &self.inner.state.borrow(), Instant::now());
             reposition_popup_hwnd(self.hwnd, &self.inner.state, true);
             unsafe {
                 ShowWindow(self.hwnd, SW_SHOW);
                 SetForegroundWindow(self.hwnd);
                 InvalidateRect(self.hwnd, null(), 0);
+            }
+            let mut state = self.inner.state.borrow_mut();
+            if let Some(addon) = state.addon.as_mut()
+                && addon.glass_attached
+            {
+                glass::shown(self.hwnd as isize);
+                set_glass_timer(self.hwnd, addon, 50);
             }
         } else {
             apply_popup_opacity(self.hwnd, &self.inner.state.borrow(), Instant::now());
@@ -1514,7 +1516,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
                 + s(30) // autostart
                 + s(30) // auto update
                 + s(34); // advanced toggle
-            if !addon && state.config.auto_check_updates {
+            if !addon_look::is_addon() && state.config.auto_check_updates {
                 h += s(30);
             }
             if !state.config.hidden_devices.is_empty() {
@@ -2009,7 +2011,7 @@ fn poll_glass_state(hwnd: HWND, state: &mut PopupState) {
     let Some(addon) = state.addon.as_mut() else {
         return;
     };
-    if !addon.glass_attached || !addon.dcomp_mode {
+    if !addon.glass_attached || !addon.dcomp_mode || !visible {
         set_glass_timer(hwnd, addon, 0);
         return;
     }
@@ -2080,23 +2082,13 @@ unsafe extern "system" fn popup_wnd_proc(
         reposition_popup_hwnd(hwnd, state_cell, false);
         return 0;
     }
-    if msg == WM_NCCALCSIZE
-        && wparam != 0
-        && state_cell
-            .try_borrow()
-            .is_ok_and(|state| state.addon.is_some())
-    {
+    if msg == WM_NCCALCSIZE && wparam != 0 && inner.addon_mode {
         // Collapse the WS_CAPTION non-client area: client == window rect.
         // The RECT form (wParam == FALSE, e.g. move-only SetWindowPos) goes
         // through DefWindowProc like a normal framed window.
         return 0;
     }
-    if msg == WM_NCACTIVATE
-        && (wparam & 0xFFFF) == 0
-        && state_cell
-            .try_borrow()
-            .is_ok_and(|state| state.addon.is_some())
-    {
+    if msg == WM_NCACTIVATE && (wparam & 0xFFFF) == 0 && inner.addon_mode {
         // Keep the active Mica/Acrylic look even when another window takes focus.
         return unsafe { DefWindowProcW(hwnd, msg, 1, lparam) };
     }
@@ -2401,6 +2393,9 @@ fn hide_immediately(hwnd: HWND, state: &mut PopupState) {
     state.theme_transition = None;
     state.motion_started = None;
     update_motion_timer(hwnd, state);
+    if let Some(addon) = state.addon.as_mut() {
+        set_glass_timer(hwnd, addon, 0);
+    }
     unsafe {
         ShowWindow(hwnd, SW_HIDE);
     }

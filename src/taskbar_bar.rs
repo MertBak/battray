@@ -1,4 +1,5 @@
 mod anchor;
+pub(crate) use anchor::invalidate_monitor_name_cache;
 mod animation;
 use animation::FillTransition;
 
@@ -644,7 +645,7 @@ impl TaskbarWidget {
             FollowStep::MoveBy(dx, dy) | FollowStep::ShowAt(dx, dy) => {
                 if !visible {
                     let monitor = unsafe { MonitorFromWindow(island, MONITOR_DEFAULTTONEAREST) };
-                    if is_fullscreen_active(island, monitor) {
+                    if fullscreen_on_monitor(monitor) {
                         return false;
                     }
                 }
@@ -800,7 +801,7 @@ impl TaskbarWidget {
                 self.hide_single();
                 return;
             }
-        } else if is_fullscreen_active(anchor.hwnd, anchor.monitor) {
+        } else if fullscreen_on_monitor(anchor.monitor) {
             self.hide_single();
             return;
         }
@@ -835,6 +836,8 @@ impl TaskbarWidget {
             let mut st = unsafe { (*self.state).borrow_mut() };
             st.fill_transitions.clear();
             st.charge_breath_epoch = None;
+            st.hovered_chip = None;
+            st.tracking_mouse = false;
             hide_hover_tooltip(self.hwnd, &mut st);
             let vis = st.visible;
             st.visible = false;
@@ -959,7 +962,7 @@ impl TaskbarWidget {
 
         // DWM handles fullscreen and auto-hide for native Explorer children.
         // Shell replacements and monitor fallback windows need an explicit guard.
-        if !is_docked && is_fullscreen_active(tb_hwnd, anchor.monitor) {
+        if !is_docked && fullscreen_on_monitor(anchor.monitor) {
             self.hide_single();
             return;
         }

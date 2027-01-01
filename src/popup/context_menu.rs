@@ -275,7 +275,7 @@ pub fn show_context_menu(
         available_update,
         checking_updates,
         installing_update,
-        theme.addon,
+        crate::addon_look::is_addon(),
     );
 
     unsafe {

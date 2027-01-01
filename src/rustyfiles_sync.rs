@@ -78,7 +78,7 @@ pub fn effective_ui_font(configured_face: &str, system_dark: bool) -> String {
     if let Some(rf) = load_rustyfiles_theme(system_dark)
         && let Some(face) = rf.font.as_deref().and_then(crate::font::family_name)
     {
-        return face.to_owned();
+        return crate::font::resolve_available(face);
     }
     if trimmed.is_empty() {
         crate::font::DEFAULT_FACE.to_owned()

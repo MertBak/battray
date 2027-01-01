@@ -1686,13 +1686,17 @@ fn run_target_belongs_to_copy(command: &str, exe: &Path, addon_dir: Option<&Path
         return false;
     };
     let target_key = normalized_path_key(&target);
+    let target_canonical = fs::canonicalize(&target)
+        .ok()
+        .map(|p| normalized_path_key(&crate::addon_look::plain_path(&p).to_string_lossy()));
     let exe_key = normalized_path_key(&exe.to_string_lossy());
-    if target_key == exe_key {
+    if target_key == exe_key || target_canonical.as_deref() == Some(exe_key.as_str()) {
         return true;
     }
     if let Ok(canonical) = fs::canonicalize(exe) {
         let canonical = crate::addon_look::plain_path(&canonical);
-        if target_key == normalized_path_key(&canonical.to_string_lossy()) {
+        let canon_key = normalized_path_key(&canonical.to_string_lossy());
+        if target_key == canon_key || target_canonical.as_deref() == Some(canon_key.as_str()) {
             return true;
         }
     }
@@ -1820,8 +1824,14 @@ pub fn ensure_default_autostart(cfg: &mut AppConfig) {
             cfg.autostart_initialized = true;
         }
     } else if is_autostart_enabled() {
-        // Keep HKCU\...\Run pointing to the current binary if the user moved battray.exe
-        let _ = set_autostart_enabled(true);
+        // Keep HKCU\...\Run pointing to the current binary if the user moved battray.exe,
+        // without overwriting an unrelated BatTray copy's (e.g. RustyFiles add-on's) entry.
+        let owns_entry = std::env::current_exe().ok().is_some_and(|exe| {
+            read_autostart_command().is_none_or(|cmd| run_target_belongs_to_copy(&cmd, &exe, None))
+        });
+        if owns_entry {
+            let _ = set_autostart_enabled(true);
+        }
     }
 }
 

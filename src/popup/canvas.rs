@@ -87,7 +87,10 @@ impl PopupSurface {
         if self.bits.is_null() {
             &[]
         } else {
-            unsafe { std::slice::from_raw_parts(self.bits, len) }
+            unsafe {
+                windows_sys::Win32::Graphics::Gdi::GdiFlush();
+                std::slice::from_raw_parts(self.bits, len)
+            }
         }
     }
 

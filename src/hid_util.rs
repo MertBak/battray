@@ -436,15 +436,9 @@ impl HidHandle {
             return false;
         }
         let result = PendingIo::new(data.to_vec()).and_then(|request| {
-            let immediate = unsafe {
-                WriteFile(
-                    self.raw,
-                    request.buffer.as_ptr(),
-                    request.buffer.len() as u32,
-                    null_mut(),
-                    request.overlapped.get(),
-                ) != 0
-            };
+            let (ptr, len) = request.buf_ptr_and_len();
+            let immediate =
+                unsafe { WriteFile(self.raw, ptr, len, null_mut(), request.overlapped.get()) != 0 };
             request.complete(self.raw, immediate, timeout_ms)
         });
         let outcome = match result {
@@ -474,20 +468,15 @@ impl HidHandle {
             return Err(IoOutcome::Error);
         }
         let result = PendingIo::new(vec![0; buf.len()]).and_then(|request| {
-            let immediate = unsafe {
-                ReadFile(
-                    self.raw,
-                    request.buffer_ptr,
-                    request.buffer.len() as u32,
-                    null_mut(),
-                    request.overlapped.get(),
-                ) != 0
-            };
+            let (ptr, len) = request.buf_ptr_and_len();
+            let immediate =
+                unsafe { ReadFile(self.raw, ptr, len, null_mut(), request.overlapped.get()) != 0 };
             request.complete(self.raw, immediate, timeout_ms)
         });
         match result {
             Ok((request, len)) if len > 0 && len <= buf.len() => {
-                buf[..len].copy_from_slice(&request.buffer[..len]);
+                let data = unsafe { &*request.buffer.get() };
+                buf[..len].copy_from_slice(&data[..len]);
                 self.record_io(IoOutcome::Read);
                 Ok(len)
             }
@@ -505,13 +494,12 @@ static HID_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
 struct PendingIo {
     overlapped: UnsafeCell<OVERLAPPED>,
-    buffer: Vec<u8>,
-    buffer_ptr: *mut u8,
+    buffer: UnsafeCell<Vec<u8>>,
     event: HANDLE,
 }
 
 impl PendingIo {
-    fn new(mut buffer: Vec<u8>) -> Result<Box<Self>, IoOutcome> {
+    fn new(buffer: Vec<u8>) -> Result<Box<Self>, IoOutcome> {
         let mut active = HID_REQUESTS.load(Ordering::Relaxed);
         loop {
             if active >= MAX_HID_REQUESTS {
@@ -532,14 +520,20 @@ impl PendingIo {
         overlapped.hEvent = event;
         let request = Box::new(Self {
             overlapped: UnsafeCell::new(overlapped),
-            buffer_ptr: buffer.as_mut_ptr(),
-            buffer,
+            buffer: UnsafeCell::new(buffer),
             event,
         });
         if event.is_null() {
             return Err(IoOutcome::Error);
         }
         Ok(request)
+    }
+
+    fn buf_ptr_and_len(&self) -> (*mut u8, u32) {
+        unsafe {
+            let v = &mut *self.buffer.get();
+            (v.as_mut_ptr(), v.len() as u32)
+        }
     }
 
     fn complete(

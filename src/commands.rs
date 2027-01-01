@@ -656,33 +656,26 @@ impl AppState {
                 let Ok(exe) = std::env::current_exe() else {
                     return;
                 };
+                self.config.follow_rustyfiles_look = next;
+                if self.config.try_save().is_err() {
+                    self.config.follow_rustyfiles_look = !next;
+                    return;
+                }
                 if std::process::Command::new(exe)
                     .arg("--wait-restart")
                     .spawn()
                     .is_err()
                 {
+                    self.config.follow_rustyfiles_look = !next;
+                    let _ = self.config.try_save();
                     return;
                 }
-                self.config.follow_rustyfiles_look = next;
-                self.save_config();
                 addon_look::set_follow_look(next);
-                self.exiting = true;
-                if let Some(ref mut bar) = self.bar {
-                    bar.hide();
-                    bar.shutdown_protocol();
-                }
-                self.tray.remove_all();
-                unsafe { PostQuitMessage(0) };
+                self.begin_shutdown();
             }
-            CMD_EXIT => unsafe {
-                self.exiting = true;
-                if let Some(ref mut bar) = self.bar {
-                    bar.hide();
-                    bar.shutdown_protocol();
-                }
-                self.tray.remove_all();
-                PostQuitMessage(0);
-            },
+            CMD_EXIT => {
+                self.begin_shutdown();
+            }
             _ => {}
         }
     }
@@ -775,7 +768,12 @@ impl AppState {
             return;
         }
         self.config = imported;
-        set_lang_pref(self.config.language);
+        addon_look::set_follow_look(self.config.follow_rustyfiles_look);
+        if !addon_look::follows_look() {
+            set_lang_pref(self.config.language);
+        } else {
+            set_lang_pref(addon_look::addon_language());
+        }
         icon::set_battery_color_thresholds(self.config.color_red_pct, self.config.color_yellow_pct);
         self.set_hotkey_registration(hwnd, self.config.global_hotkey_enabled);
         self.sync_poll_control(true);

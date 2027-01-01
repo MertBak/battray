@@ -40,8 +40,6 @@ struct RazerSpec {
 }
 
 const RAZER_HEADSET_PIDS: &[(u16, &str, u8)] = &[
-    (0x051A, "Razer Nari", 0xFF),
-    (0x051C, "Razer Nari Ultimate", 0xFF),
     (0x0534, "Razer Kraken V3 Pro", 0xFF),
     (0x0546, "Razer Barracuda X", 0xFF),
     (0x0558, "Razer Kraken V4 Pro", 0xFF),
@@ -569,6 +567,7 @@ pub(super) fn poll_razer(
 ) -> Vec<DeviceBattery> {
     let mut out = Vec::new();
     let mut resolved = HashSet::new();
+    let mut deferred_specialized = HashMap::new();
     let mut sleeping = HashMap::new();
     let mut failed_unknown: Vec<String> = Vec::new();
 
@@ -597,8 +596,16 @@ pub(super) fn poll_razer(
         }
         if let Some(maybe_device) = headsets::poll_specialized_headset(dev, hid_devices) {
             if let Some(device) = maybe_device {
-                resolved.insert(dev.physical_key());
-                out.push(device);
+                if device.percent.is_some() {
+                    let key = dev.physical_key();
+                    deferred_specialized.remove(key);
+                    resolved.insert(key);
+                    out.push(device);
+                } else {
+                    deferred_specialized
+                        .entry(dev.physical_key())
+                        .or_insert(device);
+                }
             }
             continue;
         }
@@ -738,6 +745,12 @@ pub(super) fn poll_razer(
     for key in failed_unknown {
         if !resolved.contains(key.as_str()) {
             viper.non_battery_keys.insert(key);
+        }
+    }
+    for (key, dev) in deferred_specialized {
+        if !resolved.contains(key) {
+            sleeping.remove(key);
+            out.push(dev);
         }
     }
     out.extend(sleeping.into_values());

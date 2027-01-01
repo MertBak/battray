@@ -1602,7 +1602,8 @@ fn query_ninjutso_feature06(handle: &HidHandle, cmd: u8) -> Option<u8> {
 
 fn read_ninjutso_feature06(dev: &HidDeviceEntry, handle: &HidHandle) -> Option<Reading> {
     let is_sora_v3 = matches!(dev.pid, 0xEB02 | 0xE010);
-    if dev.pid != 0xE010 && !is_sora_v3 && query_ninjutso_feature06(handle, 0x13)? == 0 {
+    let is_wired = matches!(dev.pid, 0xE010 | 0xE020);
+    if !is_wired && !is_sora_v3 && query_ninjutso_feature06(handle, 0x13)? == 0 {
         return Some((None, ChargeStatus::Sleeping));
     }
     let level =
@@ -2684,8 +2685,18 @@ mod tests {
             profile(&dev).expect("Ten / Ten Air").name,
             "Ninjutso Ten / Ten Air"
         );
+        dev.pid = 0xE020;
+        assert_eq!(
+            profile(&dev).expect("Ten / Ten Air USB").connection,
+            ConnectionType::Usb
+        );
         dev.pid = 0xEB02;
         assert_eq!(profile(&dev).expect("Sora V3").name, "Ninjutso Sora V3");
+        dev.pid = 0xE010;
+        assert_eq!(
+            profile(&dev).expect("Sora V3 USB").connection,
+            ConnectionType::Usb
+        );
 
         // Sora V2 report 0x05 / command 0x15 parsing.
         let mut r = [0u8; 32];
