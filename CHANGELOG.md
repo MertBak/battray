@@ -3,6 +3,14 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.33.0] - 2027-01-01
+
+### Added
+- **Universal USB UPS HID Descriptor Support & Laptop Battery ETA (`src/providers/power.rs`):** Added HID Power Device Class descriptor parsing (`UP=0x0084` / `0x0085:0x0066`, charging/discharging/AC flags) so CyberPower, APC, Eaton, and Tripp Lite USB UPS units work automatically alongside the existing fixed-report fallback. System laptop batteries now also report Windows' real remaining time ETA (`battery_life_time`).
+- **Per-Device Taskbar Visibility Toggle (`bar_hidden_devices`):** Added a **Taskbar: On / Off** button on expanded device cards so you can keep a device visible in the flyout while hiding it from the taskbar widget. Persists in `config.ini` and backups, migrates with device IDs, and is localized across all 11 languages.
+- **Custom HID Profiles Shortcut (`custom-devices.ini`):** Added a **Custom HID Profiles → Open** button under **Settings → System → Advanced** that creates a commented starter template if missing and opens it directly.
+- **Local Crash & Panic Logger (`src/crash_log.rs`):** Captures Rust panics and unhandled Windows exceptions to `last-crash.txt` (sanitized relative source paths / module offsets only — no host user paths) and appends it to `--diagnostics`.
+
 ## [2.32.12] - 2027-01-01
 
 ### Fixed

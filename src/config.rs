@@ -461,6 +461,7 @@ pub struct AppConfig {
     pub follow_rustyfiles_look: bool,
     pub pinned_device_id: Option<String>,
     pub hidden_devices: HashSet<String>,
+    pub bar_hidden_devices: HashSet<String>,
     pub disabled_providers: HashSet<String>,
     pub paused_devices: HashMap<String, String>,
     pub device_aliases: HashMap<String, String>,
@@ -528,6 +529,7 @@ impl Default for AppConfig {
             follow_rustyfiles_look: true,
             pinned_device_id: None,
             hidden_devices: HashSet::new(),
+            bar_hidden_devices: HashSet::new(),
             disabled_providers: HashSet::new(),
             paused_devices: HashMap::new(),
             device_aliases: HashMap::new(),
@@ -679,6 +681,10 @@ impl AppConfig {
             }
             if self.hidden_devices.remove(old) {
                 self.hidden_devices.insert(new.clone());
+                changed = true;
+            }
+            if self.bar_hidden_devices.remove(old) {
+                self.bar_hidden_devices.insert(new.clone());
                 changed = true;
             }
             for id in &mut self.device_order {
@@ -1007,6 +1013,14 @@ impl AppConfig {
                         }
                     }
                 }
+                "bar_hidden_devices" => {
+                    for part in v.split(',') {
+                        let p = part.trim();
+                        if !p.is_empty() {
+                            cfg.bar_hidden_devices.insert(p.to_string());
+                        }
+                    }
+                }
                 "device_aliases" => {
                     for entry in v.split('|') {
                         let Some((id, alias)) = entry.split_once('=') else {
@@ -1076,6 +1090,7 @@ impl AppConfig {
         cfg.color_yellow_pct = yellow;
         let persistent = crate::model::is_persistent_device_id;
         cfg.hidden_devices.retain(|id| persistent(id));
+        cfg.bar_hidden_devices.retain(|id| persistent(id));
         cfg.device_aliases.retain(|id, _| persistent(id));
         cfg.device_icons.retain(|id, _| persistent(id));
         cfg.device_colors.retain(|id, _| persistent(id));
@@ -1295,6 +1310,12 @@ impl AppConfig {
             let mut hidden: Vec<&str> = self.hidden_devices.iter().map(|s| s.as_str()).collect();
             hidden.sort_unstable();
             out.push_str(&format!("hidden_devices={}\n", hidden.join(",")));
+        }
+        if !self.bar_hidden_devices.is_empty() {
+            let mut hidden: Vec<&str> =
+                self.bar_hidden_devices.iter().map(|s| s.as_str()).collect();
+            hidden.sort_unstable();
+            out.push_str(&format!("bar_hidden_devices={}\n", hidden.join(",")));
         }
         if !self.disabled_providers.is_empty() {
             let mut disabled: Vec<&str> =
@@ -2433,6 +2454,21 @@ mod tests {
         let cfg = AppConfig::parse_backup(backup).unwrap();
         assert_eq!(cfg.poll_interval_secs, 30);
         assert_eq!(cfg.pinned_device_id.as_deref(), Some("hid:device"));
+    }
+
+    #[test]
+    fn bar_hidden_devices_roundtrip_migrate_and_prune() {
+        let mut cfg = AppConfig::parse_ini("bar_hidden_devices=xinput:0,hid:a,hid:b\n");
+        assert!(!cfg.bar_hidden_devices.contains("xinput:0"));
+        assert!(cfg.bar_hidden_devices.contains("hid:a"));
+        assert!(cfg.bar_hidden_devices.contains("hid:b"));
+
+        let saved = cfg.to_ini();
+        assert!(saved.contains("bar_hidden_devices=hid:a,hid:b\n"));
+
+        assert!(cfg.migrate_device_ids(&[("hid:a".into(), "hid:a_new".into())]));
+        assert!(!cfg.bar_hidden_devices.contains("hid:a"));
+        assert!(cfg.bar_hidden_devices.contains("hid:a_new"));
     }
 
     #[test]

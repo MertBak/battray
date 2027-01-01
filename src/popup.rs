@@ -1380,12 +1380,17 @@ fn expanded_extra(device: &DeviceBattery, addon: bool) -> i32 {
     } else {
         0
     };
-    let row2 = if can_disconnect_bt(device) || can_reset_history(device) {
+    let row2 = if can_reset_history(device) {
         if addon { 32 } else { 26 }
     } else {
         0
     };
-    (if addon { 174 } else { 156 }) + parts + row2
+    let row3 = if can_disconnect_bt(device) {
+        if addon { 32 } else { 26 }
+    } else {
+        0
+    };
+    (if addon { 174 } else { 156 }) + parts + row2 + row3
 }
 
 fn compute_popup_size(state: &PopupState, dpi: u32, max_h_limit: i32) -> (i32, i32) {
@@ -1520,6 +1525,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
                     + s(30) // export json
                     + s(32) // backup
                     + s(32) // history export
+                    + s(32) // custom devices
                     + s(30) // probe unknown
                     + s(32) // bt idle
                     + s(20) // providers header
@@ -4230,8 +4236,8 @@ mod addon_popup_tests {
         assert_eq!(expanded_extra(&wireless, false), 182);
         assert_eq!(expanded_extra(&wireless_parts, true), 226);
         assert_eq!(expanded_extra(&wireless_parts, false), 202);
-        assert_eq!(expanded_extra(&bt, true), 206);
-        assert_eq!(expanded_extra(&bt_parts, true), 226);
+        assert_eq!(expanded_extra(&bt, true), 238);
+        assert_eq!(expanded_extra(&bt_parts, true), 258);
     }
 
     #[test]

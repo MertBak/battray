@@ -3,6 +3,7 @@
 mod addon_look;
 mod commands;
 mod config;
+mod crash_log;
 mod diagnostics;
 mod file_dialog;
 mod font;
@@ -217,6 +218,7 @@ fn should_hide_tray_icons(
 fn bar_devices_for(visible: &[DeviceBattery], config: &AppConfig) -> Vec<DeviceBattery> {
     visible
         .iter()
+        .filter(|device| !config.bar_hidden_devices.contains(&device.id))
         .filter(|device| match device.status {
             ChargeStatus::Disconnected => !config.hide_disconnected_bar,
             ChargeStatus::Sleeping => !config.hide_sleeping_bar,
@@ -738,6 +740,12 @@ fn format_diagnostics(cfg: &AppConfig, devices: &[DeviceBattery], report: &HidRe
     }
     out.push_str("\r\n");
     out.push_str(&report.summary());
+    if let Some(crash) = crash_log::read_last_crash_summary() {
+        out.push_str("\r\nLast crash log:\r\n");
+        for line in crash.lines() {
+            let _ = writeln!(out, "  {line}\r");
+        }
+    }
     out.push_str("\r\n");
     out.push_str(&format_hid_dump_report(report.interfaces()));
     out
@@ -804,6 +812,7 @@ fn main() {
     // Decide early whether this copy is a RustyFiles add-on: only such an
     // installation follows look.json and uses the RustyFiles interface.
     let addon_mode = addon_look::init(&args);
+    crash_log::install();
     if let [flag, token] = args.as_slice()
         && flag == "--apply-update"
     {
@@ -1679,5 +1688,13 @@ mod tests {
             .map(|d| d.id)
             .collect();
         assert_eq!(ids, vec!["low", "chg"]);
+
+        let mut bar_hidden_cfg = AppConfig::default();
+        bar_hidden_cfg.bar_hidden_devices.insert("low".into());
+        let visible_ids: Vec<String> = bar_devices_for(&filtered_devs, &bar_hidden_cfg)
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(visible_ids, vec!["high", "chg"]);
     }
 }

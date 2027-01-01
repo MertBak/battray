@@ -2023,6 +2023,20 @@ unsafe fn paint_system_backup_group<S: Fn(i32) -> i32>(
             )],
             &mut state.setting_hits,
         );
+        y = ctx.draw_action_row(
+            canvas,
+            y,
+            32,
+            s_tr.custom_devices_label,
+            true,
+            &[(
+                crate::tray::CMD_OPEN_CUSTOM_DEVICES,
+                s_tr.btn_open,
+                72,
+                true,
+            )],
+            &mut state.setting_hits,
+        );
     }
     y
 }

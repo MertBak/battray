@@ -1192,6 +1192,7 @@ pub(super) unsafe fn paint_devices_view(
                             pad_x,
                             ready,
                             show_week: state.show_week,
+                            bar_hidden: state.config.bar_hidden_devices.contains(&dev.id),
                             ui_font: &ui_font,
                             hover_target: state.hover,
                             bar_color,
@@ -1275,6 +1276,7 @@ struct CardDetailPaint<'a> {
     pad_x: i32,
     ready: bool,
     show_week: bool,
+    bar_hidden: bool,
     ui_font: &'a str,
     hover_target: HoverTarget,
     bar_color: COLORREF,
@@ -1300,6 +1302,7 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
         pad_x,
         ready,
         show_week,
+        bar_hidden,
         ui_font,
         hover_target,
         bar_color,
@@ -1715,59 +1718,84 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
         let show_reset = can_reset_history(dev);
         let show_disc = can_disconnect_bt(dev);
         let row2_top = button_top + s(button_row_gap);
-        let row2_bottom = if theme.addon {
-            row2_top + s(button_h)
-        } else {
-            // Preserve the legacy pixel geometry exactly (s(27)+s(23) can
-            // differ by 1 px from s(50) at some fractional display scales).
-            button_top + s(50)
-        };
-        let row2: &[(i32, i32, &str, u32)] = match (show_reset, show_disc) {
-            (true, true) => &[
+        if show_reset {
+            let row2_bottom = if theme.addon {
+                row2_top + s(button_h)
+            } else {
+                button_top + s(50)
+            };
+            let bar_active = !bar_hidden;
+            let bar_label = if bar_active {
+                s_tr.dev_bar_shown
+            } else {
+                s_tr.dev_bar_hidden
+            };
+            for (left, right, text, command, active) in [
                 (
                     pad_x,
                     middle - s(3),
-                    s_tr.btn_reset_history,
-                    crate::tray::CMD_RESET_DEVICE_HISTORY,
+                    bar_label,
+                    crate::tray::CMD_TOGGLE_DEVICE_BAR,
+                    bar_active,
                 ),
                 (
                     middle + s(3),
                     row_rc.right - pad_x,
-                    s_tr.btn_disconnect,
-                    crate::tray::CMD_DISCONNECT_BT_DEVICE,
+                    s_tr.btn_reset_history,
+                    crate::tray::CMD_RESET_DEVICE_HISTORY,
+                    false,
                 ),
-            ],
-            (true, false) => &[(
-                pad_x,
-                row_rc.right - pad_x,
-                s_tr.btn_reset_history,
-                crate::tray::CMD_RESET_DEVICE_HISTORY,
-            )],
-            (false, true) => &[(
-                pad_x,
-                row_rc.right - pad_x,
-                s_tr.btn_disconnect,
-                crate::tray::CMD_DISCONNECT_BT_DEVICE,
-            )],
-            (false, false) => &[],
-        };
-        for &(left, right, text, command) in row2 {
-            let rect = RECT {
-                left,
-                right,
-                top: row2_top,
-                bottom: row2_bottom,
+            ] {
+                let rect = RECT {
+                    left,
+                    right,
+                    top: row2_top,
+                    bottom: row2_bottom,
+                };
+                detail_hits.push((rect, idx, command));
+                if theme.addon {
+                    SelectObject(canvas.hdc(), font_detail_pill);
+                }
+                draw_pill_btn(
+                    canvas,
+                    &rect,
+                    text,
+                    active,
+                    hover.amount(HoverTarget::CardDetail(idx, command)),
+                    theme,
+                    s,
+                );
+                if theme.addon {
+                    SelectObject(canvas.hdc(), font_detail_sub);
+                }
+            }
+        }
+        if show_disc {
+            let row3_top = if show_reset {
+                row2_top + s(button_row_gap)
+            } else {
+                row2_top
             };
-            detail_hits.push((rect, idx, command));
+            let row3_bottom = row3_top + s(button_h);
+            let rect = RECT {
+                left: pad_x,
+                right: row_rc.right - pad_x,
+                top: row3_top,
+                bottom: row3_bottom,
+            };
+            detail_hits.push((rect, idx, crate::tray::CMD_DISCONNECT_BT_DEVICE));
             if theme.addon {
                 SelectObject(canvas.hdc(), font_detail_pill);
             }
             draw_pill_btn(
                 canvas,
                 &rect,
-                text,
+                s_tr.btn_disconnect,
                 false,
-                hover.amount(HoverTarget::CardDetail(idx, command)),
+                hover.amount(HoverTarget::CardDetail(
+                    idx,
+                    crate::tray::CMD_DISCONNECT_BT_DEVICE,
+                )),
                 theme,
                 s,
             );

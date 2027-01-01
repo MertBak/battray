@@ -298,6 +298,14 @@ impl AppState {
                     self.toggle_device_polling(id);
                 }
             }
+            tray::CMD_TOGGLE_DEVICE_BAR => {
+                if let Some(id) = device_id {
+                    if !self.config.bar_hidden_devices.remove(id) {
+                        self.config.bar_hidden_devices.insert(id.to_owned());
+                    }
+                    self.save_and_refresh();
+                }
+            }
             tray::CMD_RESET_DEVICE_HISTORY => {
                 if let Some(id) = device_id {
                     polling::reset_device_history(&self.shared, id);
@@ -571,6 +579,7 @@ impl AppState {
             CMD_EXPORT_CONFIG => self.export_config_dialog(hwnd),
             CMD_IMPORT_CONFIG => self.import_config_dialog(hwnd),
             tray::CMD_EXPORT_HISTORY_CSV => self.export_history_csv_dialog(hwnd),
+            tray::CMD_OPEN_CUSTOM_DEVICES => open_custom_devices_file(),
             CMD_TOGGLE_SYS_BATTERY => {
                 self.config.show_system_battery = !self.config.show_system_battery;
                 self.save_config();
@@ -817,4 +826,51 @@ fn choose_device_color(owner: HWND, initial: (u8, u8, u8)) -> Option<(u8, u8, u8
         ((c >> 8) & 0xFF) as u8,
         ((c >> 16) & 0xFF) as u8,
     ))
+}
+
+fn open_custom_devices_file() {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let Some(path) = crate::providers::custom_profiles::custom_profiles_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if !path.exists() {
+        let template = "\
+# BatTray custom HID device profiles\n\
+# Uncomment and edit a section below to add your own wireless device.\n\
+# Documentation: https://github.com/MertBak/battray#custom-devices\n\
+#\n\
+# [My Wireless Device]\n\
+# vid=0x1234\n\
+# pid=0x5678\n\
+# usage_page=0xFF00\n\
+# kind=mouse\n\
+# connection=2.4g\n\
+# mode=feature\n\
+# request=0x01 0x02\n\
+# battery_offset=2\n\
+# battery_max=100\n";
+        let _ = std::fs::write(&path, template);
+    }
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let target: Vec<u16> = path
+        .as_os_str()
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+    }
 }
