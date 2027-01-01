@@ -203,6 +203,309 @@ fn poll_barracuda_v2_pro(dev: &HidDeviceEntry) -> Option<DeviceBattery> {
     }
 }
 
+struct RazerReport02Spec {
+    pid: u16,
+    name: &'static str,
+    connection: ConnectionType,
+    allow_ff00: bool,
+    counting_seq: bool,
+    strict_chroma: bool,
+    cable_charges: bool,
+}
+
+const RAZER_REPORT02_SPECS: &[RazerReport02Spec] = &[
+    RazerReport02Spec {
+        pid: 0x0565,
+        name: "Razer BlackShark V2 HyperSpeed",
+        connection: ConnectionType::Wireless24G,
+        allow_ff00: true,
+        counting_seq: true,
+        strict_chroma: false,
+        cable_charges: false,
+    },
+    RazerReport02Spec {
+        pid: 0x056E,
+        name: "Razer BlackShark V2 HyperSpeed",
+        connection: ConnectionType::Usb,
+        allow_ff00: true,
+        counting_seq: true,
+        strict_chroma: false,
+        cable_charges: false,
+    },
+    RazerReport02Spec {
+        pid: 0x0574,
+        name: "Razer Barracuda X Chroma",
+        connection: ConnectionType::Wireless24G,
+        allow_ff00: false,
+        counting_seq: false,
+        strict_chroma: true,
+        cable_charges: false,
+    },
+    RazerReport02Spec {
+        pid: 0x056C,
+        name: "Razer Kraken V4",
+        connection: ConnectionType::Wireless24G,
+        allow_ff00: false,
+        counting_seq: false,
+        strict_chroma: false,
+        cable_charges: false,
+    },
+    RazerReport02Spec {
+        pid: 0x0568,
+        name: "Razer Kraken V4 Pro",
+        connection: ConnectionType::Wireless24G,
+        allow_ff00: true,
+        counting_seq: false,
+        strict_chroma: false,
+        cable_charges: false,
+    },
+    RazerReport02Spec {
+        pid: 0x0567,
+        name: "Razer Kraken V4 Pro",
+        connection: ConnectionType::Usb,
+        allow_ff00: true,
+        counting_seq: false,
+        strict_chroma: false,
+        cable_charges: true,
+    },
+    RazerReport02Spec {
+        pid: 0x0588,
+        name: "Razer Kraken Kitty V3 Pro",
+        connection: ConnectionType::Wireless24G,
+        allow_ff00: false,
+        counting_seq: false,
+        strict_chroma: false,
+        cable_charges: false,
+    },
+    RazerReport02Spec {
+        pid: 0x0587,
+        name: "Razer Kraken Kitty V3 Pro",
+        connection: ConnectionType::Usb,
+        allow_ff00: false,
+        counting_seq: false,
+        strict_chroma: false,
+        cable_charges: false,
+    },
+];
+
+const RAZER_R02_ROUTE_HEADSET: u8 = 0x80;
+const RAZER_R02_ROUTE_DIRECT: u8 = 0x00;
+const RAZER_R02_CMD_BATTERY: u8 = 0x21;
+const RAZER_R02_CMD_CHARGING: u8 = 0x2A;
+static RAZER_R02_SEQ: AtomicU8 = AtomicU8::new(0);
+
+fn next_razer_r02_tx(counting: bool) -> u8 {
+    if counting {
+        0x60 | (RAZER_R02_SEQ.fetch_add(1, Ordering::Relaxed) & 0x1F)
+    } else {
+        0x60
+    }
+}
+
+fn find_razer_report02_spec(entry: &HidDeviceEntry) -> Option<&'static RazerReport02Spec> {
+    if entry.vid != RAZER_VID
+        || entry.usage != 0x0001
+        || entry.input_len != 64
+        || entry.output_len != 64
+    {
+        return None;
+    }
+    let spec = RAZER_REPORT02_SPECS.iter().find(|s| s.pid == entry.pid)?;
+    let page_ok = entry.usage_page == 0xFF14 || (spec.allow_ff00 && entry.usage_page == 0xFF00);
+    page_ok.then_some(spec)
+}
+
+fn razer_report02_request(tx: u8, route: u8, cmd: u8) -> [u8; 64] {
+    let mut f = [0u8; 64];
+    f[0] = 0x02;
+    f[2] = tx;
+    f[6] = 0x04;
+    f[9] = route;
+    f[10] = cmd;
+    f[62] = f[0..62].iter().fold(0u8, |crc, &b| crc ^ b);
+    f
+}
+
+fn razer_report02_reply(
+    frame: &[u8],
+    tx: u8,
+    route: u8,
+    cmd: u8,
+    strict_chroma: bool,
+) -> Option<Result<u8, u8>> {
+    if frame.len() < 64
+        || frame[0] != 0x02
+        || frame[2] != tx
+        || frame[10] != cmd
+        || frame[11] != 0x01
+    {
+        return None;
+    }
+    let route_ok = frame[9] == route
+        || (route == RAZER_R02_ROUTE_DIRECT && frame[9] == RAZER_R02_ROUTE_HEADSET);
+    if !route_ok {
+        return None;
+    }
+    let xor_1 = frame[1..62].iter().fold(0u8, |acc, &b| acc ^ b);
+    let xor_0 = xor_1 ^ frame[0];
+    if frame[62] != xor_1 && frame[62] != xor_0 {
+        return None;
+    }
+    if frame[1] != 0x02 {
+        return Some(Err(frame[1]));
+    }
+    if strict_chroma {
+        if frame[3] != 0
+            || frame[4] != 0
+            || frame[5] != 0
+            || frame[6] != 0x05
+            || frame[7] != 0
+            || frame[8] != 0x80
+            || frame[9] != 0x80
+            || frame[12] != 0x01
+        {
+            return None;
+        }
+    } else if frame[12] < 1 || frame[6].checked_sub(4) != Some(frame[12]) {
+        return None;
+    }
+    Some(Ok(frame[13]))
+}
+
+fn razer_report02_status(percent: u8, charging: Option<u8>, cable_charges: bool) -> ChargeStatus {
+    match charging {
+        Some(c) if c != 0 && c != 0xFF => {
+            if percent >= 100 {
+                ChargeStatus::Full
+            } else {
+                ChargeStatus::Charging
+            }
+        }
+        Some(0) => ChargeStatus::Discharging,
+        None if cable_charges => {
+            if percent >= 100 {
+                ChargeStatus::Full
+            } else {
+                ChargeStatus::Charging
+            }
+        }
+        _ => ChargeStatus::Unknown,
+    }
+}
+
+fn poll_razer_report02(dev: &HidDeviceEntry, spec: &RazerReport02Spec) -> Option<DeviceBattery> {
+    let build_device = |percent: Option<u8>, status: ChargeStatus| DeviceBattery {
+        id: dev.stable_id(format!("razer:{:04x}", dev.pid)),
+        name: spec.name.into(),
+        kind: DeviceKind::Headset,
+        connection: spec.connection,
+        percent,
+        status,
+        container_id: dev.container_id.clone(),
+        eta_minutes: None,
+        since_charge_mins: None,
+        battery_parts: None,
+        history_points: Vec::new(),
+        last_seen: Instant::now(),
+    };
+
+    let handle = HidHandle::open_rw_overlapped(&dev.path)?;
+    handle.flush_queue();
+    let route = if spec.connection == ConnectionType::Usb {
+        RAZER_R02_ROUTE_DIRECT
+    } else {
+        RAZER_R02_ROUTE_HEADSET
+    };
+    let mut rbuf = [0u8; 64];
+
+    let mut query = |cmd: u8| -> (Option<Result<u8, u8>>, Vec<String>) {
+        let mut unexpected = Vec::new();
+        for attempt in 0..2 {
+            if crate::hid_util::poll_stopped() {
+                break;
+            }
+            if attempt > 0 && !crate::hid_util::sleep_for_poll(50) {
+                break;
+            }
+            let tx = next_razer_r02_tx(spec.counting_seq);
+            let req = razer_report02_request(tx, route, cmd);
+            if !handle.write_overlapped(&req, 300) {
+                return (None, unexpected);
+            }
+            let deadline = Instant::now() + Duration::from_millis(650);
+            let mut retry_busy = false;
+            while Instant::now() < deadline && !crate::hid_util::poll_stopped() {
+                let rem = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(650) as u32;
+                let Some(n) = handle.read_overlapped(&mut rbuf, rem.max(1)) else {
+                    break;
+                };
+                if let Some(res) =
+                    razer_report02_reply(&rbuf[..n], tx, route, cmd, spec.strict_chroma)
+                {
+                    match res {
+                        Ok(val) => return (Some(Ok(val)), unexpected),
+                        Err(0x01 | 0x03) => {
+                            if unexpected.len() < 2 {
+                                unexpected.push(fmt_hex_prefix(&rbuf[..n], 16));
+                            }
+                            retry_busy = true;
+                            break;
+                        }
+                        Err(st) => {
+                            if unexpected.len() < 2 {
+                                unexpected.push(fmt_hex_prefix(&rbuf[..n], 16));
+                            }
+                            return (Some(Err(st)), unexpected);
+                        }
+                    }
+                }
+                if unexpected.len() < 2 {
+                    unexpected.push(fmt_hex_prefix(&rbuf[..n], 16));
+                }
+            }
+            if !retry_busy {
+                return (None, unexpected);
+            }
+        }
+        (None, unexpected)
+    };
+
+    let (batt_res, batt_rx) = query(RAZER_R02_CMD_BATTERY);
+    if let Some(Ok(pct)) = batt_res
+        && pct <= 100
+    {
+        let (chg_res, _chg_rx) = query(RAZER_R02_CMD_CHARGING);
+        let chg = match chg_res {
+            Some(Ok(c)) => Some(c),
+            _ => None,
+        };
+        crate::diagnostics::protocol_result(&dev.path, || {
+            format!("RazerReport02 {:04X} batt={pct}% chg={chg:?}", dev.pid)
+        });
+        return Some(build_device(
+            Some(pct),
+            razer_report02_status(pct, chg, spec.cable_charges),
+        ));
+    }
+
+    crate::diagnostics::protocol_result(&dev.path, || {
+        format!(
+            "RazerReport02 {:04X} batt={batt_res:?} rx=[{}]",
+            dev.pid,
+            batt_rx.join(" | ")
+        )
+    });
+
+    if spec.connection == ConnectionType::Wireless24G {
+        Some(build_device(None, ChargeStatus::Disconnected))
+    } else {
+        None
+    }
+}
+
 pub(super) const BARRACUDA_X_2022_YS_TECH: u16 = 0x0550;
 pub(super) const BARRACUDA_X_2022_MACRONIX: u16 = 0x0552;
 pub(super) const BARRACUDA_REPORT_ID_MACRONIX: u8 = 0x01;
@@ -1488,6 +1791,28 @@ pub(super) fn poll_razer(
             }
             continue;
         }
+        if RAZER_REPORT02_SPECS.iter().any(|s| s.pid == dev.pid) {
+            if let Some(spec) = find_razer_report02_spec(dev) {
+                if dev.usage_page == 0xFF00
+                    && hid_devices.iter().any(|other| {
+                        other.physical_key() == dev.physical_key()
+                            && other.vid == dev.vid
+                            && other.pid == dev.pid
+                            && other.usage_page == 0xFF14
+                            && other.usage == 0x0001
+                            && other.input_len == 64
+                            && other.output_len == 64
+                    })
+                {
+                    continue;
+                }
+                if let Some(device) = poll_razer_report02(dev, spec) {
+                    resolved.insert(dev.physical_key());
+                    out.push(device);
+                }
+            }
+            continue;
+        }
         if dev.feature_len < 91 {
             continue;
         }
@@ -2144,5 +2469,133 @@ mod tests {
         );
         assert_eq!(protocol40_charge_status(50, Some(6)), ChargeStatus::Unknown);
         assert_eq!(protocol40_charge_status(50, None), ChargeStatus::Unknown);
+    }
+
+    #[test]
+    fn razer_report02_collection_and_spec_matching() {
+        let make = |pid, usage_page, usage, input_len, output_len| HidDeviceEntry {
+            path: Vec::new(),
+            path_str: String::new(),
+            vid: RAZER_VID,
+            pid,
+            usage_page,
+            usage,
+            input_len,
+            output_len,
+            feature_len: 0,
+            product: String::new(),
+            container_id: None,
+        };
+
+        assert!(find_razer_report02_spec(&make(0x0565, 0xFF14, 1, 64, 64)).is_some());
+        assert!(find_razer_report02_spec(&make(0x0565, 0xFF00, 1, 64, 64)).is_some());
+        assert!(find_razer_report02_spec(&make(0x056E, 0xFF14, 1, 64, 64)).is_some());
+        assert!(find_razer_report02_spec(&make(0x056E, 0xFF00, 1, 64, 64)).is_some());
+
+        assert!(find_razer_report02_spec(&make(0x0574, 0xFF14, 1, 64, 64)).is_some());
+        assert!(find_razer_report02_spec(&make(0x0574, 0xFF00, 1, 64, 64)).is_none());
+        assert!(find_razer_report02_spec(&make(0x0574, 0xFF13, 1, 62, 62)).is_none());
+
+        assert!(find_razer_report02_spec(&make(0x0568, 0xFF00, 1, 64, 64)).is_some());
+        assert!(find_razer_report02_spec(&make(0x0567, 0xFF14, 1, 64, 64)).is_some());
+        assert!(find_razer_report02_spec(&make(0x056C, 0xFF14, 1, 64, 64)).is_some());
+        assert!(find_razer_report02_spec(&make(0x0588, 0xFF14, 1, 64, 64)).is_some());
+        assert!(find_razer_report02_spec(&make(0x0587, 0xFF14, 1, 64, 64)).is_some());
+    }
+
+    #[test]
+    fn razer_report02_frames_replies_and_status() {
+        let req = razer_report02_request(0x60, RAZER_R02_ROUTE_HEADSET, RAZER_R02_CMD_BATTERY);
+        assert_eq!(&req[..11], &[2, 0, 0x60, 0, 0, 0, 4, 0, 0, 0x80, 0x21]);
+        assert_eq!(req[62], req[0..62].iter().fold(0u8, |crc, &b| crc ^ b));
+
+        let tx1 = next_razer_r02_tx(true);
+        let tx2 = next_razer_r02_tx(true);
+        assert_eq!(tx1 & 0xE0, 0x60);
+        assert_eq!(tx2 & 0xE0, 0x60);
+        assert_ne!(tx1, tx2);
+        assert_eq!(next_razer_r02_tx(false), 0x60);
+
+        // Valid strict Chroma reply (xor over 1..62).
+        let mut chroma = [0u8; 64];
+        chroma[..14].copy_from_slice(&[2, 2, 0x60, 0, 0, 0, 5, 0, 0x80, 0x80, 0x21, 1, 1, 88]);
+        chroma[62] = chroma[1..62].iter().fold(0u8, |crc, &b| crc ^ b);
+        assert_eq!(
+            razer_report02_reply(&chroma, 0x60, 0x80, 0x21, true),
+            Some(Ok(88))
+        );
+
+        // Wrong f[8] rejected in strict Chroma mode.
+        let mut bad_chroma = chroma;
+        bad_chroma[8] = 0x00;
+        bad_chroma[62] = bad_chroma[1..62].iter().fold(0u8, |crc, &b| crc ^ b);
+        assert_eq!(
+            razer_report02_reply(&bad_chroma, 0x60, 0x80, 0x21, true),
+            None
+        );
+
+        // Wrong f[12] rejected in strict Chroma mode.
+        let mut bad_chroma_len = chroma;
+        bad_chroma_len[12] = 0x02;
+        bad_chroma_len[62] = bad_chroma_len[1..62].iter().fold(0u8, |crc, &b| crc ^ b);
+        assert_eq!(
+            razer_report02_reply(&bad_chroma_len, 0x60, 0x80, 0x21, true),
+            None
+        );
+
+        // Wired route 0x00 accepts reply route 0x80 and xor over 0..62.
+        let mut wired_reply = chroma;
+        wired_reply[62] = wired_reply[0..62].iter().fold(0u8, |crc, &b| crc ^ b);
+        assert_eq!(
+            razer_report02_reply(&wired_reply, 0x60, 0x00, 0x21, false),
+            Some(Ok(88))
+        );
+
+        // Busy statuses reported as Err.
+        for busy in [0x01, 0x03] {
+            let mut b = chroma;
+            b[1] = busy;
+            b[62] = b[1..62].iter().fold(0u8, |crc, &b| crc ^ b);
+            assert_eq!(
+                razer_report02_reply(&b, 0x60, 0x80, 0x21, false),
+                Some(Err(busy))
+            );
+        }
+
+        // Offline 0xFF value passed back as Ok(0xFF) so caller filters <= 100.
+        let mut offline = chroma;
+        offline[13] = 0xFF;
+        offline[62] = offline[1..62].iter().fold(0u8, |crc, &b| crc ^ b);
+        assert_eq!(
+            razer_report02_reply(&offline, 0x60, 0x80, 0x21, false),
+            Some(Ok(0xFF))
+        );
+
+        // Status mapping, including Kraken V4 Pro USB cable_charges fallback.
+        assert_eq!(
+            razer_report02_status(50, Some(0), false),
+            ChargeStatus::Discharging
+        );
+        assert_eq!(
+            razer_report02_status(50, Some(1), false),
+            ChargeStatus::Charging
+        );
+        assert_eq!(
+            razer_report02_status(100, Some(1), false),
+            ChargeStatus::Full
+        );
+        assert_eq!(
+            razer_report02_status(50, Some(0xFF), false),
+            ChargeStatus::Unknown
+        );
+        assert_eq!(
+            razer_report02_status(50, None, false),
+            ChargeStatus::Unknown
+        );
+        assert_eq!(
+            razer_report02_status(50, None, true),
+            ChargeStatus::Charging
+        );
+        assert_eq!(razer_report02_status(100, None, true), ChargeStatus::Full);
     }
 }
