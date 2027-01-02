@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.35.2] - 2027-01-02
+
+### Fixed
+- **Logitech HID++ `0x1001` Charging Voltage & Wired/Receiver Duplicates (`#105`, `#106`):** Fixed voltage-only Logitech mice (e.g. G502 LIGHTSPEED) jumping to inflated percentages and reporting "Full" minutes after plugging in — charging now uses a charging voltage/plateau time estimate capped at 99% until the mouse reports full (`flags & 0x07 == 1`), holds the displayed level for 3 minutes after mid-charge unplug while voltage settles without double-counting charge cycles, and deduplicates wired USB (`0xC000..=0xC4FF`) and receiver slots by HID++ unit ID (shown as a single card labelled USB while plugged in) — thanks `@MikeFox303`.
+
 ## [2.35.1] - 2027-01-02
 
 ### Fixed
