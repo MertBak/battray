@@ -290,6 +290,7 @@ pub const CMD_SPACING_NORMAL: u32 = 1224;
 pub const CMD_SPACING_WIDE: u32 = 1225;
 pub const CMD_TOGGLE_ADDON_LOOK: u32 = 1226;
 pub const CMD_OPEN_CUSTOM_DEVICES: u32 = 1227;
+pub const CMD_TOGGLE_RTSS_OSD: u32 = 1228;
 pub const CMD_TOGGLE_PROVIDER_BASE: u32 = 1190;
 pub const CMD_TOGGLE_PROVIDER_MAX: u32 =
     CMD_TOGGLE_PROVIDER_BASE + crate::config::PROVIDER_GROUPS.len() as u32 - 1;
@@ -1046,6 +1047,8 @@ mod tests {
             ("CMD_PAUSE_DEVICE_POLL", CMD_PAUSE_DEVICE_POLL),
             ("CMD_TOGGLE_DEVICE_BAR", CMD_TOGGLE_DEVICE_BAR),
             ("CMD_OPEN_CUSTOM_DEVICES", CMD_OPEN_CUSTOM_DEVICES),
+            ("CMD_TOGGLE_RTSS_OSD", CMD_TOGGLE_RTSS_OSD),
+            ("CMD_TOGGLE_ADDON_LOOK", CMD_TOGGLE_ADDON_LOOK),
         ];
         let ranges: &[(&str, u32, u32)] = &[
             ("CMD_MONITOR", CMD_MONITOR_BASE, CMD_MONITOR_MAX),

@@ -1525,6 +1525,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
             if state.system_advanced {
                 h += s(30) // sys battery
                     + s(30) // export json
+                    + s(30) // rtss osd
                     + s(32) // backup
                     + s(32) // history export
                     + s(32) // custom devices

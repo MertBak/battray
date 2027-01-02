@@ -454,6 +454,7 @@ pub struct AppConfig {
     pub quiet_in_games: bool,
     pub global_hotkey_enabled: bool,
     pub export_status_json: bool,
+    pub rtss_osd: bool,
     pub auto_check_updates: bool,
     pub auto_install_updates: bool,
     pub last_update_check_unix: u64,
@@ -523,6 +524,7 @@ impl Default for AppConfig {
             quiet_in_games: true,
             global_hotkey_enabled: true,
             export_status_json: false,
+            rtss_osd: false,
             auto_check_updates: true,
             auto_install_updates: false,
             last_update_check_unix: 0,
@@ -987,6 +989,7 @@ impl AppConfig {
                 "export_status_json" => {
                     cfg.export_status_json = v == "1" || v.eq_ignore_ascii_case("true")
                 }
+                "rtss_osd" => cfg.rtss_osd = v == "1" || v.eq_ignore_ascii_case("true"),
                 "auto_check_updates" => {
                     cfg.auto_check_updates = v == "1" || v.eq_ignore_ascii_case("true")
                 }
@@ -1284,6 +1287,7 @@ impl AppConfig {
             "export_status_json={}\n",
             if self.export_status_json { 1 } else { 0 }
         ));
+        out.push_str(&format!("rtss_osd={}\n", if self.rtss_osd { 1 } else { 0 }));
         out.push_str(&format!(
             "auto_check_updates={}\n",
             if self.auto_check_updates { 1 } else { 0 }
@@ -1622,6 +1626,7 @@ mod tests {
             last_seen_version: "2.1.0".into(),
             global_hotkey_enabled: false,
             export_status_json: true,
+            rtss_osd: true,
             device_order: vec!["sony:0ce6:usb".into(), "razer:00c1".into()],
             ..Default::default()
         };
@@ -1654,6 +1659,7 @@ mod tests {
         assert_eq!(parsed.last_seen_version, "2.1.0");
         assert!(!parsed.global_hotkey_enabled);
         assert!(parsed.export_status_json);
+        assert!(parsed.rtss_osd);
         assert_eq!(parsed.low_threshold_for("razer:00c1"), 15);
         assert_eq!(
             parsed.low_threshold_for("other"),

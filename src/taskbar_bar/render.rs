@@ -802,6 +802,16 @@ fn resolve_chip_palette(
             None => "-".to_string(),
         };
         let inactive = dev.is_inactive();
+        let brand = (state.brand_colors && !is_low && !inactive)
+            .then(|| {
+                brand_color_rgb_with_override(
+                    &dev.name,
+                    &dev.id,
+                    state.device_colors.get(&dev.id).copied(),
+                    light,
+                )
+            })
+            .flatten();
         let meter = theme.meter_rgb(
             dev.percent,
             dev.status,
@@ -810,6 +820,8 @@ fn resolve_chip_palette(
         );
         let bar_rgb = if is_low {
             theme.danger
+        } else if let Some(rgb) = brand {
+            rgb
         } else if state.monochrome {
             theme.text
         } else {
@@ -832,6 +844,8 @@ fn resolve_chip_palette(
             theme.danger
         } else if inactive {
             theme.text_muted
+        } else if let Some(rgb) = brand {
+            rgb
         } else {
             theme.text
         };
@@ -858,9 +872,11 @@ fn resolve_chip_palette(
             )
         })
         .flatten();
-    let bar_rgb = if let Some(rgb) = brand {
+    let bar_rgb = if is_low {
+        (239, 68, 68)
+    } else if let Some(rgb) = brand {
         rgb
-    } else if state.monochrome && !is_low {
+    } else if state.monochrome {
         if light { (36, 36, 44) } else { (236, 238, 244) }
     } else {
         battery_bar_rgb(dev.percent, dev.status)
@@ -2481,5 +2497,109 @@ mod tests {
                 "{style:?} horizontal render produced empty canvas"
             );
         }
+    }
+
+    #[test]
+    fn monochrome_and_custom_colors_respect_low_battery_and_addon_theme() {
+        let dev = DeviceBattery {
+            id: "test:mouse".into(),
+            name: "Wireless Mouse".into(),
+            kind: DeviceKind::Mouse,
+            connection: crate::model::ConnectionType::Wireless24G,
+            percent: Some(25),
+            status: ChargeStatus::Discharging,
+            container_id: None,
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
+        };
+        let addon_theme = TaskbarTheme::for_look(&crate::addon_look::Look::builtin(
+            crate::addon_look::ThemeKind::Dark,
+        ));
+        let mut state = BarState {
+            owner_hwnd: std::ptr::null_mut(),
+            docked_parent: std::ptr::null_mut(),
+            floating: Default::default(),
+            devices: vec![dev.clone()],
+            device_captions: vec![None],
+            layout_count: 1,
+            enabled: true,
+            style: TaskbarStyle::Ring,
+            monochrome: true,
+            brand_colors: false,
+            low_battery_threshold: 30,
+            device_thresholds: std::collections::HashMap::new(),
+            device_colors: std::collections::HashMap::new(),
+            position: TaskbarPosition::Right,
+            offset_px: 0,
+            monitor_idx: 0,
+            bar_scale: TaskbarScale::Normal,
+            spacing: TaskbarSpacing::Normal,
+            match_primary_size: false,
+            taskbar_tone: TaskbarTone::Auto,
+            thin_ring: false,
+            bar_opacity_pct: 100,
+            color_red_pct: 20,
+            color_yellow_pct: 50,
+            ui_font: crate::font::DEFAULT_FACE.to_owned(),
+            effective_scale: 1.0,
+            has_backdrop: true,
+            dock_edge: DockEdge::Bottom,
+            pill_bg: true,
+            glass_effect: false,
+            pulse_phase: false,
+            animations: crate::config::AnimationPref::Off,
+            fill_transitions: std::collections::HashMap::new(),
+            charge_breath_epoch: None,
+            visible: false,
+            hovered_chip: None,
+            tracking_mouse: false,
+            chip_rects: Vec::new(),
+            last_geom: None,
+            follow: None,
+            island_missing_since: None,
+            last_appearance: None,
+            tip_hwnd: std::ptr::null_mut(),
+            tip_visible: false,
+            addon_theme: Some(addon_theme),
+            addon_generation: 0,
+        };
+
+        // Add-on monochrome normal -> theme.text; low -> theme.danger.
+        assert_eq!(
+            resolve_chip_palette(&dev, &state, false, false).bar_rgb,
+            addon_theme.text
+        );
+        assert_eq!(
+            resolve_chip_palette(&dev, &state, true, false).bar_rgb,
+            addon_theme.danger
+        );
+
+        // Add-on custom per-device color -> custom RGB when healthy, danger when low.
+        state.brand_colors = true;
+        state.monochrome = false;
+        state
+            .device_colors
+            .insert(dev.id.clone(), crate::config::DeviceBrandColor::Teal);
+        let expected_teal = crate::config::DeviceBrandColor::Teal.rgb(false);
+        assert_eq!(
+            resolve_chip_palette(&dev, &state, false, false).bar_rgb,
+            expected_teal
+        );
+        assert_eq!(
+            resolve_chip_palette(&dev, &state, true, false).bar_rgb,
+            addon_theme.danger
+        );
+
+        // Classic monochrome low-battery at 25% (above color_red_pct=20) still forces red.
+        state.addon_theme = None;
+        state.brand_colors = false;
+        state.monochrome = true;
+        assert_eq!(
+            resolve_chip_palette(&dev, &state, true, false).bar_rgb,
+            (239, 68, 68)
+        );
     }
 }

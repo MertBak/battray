@@ -17,6 +17,7 @@ mod popup;
 mod providers;
 mod registry;
 mod rename_dialog;
+mod rtss;
 mod rustyfiles_sync;
 mod status_export;
 mod taskbar_bar;
@@ -199,6 +200,7 @@ struct AppState {
     last_poll_completed: Instant,
     bt_idle: providers::bluetooth::BtGamepadIdleTracker,
     status_export: StatusExport,
+    rtss_osd: rtss::RtssOsd,
 }
 
 struct HostState {
@@ -241,6 +243,7 @@ fn bar_devices_for(visible: &[DeviceBattery], config: &AppConfig) -> Vec<DeviceB
 impl AppState {
     pub(crate) fn begin_shutdown(&mut self) {
         self.exiting = true;
+        self.rtss_osd.clear();
         if let Some(ref mut bar) = self.bar {
             bar.hide();
             bar.shutdown_protocol();
@@ -476,6 +479,11 @@ impl AppState {
         {
             self.status_export
                 .publish(path.with_file_name("status.json"), &visible, &updated);
+        }
+        if !self.config.rtss_osd {
+            self.rtss_osd.clear();
+        } else if updated != "--:--:--" {
+            self.rtss_osd.publish(&visible, &self.config);
         }
         if let Some(ref mut bar) = self.bar {
             let bar_devs = bar_devices_for(&visible, &self.config);
@@ -1085,6 +1093,7 @@ fn main() {
             last_poll_completed: Instant::now() - Duration::from_secs(60),
             bt_idle: providers::bluetooth::BtGamepadIdleTracker::new(),
             status_export: StatusExport::default(),
+            rtss_osd: rtss::RtssOsd::default(),
         };
 
         if version_changed || app.config.autostart_initialized != was_initialized {
@@ -1139,6 +1148,7 @@ fn main() {
 
         poll_stop.store(true, Ordering::Relaxed);
         host.app.borrow_mut().status_export.clear();
+        host.app.borrow_mut().rtss_osd.clear();
         sync_global_hotkey(hwnd, false);
         KillTimer(hwnd, TIMER_BAR_ANCHOR);
         KillTimer(hwnd, TIMER_BAR_SETTLE);

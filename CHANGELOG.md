@@ -3,6 +3,14 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.34.0] - 2027-01-02
+
+### Added
+- **RTSS In-Game Overlay (`#100`):** Added an optional **Show in RTSS Overlay** toggle under **Settings → System → Advanced** that writes visible device battery levels directly to RivaTuner Statistics Server's `RTSSSharedMemoryV2` using BatTray's own `"BatTray"` OSD slot (one line per device, sky-blue `+` charging indicator, red low-battery alert, updates only on existing polls, no-op when RTSS isn't running, cleanly releases its slot on toggle-off or exit) — thanks `@riyaddl`.
+
+### Fixed
+- **Customizable & Monochrome Bar/Ring Colors (`#101`):** Honored per-device custom colors and Brand Colors on RustyFiles add-on taskbar bars/rings (previously ignored in add-on mode), and ensured low-battery mode always renders the bar/ring in red even when `low_battery_threshold` is higher than `color_red_pct` — thanks `@riyaddl`.
+
 ## [2.33.4] - 2027-01-01
 
 ### Fixed

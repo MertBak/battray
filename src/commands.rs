@@ -576,6 +576,13 @@ impl AppState {
                 self.config.export_status_json = !self.config.export_status_json;
                 self.save_and_refresh();
             }
+            tray::CMD_TOGGLE_RTSS_OSD => {
+                self.config.rtss_osd = !self.config.rtss_osd;
+                if !self.config.rtss_osd {
+                    self.rtss_osd.clear();
+                }
+                self.save_and_refresh();
+            }
             CMD_EXPORT_CONFIG => self.export_config_dialog(hwnd),
             CMD_IMPORT_CONFIG => self.import_config_dialog(hwnd),
             tray::CMD_EXPORT_HISTORY_CSV => self.export_history_csv_dialog(hwnd),
