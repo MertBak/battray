@@ -19,6 +19,7 @@ mod registry;
 mod rename_dialog;
 mod rtss;
 mod rustyfiles_sync;
+mod sensors;
 mod status_export;
 mod taskbar_bar;
 mod tray;
@@ -201,6 +202,7 @@ struct AppState {
     bt_idle: providers::bluetooth::BtGamepadIdleTracker,
     status_export: StatusExport,
     rtss_osd: rtss::RtssOsd,
+    sensor_export: sensors::SensorExport,
 }
 
 struct HostState {
@@ -244,6 +246,7 @@ impl AppState {
     pub(crate) fn begin_shutdown(&mut self) {
         self.exiting = true;
         self.rtss_osd.clear();
+        self.sensor_export.clear_on_exit();
         if let Some(ref mut bar) = self.bar {
             bar.hide();
             bar.shutdown_protocol();
@@ -485,6 +488,11 @@ impl AppState {
         } else if updated != "--:--:--" {
             self.rtss_osd.publish(&visible, &self.config);
         }
+        if !self.config.hwinfo_sensors {
+            self.sensor_export.clear();
+        } else if updated != "--:--:--" {
+            self.sensor_export.publish(&visible);
+        }
         if let Some(ref mut bar) = self.bar {
             let bar_devs = bar_devices_for(&visible, &self.config);
             bar.update(&self.config, &bar_devs);
@@ -592,6 +600,7 @@ fn run_cli_uninstall() -> bool {
     attach_cli_console();
     let autostart = remove_autostart_registration();
     let widget = remove_taskbar_widget_registration();
+    let _ = sensors::remove_hwinfo_registry_tree();
     let autostart_text = match autostart {
         AutostartRemoval::Removed => "removed",
         AutostartRemoval::Absent => "not present",
@@ -1094,6 +1103,7 @@ fn main() {
             bt_idle: providers::bluetooth::BtGamepadIdleTracker::new(),
             status_export: StatusExport::default(),
             rtss_osd: rtss::RtssOsd::default(),
+            sensor_export: sensors::SensorExport::default(),
         };
 
         if version_changed || app.config.autostart_initialized != was_initialized {
@@ -1149,6 +1159,7 @@ fn main() {
         poll_stop.store(true, Ordering::Relaxed);
         host.app.borrow_mut().status_export.clear();
         host.app.borrow_mut().rtss_osd.clear();
+        host.app.borrow_mut().sensor_export.clear_on_exit();
         sync_global_hotkey(hwnd, false);
         KillTimer(hwnd, TIMER_BAR_ANCHOR);
         KillTimer(hwnd, TIMER_BAR_SETTLE);

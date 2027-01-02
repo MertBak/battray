@@ -583,6 +583,13 @@ impl AppState {
                 }
                 self.save_and_refresh();
             }
+            tray::CMD_TOGGLE_HWINFO_SENSORS => {
+                self.config.hwinfo_sensors = !self.config.hwinfo_sensors;
+                if !self.config.hwinfo_sensors {
+                    self.sensor_export.clear();
+                }
+                self.save_and_refresh();
+            }
             CMD_EXPORT_CONFIG => self.export_config_dialog(hwnd),
             CMD_IMPORT_CONFIG => self.import_config_dialog(hwnd),
             tray::CMD_EXPORT_HISTORY_CSV => self.export_history_csv_dialog(hwnd),

@@ -2007,6 +2007,16 @@ unsafe fn paint_system_backup_group<S: Fn(i32) -> i32>(
             true,
             &mut state.setting_hits,
         );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.hwinfo_sensors_label,
+            state.config.hwinfo_sensors,
+            crate::tray::CMD_TOGGLE_HWINFO_SENSORS,
+            true,
+            &mut state.setting_hits,
+        );
         y = ctx.draw_action_row(
             canvas,
             y,

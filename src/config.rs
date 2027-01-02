@@ -455,6 +455,7 @@ pub struct AppConfig {
     pub global_hotkey_enabled: bool,
     pub export_status_json: bool,
     pub rtss_osd: bool,
+    pub hwinfo_sensors: bool,
     pub auto_check_updates: bool,
     pub auto_install_updates: bool,
     pub last_update_check_unix: u64,
@@ -525,6 +526,7 @@ impl Default for AppConfig {
             global_hotkey_enabled: true,
             export_status_json: false,
             rtss_osd: false,
+            hwinfo_sensors: false,
             auto_check_updates: true,
             auto_install_updates: false,
             last_update_check_unix: 0,
@@ -990,6 +992,7 @@ impl AppConfig {
                     cfg.export_status_json = v == "1" || v.eq_ignore_ascii_case("true")
                 }
                 "rtss_osd" => cfg.rtss_osd = v == "1" || v.eq_ignore_ascii_case("true"),
+                "hwinfo_sensors" => cfg.hwinfo_sensors = v == "1" || v.eq_ignore_ascii_case("true"),
                 "auto_check_updates" => {
                     cfg.auto_check_updates = v == "1" || v.eq_ignore_ascii_case("true")
                 }
@@ -1288,6 +1291,10 @@ impl AppConfig {
             if self.export_status_json { 1 } else { 0 }
         ));
         out.push_str(&format!("rtss_osd={}\n", if self.rtss_osd { 1 } else { 0 }));
+        out.push_str(&format!(
+            "hwinfo_sensors={}\n",
+            if self.hwinfo_sensors { 1 } else { 0 }
+        ));
         out.push_str(&format!(
             "auto_check_updates={}\n",
             if self.auto_check_updates { 1 } else { 0 }
@@ -1627,6 +1634,7 @@ mod tests {
             global_hotkey_enabled: false,
             export_status_json: true,
             rtss_osd: true,
+            hwinfo_sensors: true,
             device_order: vec!["sony:0ce6:usb".into(), "razer:00c1".into()],
             ..Default::default()
         };
@@ -1660,6 +1668,7 @@ mod tests {
         assert!(!parsed.global_hotkey_enabled);
         assert!(parsed.export_status_json);
         assert!(parsed.rtss_osd);
+        assert!(parsed.hwinfo_sensors);
         assert_eq!(parsed.low_threshold_for("razer:00c1"), 15);
         assert_eq!(
             parsed.low_threshold_for("other"),
