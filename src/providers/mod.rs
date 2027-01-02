@@ -200,7 +200,11 @@ fn apply_sleep_cache(
             .or_else(|| history.last_known_percent(history_key, now_unix, u64::MAX));
     } else if dev.percent.is_some() && dev.status != ChargeStatus::Disconnected {
         last_known.insert(key, dev.clone());
-    } else if dev.status == ChargeStatus::Sleeping {
+    } else if dev.status == ChargeStatus::Sleeping
+        // A level withheld for now, e.g. a Logitech mouse just off its charger.
+        || (dev.connection != ConnectionType::Bluetooth
+            && matches!(dev.status, ChargeStatus::Discharging | ChargeStatus::Unknown))
+    {
         if let Some(prev) = last_known.get(&key)
             && prev.last_seen.elapsed() < Duration::from_secs(24 * 3600)
             && prev.percent.is_some()

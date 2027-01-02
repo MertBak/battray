@@ -458,7 +458,7 @@ impl BatteryHistory {
             entry.charging_session = true;
             self.dirty |= entry.last_charged_unix != now_unix;
             entry.last_charged_unix = now_unix;
-        } else if status == ChargeStatus::Discharging && was_charging {
+        } else if status == ChargeStatus::Discharging && was_charging && pct.is_some() {
             entry.charging_session = false;
             self.dirty = true;
         }
@@ -1548,6 +1548,20 @@ mod tests {
             st_d.samples_24h.iter().map(|&(_, p)| p).collect::<Vec<_>>(),
             vec![72]
         );
+    }
+
+    #[test]
+    fn charge_without_percentages_counts_once() {
+        let mut history = BatteryHistory::ephemeral();
+        let mut record = |now, pct, status| {
+            history.record_and_compute("device:m", DeviceKind::Mouse, "G502", now, pct, status);
+            history.entries["device:m"].charge_events.len()
+        };
+        assert_eq!(record(1_000, Some(25), ChargeStatus::Discharging), 0);
+        assert_eq!(record(2_000, None, ChargeStatus::Charging), 1);
+        // Unplugged, but the voltage has not settled yet.
+        assert_eq!(record(4_000, None, ChargeStatus::Discharging), 1);
+        assert_eq!(record(5_000, Some(80), ChargeStatus::Discharging), 1);
     }
 
     #[test]
