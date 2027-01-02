@@ -3,6 +3,11 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.35.1] - 2027-01-02
+
+### Fixed
+- LAMZU Maya X 8K (`373E:001E`) now waits 100 ms before reading the first `0x83` battery reply and skips responses to a different command. This addresses a possible stale reading near full charge (#103). Report Device includes the receiver's raw percentage and power state for comparison with LAMZU Aurora.
+
 ## [2.35.0] - 2027-01-02
 
 ### Added

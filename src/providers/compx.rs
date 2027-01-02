@@ -204,36 +204,43 @@ fn build_aurora_request(new_protocol: bool, len: usize) -> Vec<u8> {
     req
 }
 
-/// Parse an Aurora 64/65-byte battery response (current `0x83` or legacy `0x8F`).
-pub(crate) fn parse_aurora_packet(data: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
-    let (pct, state_raw) = if data.len() >= 9
+/// Command, power state and percentage, with or without the Windows report ID.
+fn aurora_battery_fields(data: &[u8]) -> Option<(u8, u8, u8)> {
+    if data.len() >= 9
         && matches!(data[1], AURORA_REPLY_TAG | AURORA_REPLY_TAG_ALT)
         && data[4] == 0x02
         && data[6] == AURORA_BATTERY_CMD
     {
-        (data[8], data[7])
+        Some((data[6], data[7], data[8]))
     } else if data.len() >= 8
         && matches!(data[0], AURORA_REPLY_TAG | AURORA_REPLY_TAG_ALT)
         && data[3] == 0x02
         && data[5] == AURORA_BATTERY_CMD
     {
-        (data[7], data[6])
+        Some((data[5], data[6], data[7]))
     } else if data.len() >= 7
         && data[1] == AURORA_REPLY_TAG
         && data[2] == 0x02
         && data[3] == AURORA_LEGACY_CMD
     {
-        (data[6], data[5])
+        Some((data[3], data[5], data[6]))
     } else if data.len() >= 6
         && data[0] == AURORA_REPLY_TAG
         && data[1] == 0x02
         && data[2] == AURORA_LEGACY_CMD
     {
-        (data[5], data[4])
+        Some((data[2], data[4], data[5]))
     } else {
-        return None;
-    };
+        None
+    }
+}
 
+pub(crate) fn parse_aurora_packet(data: &[u8]) -> Option<(Option<u8>, ChargeStatus)> {
+    let (_, state, pct) = aurora_battery_fields(data)?;
+    aurora_reading(state, pct)
+}
+
+fn aurora_reading(state_raw: u8, pct: u8) -> Option<(Option<u8>, ChargeStatus)> {
     if pct > 100 || state_raw > 3 {
         return None;
     }
@@ -403,6 +410,60 @@ fn query_compx(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
     sleeping
 }
 
+/// Use the Maya X 8K monitor's 100 ms delay to reduce the risk of reading a
+/// previous sample (#103). Other Aurora devices keep their existing timing.
+fn is_maya_x_8k(dev: &HidDeviceEntry) -> bool {
+    (dev.vid, dev.pid) == (0x373E, 0x001E)
+        && (dev.usage_page, dev.usage) == (USAGE_PAGE_AURORA, 0)
+        && (dev.input_len, dev.output_len, dev.feature_len) == (0, 0, 65)
+        && crate::diagnostics::interface_name(&dev.path_str) == "mi_02"
+}
+
+fn read_aurora_feature(
+    dev: &HidDeviceEntry,
+    new_proto: bool,
+    mut wait: impl FnMut(u64) -> bool,
+    mut read: impl FnMut(&mut [u8]) -> bool,
+) -> Option<(Option<u8>, ChargeStatus)> {
+    let maya = is_maya_x_8k(dev);
+    let command = if new_proto {
+        AURORA_BATTERY_CMD
+    } else {
+        AURORA_LEGACY_CMD
+    };
+    let first = if maya && new_proto { 100 } else { 25 };
+    let mut waited = 0;
+    let mut feat = vec![0; usize::from(dev.feature_len)];
+    for delay in [first, 35, 50, 60] {
+        if !wait(delay) {
+            return None;
+        }
+        waited += delay;
+        feat.fill(0);
+        if !read(&mut feat) {
+            continue;
+        }
+        let Some((reply, state, pct)) = aurora_battery_fields(&feat) else {
+            continue;
+        };
+        if maya {
+            // A delayed reply to the other command can still be in the receiver.
+            crate::diagnostics::protocol_result(&dev.path, || {
+                format!(
+                    "Aurora query=0x{command:02X} reply=0x{reply:02X} state=0x{state:02X} raw_pct={pct} wait_ms={waited}"
+                )
+            });
+            if reply != command {
+                continue;
+            }
+        }
+        if let Some(result) = aurora_reading(state, pct) {
+            return Some(result);
+        }
+    }
+    None
+}
+
 fn query_aurora(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
     let feature_only =
         dev.input_len == 0 && dev.output_len == 0 && dev.feature_len >= AURORA_REPORT_LEN as u16;
@@ -438,21 +499,15 @@ fn query_aurora(dev: &HidDeviceEntry) -> Option<(Option<u8>, ChargeStatus)> {
         }
 
         if feat_len >= AURORA_REPORT_LEN {
-            let mut feat = vec![0u8; feat_len];
-            for delay_ms in [25u64, 35, 50, 60] {
-                if poll_stopped() {
-                    return None;
-                }
-                if !crate::hid_util::sleep_for_poll(delay_ms) {
-                    return None;
-                }
-                feat.fill(0);
-                feat[0] = 0x00;
-                if handle.get_feature(&mut feat)
-                    && let Some(parsed) = parse_aurora_packet(&feat)
-                {
-                    return Some(parsed);
-                }
+            if let Some(parsed) =
+                read_aurora_feature(dev, new_proto, crate::hid_util::sleep_for_poll, |buf| {
+                    handle.get_feature(buf)
+                })
+            {
+                return Some(parsed);
+            }
+            if poll_stopped() {
+                return None;
             }
         } else if !crate::hid_util::sleep_for_poll(20) {
             return None;
@@ -1010,6 +1065,198 @@ mod tests {
         let mut bad = make_compx_reply(70, 0, 3950);
         bad[16] ^= 0xFF;
         assert_eq!(parse_compx_packet(&bad), None);
+    }
+
+    #[test]
+    fn maya_x_8k_reads_after_the_receiver_updates_its_previous_percentage() {
+        use std::cell::Cell;
+        let dev = maya_x_8k();
+        let elapsed = Cell::new(0u64);
+        let mut reads = 0;
+        let result = read_aurora_feature(
+            &dev,
+            true,
+            |ms| {
+                elapsed.set(elapsed.get() + ms);
+                true
+            },
+            |buf| {
+                reads += 1;
+                let level = if elapsed.get() < 100 { 100 } else { 74 };
+                buf[..9].copy_from_slice(&[0, 0xA1, 0, 2, 2, 0, 0x83, 0, level]);
+                true
+            },
+        );
+        assert_eq!(result, Some((Some(74), ChargeStatus::Discharging)));
+        assert_eq!(reads, 1);
+        assert_eq!(elapsed.get(), 100);
+    }
+
+    fn maya_x_8k() -> HidDeviceEntry {
+        let mut dev = receiver(r"\\?\hid#vid_373e&pid_001e&mi_02#private", 0x001E, 0);
+        dev.vid = 0x373E;
+        dev.product = "LAMZU Maya X 8K Dongle".into();
+        dev.usage_page = USAGE_PAGE_AURORA;
+        dev.usage = 0;
+        dev.feature_len = 65;
+        dev.path = dev.path_str.encode_utf16().chain([0]).collect();
+        dev
+    }
+
+    #[test]
+    fn maya_x_8k_skips_mismatched_replies_and_reports_the_receiver_value() {
+        use crate::diagnostics;
+        let dev = maya_x_8k();
+        let entries = std::slice::from_ref(&dev);
+        let (devices, trace) = diagnostics::capture(|| {
+            diagnostics::inventory(entries);
+            diagnostics::probe("CompX", || {
+                poll_compx_with(entries, |entry, protocol| {
+                    assert_eq!(protocol, ReceiverProtocol::Aurora);
+                    let key = diagnostics::opened(&dev.path, true);
+                    let mut replies = [
+                        [0, 0xA1, 2, 0x8F, 0, 0, 100, 0, 0],
+                        [0, 0xA1, 0, 2, 2, 0, 0x83, 0, 255],
+                        [0, 0xA1, 0, 2, 2, 0, 0x83, 0, 77],
+                    ]
+                    .into_iter();
+                    read_aurora_feature(
+                        entry,
+                        true,
+                        |_| true,
+                        |buf| {
+                            assert!(buf.iter().all(|&b| b == 0));
+                            let frame = replies.next().unwrap();
+                            buf[..frame.len()].copy_from_slice(&frame);
+                            diagnostics::io(key, diagnostics::IoOutcome::Read);
+                            true
+                        },
+                    )
+                })
+            })
+        });
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].percent, Some(77));
+        assert_eq!(devices[0].connection, ConnectionType::Wireless24G);
+        let summary = trace.summary();
+        assert!(summary.contains("query=0x83 reply=0x8F"));
+        assert!(summary.contains("state=0x00 raw_pct=77 wait_ms=185"));
+        assert!(!summary.contains("private"));
+    }
+
+    #[test]
+    fn maya_x_8k_keeps_live_high_levels_and_stops_on_cancellation() {
+        let dev = maya_x_8k();
+        for level in [100, 99, 100, 98, 64] {
+            let value = read_aurora_feature(
+                &dev,
+                true,
+                |_| true,
+                |buf| {
+                    buf[..8].copy_from_slice(&[0xA1, 0, 2, 2, 0, 0x83, 0, level]);
+                    true
+                },
+            );
+            assert_eq!(value, Some((Some(level), ChargeStatus::Discharging)));
+        }
+        assert_eq!(
+            read_aurora_feature(&dev, true, |_| false, |_| panic!("cancelled")),
+            None
+        );
+        let mut tries = 0;
+        assert_eq!(
+            read_aurora_feature(
+                &dev,
+                true,
+                |_| true,
+                |_| {
+                    tries += 1;
+                    false
+                }
+            ),
+            None
+        );
+        assert_eq!(tries, 4);
+    }
+
+    #[test]
+    fn maya_x_8k_sleep_and_invalid_replies_cannot_invent_a_full_charge() {
+        let dev = maya_x_8k();
+        for (state, pct, expected) in [
+            (0, 0, Some((None, ChargeStatus::Sleeping))),
+            (1, 99, Some((Some(99), ChargeStatus::Charging))),
+            (1, 100, Some((Some(100), ChargeStatus::Full))),
+            (4, 100, None),
+            (0, 101, None),
+        ] {
+            let result = read_aurora_feature(
+                &dev,
+                true,
+                |_| true,
+                |buf| {
+                    buf[..9].copy_from_slice(&[0, 0xA1, 0, 2, 2, 0, 0x83, state, pct]);
+                    true
+                },
+            );
+            assert_eq!(result, expected);
+        }
+    }
+
+    #[test]
+    fn maya_x_8k_limits_timing_change_to_the_reported_dongle_and_command() {
+        let dev = maya_x_8k();
+        for other in [
+            HidDeviceEntry {
+                pid: 0x001C,
+                ..dev.clone()
+            },
+            HidDeviceEntry {
+                vid: 0x36A7,
+                ..dev.clone()
+            },
+            HidDeviceEntry {
+                usage: 1,
+                ..dev.clone()
+            },
+            HidDeviceEntry {
+                path_str: "mi_01&col05".into(),
+                ..dev.clone()
+            },
+            HidDeviceEntry {
+                feature_len: 64,
+                ..dev.clone()
+            },
+        ] {
+            assert!(!is_maya_x_8k(&other));
+            let mut waits = Vec::new();
+            let level = read_aurora_feature(
+                &other,
+                true,
+                |ms| {
+                    waits.push(ms);
+                    true
+                },
+                |buf| {
+                    buf[..7].copy_from_slice(&[0, 0xA1, 2, 0x8F, 0, 1, 99]);
+                    true
+                },
+            );
+            assert_eq!(waits, [25]);
+            assert_eq!(level, Some((Some(99), ChargeStatus::Charging)));
+        }
+        let result = read_aurora_feature(
+            &dev,
+            false,
+            |ms| {
+                assert_eq!(ms, 25);
+                true
+            },
+            |buf| {
+                buf[..7].copy_from_slice(&[0, 0xA1, 2, 0x8F, 0, 1, 84]);
+                true
+            },
+        );
+        assert_eq!(result, Some((Some(84), ChargeStatus::Charging)));
     }
 
     #[test]

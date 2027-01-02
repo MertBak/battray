@@ -65,6 +65,7 @@ The BatTray test suite uses protocol examples to exercise report decoding and de
 
 | Device or family | USB receiver, cable or protocol |
 | :--- | :--- |
+| LAMZU Maya X 8K | `373E:001E` receiver, `mi_02`, `FFFF:0000`, 65-byte feature report. The first `0x83` read waits 100 ms. BatTray uses the reported percentage directly. [Device report](https://github.com/MertBak/battray/issues/103) · [Maya X timing and fields](https://github.com/Sheroune/lamzu-battery-monitory/blob/5c6c9db98037207c89ea6bf613ff51e5e1905102/src/device.rs) |
 | HyperX Cloud Stinger 2 Wireless | `03F0:0D93` receiver, `FF90:0303` collection with 20-byte reports. Battery-only query. [Device report](https://github.com/MertBak/battray/issues/49) · [Protocol reference](https://github.com/auto94/HyperX-Cloud-2-Battery-Monitor/blob/main/Cloud2BatteryMonitorUI/MainForm.cpp) |
 | ZhuAudio ZG4 | `3654:5055` receiver, `mi_04&col03` (`FF05:0001`, 64-byte output/input). Field `0x07` query skipping ACK frame (`0xFC`) with 7-bit percent and bit-7 charging flag. Verified against Z HUB in [#61](https://github.com/MertBak/battray/issues/61). |
 | Cooler Master MM731 / MM712 | `2516:01B7` 2.4 GHz receiver (`mi_03`, `FF0A:0001`, 33-byte reports), plus `2516:0167` (MM731) and `2516:0169` (MM712) USB cables (65-byte reports). Status query `46 81 00` → `47 81` with model byte, percent, and charging flag. Added for [#67](https://github.com/MertBak/battray/issues/67). |
