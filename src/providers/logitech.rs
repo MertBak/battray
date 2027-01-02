@@ -608,6 +608,8 @@ fn decode_unified_battery(percent: u8, level_mask: u8, state: u8) -> Option<(u8,
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HidppBatteryProbe {
     Live(u8, ChargeStatus),
+    /// Charging, and the device reports only this voltage in millivolts.
+    ChargingVoltage(u16),
     Sleeping,
     Absent,
 }
@@ -821,19 +823,8 @@ fn probe_hidpp_battery(
             match reply {
                 Ok(r) => {
                     let mv = u16::from_be_bytes([r[4], r[5]]);
-                    let flags = r[6];
-                    if (3000..=4500).contains(&mv) {
-                        let pct = voltage_to_percent(mv);
-                        let status = if (flags & 0x80) != 0 {
-                            if (flags & 0x07) == 2 || pct >= 100 {
-                                ChargeStatus::Full
-                            } else {
-                                ChargeStatus::Charging
-                            }
-                        } else {
-                            ChargeStatus::Discharging
-                        };
-                        return HidppBatteryProbe::Live(pct, status);
+                    if let Some(probe) = decode_battery_voltage(mv, r[6]) {
+                        return probe;
                     }
                 }
                 Err(e) => note_err(e),
@@ -872,6 +863,96 @@ fn probe_hidpp_battery(
     }
 }
 
+/// Decodes a Battery Voltage (`0x1001`) reply. Flag meanings follow the Linux
+/// hid-logitech-hidpp driver: bit 7 is external power, and the low three bits
+/// are 0 = charging, 1 = full, 2 = not charging.
+fn decode_battery_voltage(mv: u16, flags: u8) -> Option<HidppBatteryProbe> {
+    if !(3000..=4500).contains(&mv) {
+        return None;
+    }
+    Some(match (flags & 0x80 != 0, flags & 0x07) {
+        (false, _) => HidppBatteryProbe::Live(voltage_to_percent(mv), ChargeStatus::Discharging),
+        (true, 1) => HidppBatteryProbe::Live(100, ChargeStatus::Full),
+        (true, 2) => HidppBatteryProbe::Live(voltage_to_percent(mv), ChargeStatus::Unknown),
+        (true, _) => HidppBatteryProbe::ChargingVoltage(mv),
+    })
+}
+
+/// Estimates the level while charging, when the voltage is far above its resting
+/// value: 4.07 V is 90% at rest but about 37% on the cable. From 4.2 V on the
+/// voltage stays flat, so the rest is estimated from the time spent there.
+/// A worn battery reads high in the first minutes, as it does in G HUB.
+fn charging_percent(mv: u16, at_plateau: Duration) -> u8 {
+    const BY_VOLTAGE: &[(u16, u8)] = &[
+        (CHARGE_PLATEAU_MV, 67),
+        (4172, 62),
+        (4125, 52),
+        (4085, 42),
+        (4048, 32),
+        (4007, 22),
+        (3942, 12),
+        (3859, 7),
+        (3271, 2),
+    ];
+    // Minutes. The level starts moving once the voltage has been stable a while.
+    const BY_TIME: &[(u16, u8)] = &[
+        (49, 99),
+        (35, 95),
+        (25, 90),
+        (20, 85),
+        (15, 80),
+        (10, 75),
+        (5, 67),
+    ];
+    if mv < CHARGE_PLATEAU_MV {
+        interpolate(BY_VOLTAGE, mv)
+    } else {
+        let minutes = (at_plateau.as_secs() / 60).min(49) as u16;
+        interpolate(BY_TIME, minutes).max(67)
+    }
+}
+
+/// Reads the factory unit ID, which is the same over USB and through a receiver:
+/// DeviceInformation (`0x0003`) for a direct device, or the extended pairing
+/// register for a receiver slot, which also works while the device is away.
+fn read_unit_id(
+    handle: &HidHandle,
+    short_handle: Option<&HidHandle>,
+    report_id: u8,
+    report_len: usize,
+    dev_idx: u8,
+) -> Option<[u8; 4]> {
+    let reply = if dev_idx == 0xFF {
+        let fidx = find_feature(handle, short_handle, report_id, report_len, dev_idx, 0x0003)?;
+        hidpp_exchange(
+            handle,
+            short_handle,
+            report_id,
+            report_len,
+            dev_idx,
+            fidx,
+            0x0A,
+            &[],
+            HIDPP_DEFAULT_TIMEOUT_MS,
+        )
+        .ok()?
+    } else {
+        hidpp10_read_long_register(
+            handle,
+            short_handle,
+            report_id,
+            report_len,
+            HIDPP10_REG_PAIRING_INFO,
+            0x30 + (dev_idx - 1),
+            0,
+        )?
+    };
+    let id: [u8; 4] = reply.get(5..9)?.try_into().ok()?;
+    (id != [0; 4]).then_some(id)
+}
+
+const CHARGE_PLATEAU_MV: u16 = 4197;
+
 fn voltage_to_percent(mv: u16) -> u8 {
     const TABLE: &[(u16, u8)] = &[
         (4186, 100),
@@ -886,19 +967,23 @@ fn voltage_to_percent(mv: u16) -> u8 {
         (3671, 10),
         (3500, 0),
     ];
-    if mv >= TABLE[0].0 {
-        return 100;
+    interpolate(TABLE, mv)
+}
+
+/// `table` is sorted from high to low; values outside it are clamped.
+fn interpolate(table: &[(u16, u8)], x: u16) -> u8 {
+    if x >= table[0].0 {
+        return table[0].1;
     }
-    for w in TABLE.windows(2) {
-        let (v_hi, p_hi) = w[0];
-        let (v_lo, p_lo) = w[1];
-        if mv >= v_lo {
-            let num = (mv - v_lo) as u32 * (p_hi - p_lo) as u32;
-            let den = (v_hi - v_lo) as u32;
-            return p_lo + (num / den) as u8;
+    for w in table.windows(2) {
+        let (x_hi, p_hi) = w[0];
+        let (x_lo, p_lo) = w[1];
+        if x >= x_lo {
+            let num = (x - x_lo) as u32 * (p_hi - p_lo) as u32;
+            return p_lo + (num / (x_hi - x_lo) as u32) as u8;
         }
     }
-    0
+    table[table.len() - 1].1
 }
 
 fn guess_logi_kind(name: &str) -> DeviceKind {
@@ -1117,6 +1202,13 @@ fn is_direct_bluetooth_device(dev: &HidDeviceEntry) -> bool {
         || matches!(dev.pid, 0xB012..=0xB0FF | 0xB317..=0xB3FF)
 }
 
+/// A Logitech mouse or keyboard on its own cable. Receivers use 0xC5xx. Wired
+/// devices answer on every slot index, so probing slots 1..=6 while index 0xFF
+/// is not ready yet, just after plugging in, would list one mouse six times.
+fn is_direct_usb_device(pid: u16) -> bool {
+    matches!(pid, 0xC000..=0xC4FF)
+}
+
 pub(super) fn bluetooth_slot_migrations(hid_devices: &[HidDeviceEntry]) -> Vec<(String, String)> {
     let physical_ids: HashSet<_> = select_logitech_collections(hid_devices)
         .into_iter()
@@ -1185,11 +1277,125 @@ struct CachedLogiSlot {
 #[derive(Default)]
 pub struct LogitechCache {
     known: HashMap<(String, u8), CachedLogiSlot>,
+    units: HashMap<(String, u8), LogiUnit>,
+    /// Voltage-only devices on charge, by device ID.
+    voltage_charging: HashMap<String, VoltageCharge>,
+    /// Last level read at rest, by device ID.
+    resting: HashMap<String, u8>,
 }
+
+/// Which physical unit a slot belongs to, and how that slot is reported.
+struct LogiUnit {
+    unit_id: [u8; 4],
+    device_id: String,
+    container_id: Option<String>,
+}
+
+struct VoltageCharge {
+    last_seen: Instant,
+    plateau_since: Option<Instant>,
+    /// The voltage takes some seconds to rise, so the first estimate is too low.
+    /// Charging never lowers the level.
+    floor: u8,
+}
+
+/// A G502 unplugged mid-charge read 100%, 74% after 34 s and 65% after 2 min.
+/// shortcut: fixed delay, measure the slope if some model settles slower.
+const VOLTAGE_SETTLE: Duration = Duration::from_secs(180);
 
 impl LogitechCache {
     pub fn clear(&mut self) {
-        self.known.clear();
+        *self = Self::default();
+    }
+
+    /// A mouse on its cable is a second USB device next to its receiver slot.
+    /// Report it once, under the slot's identity, so its history continues.
+    fn merge_wired_with_receiver_slots(
+        &self,
+        out: &mut Vec<DeviceBattery>,
+        charging_mv: &mut HashMap<String, u16>,
+    ) {
+        for wired in self.units.iter().filter(|((_, slot), _)| *slot == 0xFF) {
+            let wired = wired.1;
+            let Some((_, slot)) = self
+                .units
+                .iter()
+                .find(|((_, slot), unit)| *slot != 0xFF && unit.unit_id == wired.unit_id)
+            else {
+                continue;
+            };
+            if !out
+                .iter()
+                .any(|d| d.id == wired.device_id && !d.is_inactive())
+            {
+                out.retain(|d| d.id != wired.device_id);
+                continue;
+            }
+            out.retain(|d| d.id != slot.device_id);
+            if let Some(mv) = charging_mv.remove(&wired.device_id) {
+                charging_mv.insert(slot.device_id.clone(), mv);
+            }
+            for dev in out.iter_mut().filter(|d| d.id == wired.device_id) {
+                dev.id.clone_from(&slot.device_id);
+                dev.container_id.clone_from(&slot.container_id);
+                dev.connection = ConnectionType::Usb;
+            }
+        }
+    }
+
+    /// Fills in the estimate while charging, then withholds the percentage after
+    /// unplugging until the raised voltage settles.
+    fn apply_charging_voltage(
+        &mut self,
+        out: &mut [DeviceBattery],
+        charging_mv: &HashMap<String, u16>,
+        now: Instant,
+    ) {
+        for dev in out {
+            if let Some(&mv) = charging_mv.get(&dev.id) {
+                // After a long gap this is a new charge, so the old estimate is void.
+                if self
+                    .voltage_charging
+                    .get(&dev.id)
+                    .is_some_and(|c| now.duration_since(c.last_seen) >= VOLTAGE_SETTLE * 2)
+                {
+                    self.voltage_charging.remove(&dev.id);
+                }
+                let charge = self
+                    .voltage_charging
+                    .entry(dev.id.clone())
+                    .or_insert(VoltageCharge {
+                        last_seen: now,
+                        plateau_since: None,
+                        floor: self.resting.get(&dev.id).copied().unwrap_or(0),
+                    });
+                charge.last_seen = now;
+                let at_plateau = if mv >= CHARGE_PLATEAU_MV {
+                    now.duration_since(*charge.plateau_since.get_or_insert(now))
+                } else {
+                    Duration::ZERO
+                };
+                charge.floor = charging_percent(mv, at_plateau).max(charge.floor);
+                dev.percent = Some(charge.floor);
+                continue;
+            }
+            if dev.status == ChargeStatus::Full {
+                self.voltage_charging.remove(&dev.id);
+            } else if matches!(
+                dev.status,
+                ChargeStatus::Discharging | ChargeStatus::Unknown
+            ) && let Some(charge) = self.voltage_charging.get(&dev.id)
+            {
+                if now.duration_since(charge.last_seen) < VOLTAGE_SETTLE {
+                    dev.percent = None;
+                } else {
+                    self.voltage_charging.remove(&dev.id);
+                }
+            }
+            if let Some(pct) = dev.percent {
+                self.resting.insert(dev.id.clone(), pct);
+            }
+        }
     }
 
     pub fn retain_connected(&mut self, hid_devices: &[HidDeviceEntry]) {
@@ -1198,6 +1404,8 @@ impl LogitechCache {
             .map(|(dev, _, _)| dev.physical_key())
             .collect();
         self.known
+            .retain(|(phys_key, _), _| active.contains(phys_key.as_str()));
+        self.units
             .retain(|(phys_key, _), _| active.contains(phys_key.as_str()));
     }
 
@@ -1254,8 +1462,12 @@ pub fn poll_logitech_cached(
     let mut seen = HashSet::new();
     let mut emitted_slots: HashSet<(String, u8)> = HashSet::new();
     let mut probed_phys_keys: Vec<String> = Vec::new();
+    let mut charging_mv: HashMap<String, u16> = HashMap::new();
 
     let collections = select_logitech_collections(hid_devices);
+    let wired_present = collections
+        .iter()
+        .any(|(dev, _, _)| is_direct_usb_device(dev.pid));
     for (dev, report_id, report_len) in &collections {
         let (report_id, report_len) = (*report_id, *report_len);
         let key = (dev.pid, dev.physical_key());
@@ -1288,6 +1500,8 @@ pub fn poll_logitech_cached(
         let bluetooth = is_direct_bluetooth_device(dev);
         let connection = if bluetooth {
             ConnectionType::Bluetooth
+        } else if is_direct_usb_device(dev.pid) {
+            ConnectionType::Usb
         } else {
             ConnectionType::Wireless24G
         };
@@ -1318,6 +1532,8 @@ pub fn poll_logitech_cached(
         // direct devices try 0xFF first, then slots 1..=6.
         let slot_indices: &[u8] = if is_bolt_receiver {
             &[1, 2, 3, 4, 5, 6]
+        } else if is_direct_usb_device(dev.pid) {
+            &[0xFF]
         } else {
             &[0xFF, 1, 2, 3, 4, 5, 6]
         };
@@ -1353,7 +1569,7 @@ pub fn poll_logitech_cached(
             );
             if is_bolt_receiver {
                 let state = match probe {
-                    HidppBatteryProbe::Live(_, _) => "live",
+                    HidppBatteryProbe::Live(..) | HidppBatteryProbe::ChargingVoltage(_) => "live",
                     HidppBatteryProbe::Sleeping => "sleeping",
                     HidppBatteryProbe::Absent => "absent",
                 };
@@ -1361,8 +1577,29 @@ pub fn poll_logitech_cached(
                     format!("Bolt slot {dev_idx}={state}")
                 });
             }
+            let unit_key = (phys_key.clone(), dev_idx);
+            if !bluetooth
+                && !is_bolt_receiver
+                // A receiver slot may not answer at all while its mouse is on the cable.
+                && (probe != HidppBatteryProbe::Absent || (wired_present && dev_idx != 0xFF))
+                && !cache.units.contains_key(&unit_key)
+                && let Some(unit_id) = read_unit_id(
+                    &handle,
+                    short_handle.as_ref(),
+                    report_id,
+                    report_len,
+                    dev_idx,
+                )
+            {
+                let unit = LogiUnit {
+                    unit_id,
+                    device_id: dev.stable_id(format!("logitech:{:04x}:{id_idx}", dev.pid)),
+                    container_id: dev.container_id.clone(),
+                };
+                cache.units.insert(unit_key, unit);
+            }
             match probe {
-                HidppBatteryProbe::Live(pct, status) => {
+                HidppBatteryProbe::Live(..) | HidppBatteryProbe::ChargingVoltage(_) => {
                     found_any = true;
                     // Receiver slots and direct Bluetooth devices can report their
                     // own name and type (feature 0x0005). A receiver itself (0xFF)
@@ -1400,12 +1637,20 @@ pub fn poll_logitech_cached(
                         },
                     );
                     emitted_slots.insert((phys_key.clone(), id_idx));
+                    let (pct, status) = match probe {
+                        HidppBatteryProbe::Live(pct, status) => (Some(pct), status),
+                        HidppBatteryProbe::ChargingVoltage(mv) => {
+                            charging_mv.insert(stable_id.clone(), mv);
+                            (None, ChargeStatus::Charging)
+                        }
+                        _ => unreachable!(),
+                    };
                     out.push(DeviceBattery {
                         id: stable_id,
                         kind,
                         name: slot_name,
                         connection,
-                        percent: Some(pct),
+                        percent: pct,
                         status,
                         container_id: dev.container_id.clone(),
                         eta_minutes: None,
@@ -1586,6 +1831,8 @@ pub fn poll_logitech_cached(
     for phys_key in probed_phys_keys {
         out.extend(cache.sleeping_fallback(&phys_key, blocked, &emitted_slots));
     }
+    cache.merge_wired_with_receiver_slots(&mut out, &mut charging_mv);
+    cache.apply_charging_voltage(&mut out, &charging_mv, Instant::now());
 
     out
 }
@@ -1593,6 +1840,173 @@ pub fn poll_logitech_cached(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn charging_voltage_is_not_read_as_a_resting_level() {
+        use HidppBatteryProbe::{ChargingVoltage, Live};
+        // Captured from a G502 LIGHTSPEED 15 min after plugging in at 25%.
+        assert_eq!(
+            decode_battery_voltage(4206, 0x80),
+            Some(ChargingVoltage(4206))
+        );
+        assert_eq!(
+            decode_battery_voltage(4190, 0x81),
+            Some(Live(100, ChargeStatus::Full))
+        );
+        assert_eq!(
+            decode_battery_voltage(3811, 0x82),
+            Some(Live(50, ChargeStatus::Unknown))
+        );
+        assert_eq!(
+            decode_battery_voltage(3811, 0x00),
+            Some(Live(50, ChargeStatus::Discharging))
+        );
+        assert_eq!(decode_battery_voltage(0, 0x80), None);
+    }
+
+    #[test]
+    fn charging_estimate_rises_and_never_reaches_full() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        assert_eq!(charging_percent(3000, min(0)), 2);
+        assert_eq!(charging_percent(4066, min(0)), 36);
+        assert_eq!(charging_percent(4206, min(0)), 67);
+        assert_eq!(charging_percent(4206, min(10)), 75);
+        assert_eq!(charging_percent(4206, min(600)), 99);
+        let mut last = 0;
+        for mv in 3200..4300 {
+            let pct = charging_percent(mv, min(0));
+            assert!(pct >= last);
+            last = pct;
+        }
+    }
+
+    fn cached_device(
+        cache: &mut LogitechCache,
+        key: &str,
+        slot: u8,
+        unit_id: [u8; 4],
+        percent: Option<u8>,
+        status: ChargeStatus,
+    ) -> DeviceBattery {
+        let dev = DeviceBattery {
+            id: format!("logitech:{key}:{slot}"),
+            kind: DeviceKind::Mouse,
+            name: "G502".into(),
+            connection: ConnectionType::Wireless24G,
+            percent,
+            status,
+            container_id: Some(key.into()),
+            eta_minutes: None,
+            since_charge_mins: None,
+            battery_parts: None,
+            history_points: Vec::new(),
+            last_seen: Instant::now(),
+        };
+        cache.known.insert(
+            (key.into(), slot),
+            CachedLogiSlot {
+                id: dev.id.clone(),
+                name: dev.name.clone(),
+                kind: dev.kind,
+                connection: dev.connection,
+                container_id: dev.container_id.clone(),
+            },
+        );
+        cache.units.insert(
+            (key.into(), slot),
+            LogiUnit {
+                unit_id,
+                device_id: dev.id.clone(),
+                container_id: dev.container_id.clone(),
+            },
+        );
+        dev
+    }
+
+    #[test]
+    fn wired_mouse_replaces_only_its_own_receiver_slot() {
+        let mut cache = LogitechCache::default();
+        let mut out = vec![
+            cached_device(&mut cache, "rx", 1, [1; 4], None, ChargeStatus::Sleeping),
+            // Same model, different unit: must stay.
+            cached_device(&mut cache, "rx2", 1, [2; 4], None, ChargeStatus::Sleeping),
+            cached_device(
+                &mut cache,
+                "usb",
+                0xFF,
+                [1; 4],
+                None,
+                ChargeStatus::Charging,
+            ),
+        ];
+        let mut mv = HashMap::from([("logitech:usb:255".to_string(), 4206)]);
+        cache.merge_wired_with_receiver_slots(&mut out, &mut mv);
+        assert_eq!(mv, HashMap::from([("logitech:rx:1".to_string(), 4206)]));
+        let seen: Vec<_> = out
+            .iter()
+            .map(|d| (d.id.as_str(), d.status, d.connection))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    "logitech:rx2:1",
+                    ChargeStatus::Sleeping,
+                    ConnectionType::Wireless24G
+                ),
+                ("logitech:rx:1", ChargeStatus::Charging, ConnectionType::Usb),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_cabled_devices_are_direct_usb() {
+        assert!(is_direct_usb_device(0xC08D)); // G502 LIGHTSPEED on its cable
+        for receiver_or_dongle in [0xC539, 0xC52B, LOGI_BOLT_PID, 0x0AB5] {
+            assert!(!is_direct_usb_device(receiver_or_dongle));
+        }
+    }
+
+    #[test]
+    fn percentage_is_withheld_until_the_voltage_settles() {
+        let mut cache = LogitechCache::default();
+        let start = Instant::now();
+        let mut read = |mv: Option<u16>, percent, status, secs| {
+            let mut out = [cached_device(
+                &mut LogitechCache::default(),
+                "rx",
+                1,
+                [1; 4],
+                percent,
+                status,
+            )];
+            let mv = mv.map(|mv| (out[0].id.clone(), mv)).into_iter().collect();
+            cache.apply_charging_voltage(&mut out, &mv, start + Duration::from_secs(secs));
+            out[0].percent
+        };
+        use ChargeStatus::{Charging, Discharging, Full};
+        assert_eq!(read(None, Some(25), Discharging, 0), Some(25));
+        // Right after plugging in the voltage has not risen yet.
+        assert_eq!(read(Some(3800), None, Charging, 5), Some(25));
+        assert_eq!(read(Some(4206), None, Charging, 10), Some(67));
+        assert_eq!(read(Some(4206), None, Charging, 310), Some(67));
+        assert_eq!(read(Some(4206), None, Charging, 610), Some(75));
+        assert_eq!(read(None, Some(100), Discharging, 620), None);
+        // Plugged back in after a few seconds (4.0 V, captured as 21%).
+        assert_eq!(read(Some(4003), None, Charging, 625), Some(75));
+        assert_eq!(read(None, Some(100), Discharging, 630), None);
+        assert_eq!(read(None, Some(65), Discharging, 815), Some(65));
+        // A finished charge needs no delay, and a new one starts over.
+        assert_eq!(read(Some(4206), None, Charging, 900), Some(67));
+        assert_eq!(read(None, Some(100), Full, 910), Some(100));
+        assert_eq!(read(None, Some(99), Discharging, 920), Some(99));
+        assert_eq!(read(None, Some(20), Discharging, 9_000), Some(20));
+        assert_eq!(read(Some(4206), None, Charging, 9_010), Some(67));
+        assert_eq!(read(Some(4206), None, Charging, 9_310), Some(67));
+        assert_eq!(read(Some(4206), None, Charging, 9_610), Some(75));
+        // Not seen for hours, then plugged in again.
+        assert_eq!(read(Some(4048), None, Charging, 20_000), Some(32));
+    }
 
     fn reply(bytes: &[u8]) -> Vec<u8> {
         let mut v = bytes.to_vec();
