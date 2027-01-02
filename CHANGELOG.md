@@ -3,6 +3,14 @@
 All notable changes to BatTray are documented in this file.
 For earlier releases, see [GitHub Releases](https://github.com/MertBak/battray/releases).
 
+## [2.35.0] - 2027-01-02
+
+### Added
+- **HWiNFO64 & AIDA64 Custom Sensors:** Added an optional **HWiNFO / AIDA64 Sensors** toggle under **Settings → System → Advanced** that exports battery levels to `HKCU\Software\HWiNFO64\Sensors\Custom\BatTray` (`Usage0..N`) and AIDA64 `ImportValues` (`DW1..10` / `Str1..10`, only when AIDA64 is installed and without touching foreign slots) for sensor panels, mini case LCDs, and Rainmeter.
+- **7-Day Detailed Battery Chart Window:** Added a standalone DPI-aware battery history chart window opened from the expanded device card's **`Chart ↗`** button or by clicking the inline chart, featuring 7d/24h range switching, 0–100% gridlines, vertical charge-event markers, interactive hover crosshair with local time, and a 4-column telemetry summary strip.
+- **Fast CLI Status Query (`--status`):** Added `battray.exe --status [--json] [--percent] [--device <name>] [--fresh]` for scripts, Rainmeter, and Stream Deck, reading fresh `status.json` when available to avoid HID contention and falling back to a live poll.
+- **Abnormal Battery Drain Alert:** Added an optional **Abnormal Drain Alert** toggle under **Settings → Notifications** that alerts once per discharge cycle when a calibrated device drains at least 2× faster than its normal baseline (≥ +2.0 %/h over ≥ 30 min and ≥ 6% drop).
+
 ## [2.34.0] - 2027-01-02
 
 ### Added
