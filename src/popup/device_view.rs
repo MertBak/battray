@@ -1459,12 +1459,33 @@ unsafe fn paint_expanded_card_details<S: Fn(i32) -> i32>(
             theme,
             s,
         );
+        let chart_btn_rc = RECT {
+            left: range_rc.right + s(4),
+            top: range_rc.top,
+            right: range_rc.right + s(62),
+            bottom: range_rc.bottom,
+        };
+        if ready {
+            detail_hits.push((chart_btn_rc, idx, crate::tray::CMD_OPEN_DEVICE_CHART));
+        }
+        draw_pill_btn(
+            canvas,
+            &chart_btn_rc,
+            s_tr.btn_chart,
+            false,
+            hover.amount(HoverTarget::CardDetail(
+                idx,
+                crate::tray::CMD_OPEN_DEVICE_CHART,
+            )),
+            theme,
+            s,
+        );
         if theme.addon {
             SelectObject(canvas.hdc(), font_detail_sub);
         }
         if let Some((at, percent)) = selected {
             let mut sample_rc = RECT {
-                left: range_rc.right + s(4),
+                left: chart_btn_rc.right + s(4),
                 right: chart_rc.right,
                 top: range_rc.top,
                 bottom: range_rc.bottom,

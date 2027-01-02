@@ -143,7 +143,7 @@ pub(crate) struct PopupCanvas<'a> {
 impl PopupCanvas<'_> {
     /// Headless wrapper for unit tests that only supply a `CreateCompatibleDC`.
     #[cfg(test)]
-    pub(super) fn headless(hdc: HDC) -> Self {
+    pub(crate) fn headless(hdc: HDC) -> Self {
         Self { hdc, buf: None }
     }
 
@@ -236,7 +236,7 @@ impl PopupCanvas<'_> {
         }
     }
 
-    pub(super) fn fill_round_rect(&mut self, r: &RECT, radius: f32, color: COLORREF) {
+    pub(crate) fn fill_round_rect(&mut self, r: &RECT, radius: f32, color: COLORREF) {
         self.draw_round_box_f(
             r.left as f32,
             r.top as f32,
@@ -336,7 +336,7 @@ impl PopupCanvas<'_> {
         }
     }
 
-    pub(super) fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: COLORREF) {
+    pub(crate) fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: COLORREF) {
         let Some(ref buf) = self.buf else {
             return;
         };
@@ -437,7 +437,7 @@ impl PopupCanvas<'_> {
         }
     }
 
-    pub(super) fn draw_line(
+    pub(crate) fn draw_line(
         &mut self,
         x0: f32,
         y0: f32,
@@ -487,13 +487,13 @@ impl PopupCanvas<'_> {
         }
     }
 
-    pub(super) fn draw_polyline(&mut self, pts: &[(f32, f32)], thickness: f32, color: COLORREF) {
+    pub(crate) fn draw_polyline(&mut self, pts: &[(f32, f32)], thickness: f32, color: COLORREF) {
         for win in pts.windows(2) {
             self.draw_line(win[0].0, win[0].1, win[1].0, win[1].1, thickness, color);
         }
     }
 
-    pub(super) fn fill_area_under_polyline(
+    pub(crate) fn fill_area_under_polyline(
         &mut self,
         pts: &[(f32, f32)],
         bottom_y: f32,

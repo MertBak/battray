@@ -4,6 +4,7 @@ use windows_sys::Win32::UI::Shell::{NIIF_INFO, NIIF_WARNING};
 
 use super::{play_alert_sound, run_low_battery_command};
 use crate::config::AppConfig;
+use crate::history::DeviceStats;
 use crate::i18n::{format_percent, tr};
 use crate::model::{ChargeStatus, DeviceBattery};
 use crate::taskbar_bar::is_fullscreen_game_active;
@@ -22,17 +23,20 @@ pub(super) struct BatteryNotifications {
     prev_awake_ids: HashSet<String>,
     prev_charging_ids: HashSet<String>,
     last_critical_notify: HashMap<String, Instant>,
+    notified_abnormal_drain: HashMap<String, Instant>,
 }
 
 impl BatteryNotifications {
     pub(super) fn observe_batteries(
         &mut self,
         devices: &[DeviceBattery],
+        stats: &HashMap<String, DeviceStats>,
         cfg: &AppConfig,
         send: impl FnMut(&str, &str, u32) -> bool,
     ) -> bool {
         self.observe(
             devices,
+            stats,
             cfg,
             cfg.quiet_in_games && is_fullscreen_game_active(),
             send,
@@ -42,6 +46,7 @@ impl BatteryNotifications {
     pub(super) fn observe(
         &mut self,
         devices: &[DeviceBattery],
+        stats: &HashMap<String, DeviceStats>,
         cfg: &AppConfig,
         quiet: bool,
         mut send: impl FnMut(&str, &str, u32) -> bool,
@@ -136,6 +141,26 @@ impl BatteryNotifications {
                 }
                 if !critical && (pct > 15 || refilling) {
                     self.last_critical_notify.remove(&dev.id);
+                }
+            }
+
+            if matches!(dev.status, ChargeStatus::Charging | ChargeStatus::Full) {
+                self.notified_abnormal_drain.remove(&dev.id);
+            } else if cfg.abnormal_drain_notify
+                && !quiet
+                && dev.status == ChargeStatus::Discharging
+                && let Some((recent, baseline)) =
+                    stats.get(&dev.id).and_then(|st| st.abnormal_drain)
+                && self
+                    .notified_abnormal_drain
+                    .get(&dev.id)
+                    .is_none_or(|t| now.duration_since(*t) >= Duration::from_secs(12 * 3600))
+            {
+                let title = format!("{}: {}", s.abnormal_drain_title, dev.name);
+                let body = crate::i18n::format_abnormal_drain_body(recent, baseline);
+                if send(&title, &body, NIIF_WARNING) {
+                    self.notified_abnormal_drain.insert(dev.id.clone(), now);
+                    fired = true;
                 }
             }
 

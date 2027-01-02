@@ -292,6 +292,8 @@ pub const CMD_TOGGLE_ADDON_LOOK: u32 = 1226;
 pub const CMD_OPEN_CUSTOM_DEVICES: u32 = 1227;
 pub const CMD_TOGGLE_RTSS_OSD: u32 = 1228;
 pub const CMD_TOGGLE_HWINFO_SENSORS: u32 = 1229;
+pub const CMD_TOGGLE_ABNORMAL_DRAIN: u32 = 1230;
+pub const CMD_OPEN_DEVICE_CHART: u32 = 1231;
 pub const CMD_TOGGLE_PROVIDER_BASE: u32 = 1190;
 pub const CMD_TOGGLE_PROVIDER_MAX: u32 =
     CMD_TOGGLE_PROVIDER_BASE + crate::config::PROVIDER_GROUPS.len() as u32 - 1;
@@ -386,12 +388,13 @@ impl TrayManager {
                 }
             }
         }
-        self.sync(devices, cfg, hide_icons, false);
+        self.sync(devices, &HashMap::new(), cfg, hide_icons, false);
     }
 
     pub fn sync(
         &mut self,
         devices: &[DeviceBattery],
+        stats: &HashMap<String, crate::history::DeviceStats>,
         cfg: &AppConfig,
         hide_icons: bool,
         observe_devices: bool,
@@ -443,7 +446,7 @@ impl TrayManager {
             promote_unconfigured_tray_icons();
         }
 
-        observe_devices && self.check_battery_notifications(devices, cfg)
+        observe_devices && self.check_battery_notifications(devices, stats, cfg)
     }
 
     fn upsert_icon(&mut self, uid: u32, new_hicon: HICON, tip: &str, hidden: bool) {
@@ -513,13 +516,18 @@ impl TrayManager {
         }
     }
 
-    fn check_battery_notifications(&mut self, devices: &[DeviceBattery], cfg: &AppConfig) -> bool {
+    fn check_battery_notifications(
+        &mut self,
+        devices: &[DeviceBattery],
+        stats: &HashMap<String, crate::history::DeviceStats>,
+        cfg: &AppConfig,
+    ) -> bool {
         let Some(uid) = self.icons.keys().min().copied() else {
             return false;
         };
         let hwnd = self.hwnd;
         self.notifications
-            .observe_batteries(devices, cfg, |title, body, flags| {
+            .observe_batteries(devices, stats, cfg, |title, body, flags| {
                 Self::send_balloon(hwnd, uid, title, body, flags)
             })
     }
@@ -663,9 +671,19 @@ mod tests {
             repeat_critical_notify: false,
             ..AppConfig::default()
         };
-        assert!(!notifications.observe(&[battery(12)], &cfg, true, |_, _, _| panic!("quiet")));
-        assert!(notifications.observe(&[battery(12)], &cfg, false, |_, _, _| true));
-        assert!(!notifications.observe(&[battery(12)], &cfg, false, |_, _, _| true));
+        assert!(!notifications.observe(
+            &[battery(12)],
+            &HashMap::new(),
+            &cfg,
+            true,
+            |_, _, _| panic!("quiet")
+        ));
+        assert!(
+            notifications.observe(&[battery(12)], &HashMap::new(), &cfg, false, |_, _, _| true)
+        );
+        assert!(
+            !notifications.observe(&[battery(12)], &HashMap::new(), &cfg, false, |_, _, _| true)
+        );
     }
 
     fn battery(pct: u8) -> DeviceBattery {
@@ -695,12 +713,14 @@ mod tests {
             low_battery_sound: false,
             ..Default::default()
         };
-        mgr.sync(&[], &cfg, false, false);
+        mgr.sync(&[], &HashMap::new(), &cfg, false, false);
         assert!(!mgr.notifications.initialized_presence);
-        assert!(
-            !mgr.notifications
-                .observe_batteries(&[battery(75)], &cfg, |_, _, _| true)
-        );
+        assert!(!mgr.notifications.observe_batteries(
+            &[battery(75)],
+            &HashMap::new(),
+            &cfg,
+            |_, _, _| true
+        ));
     }
 
     #[test]
@@ -748,18 +768,24 @@ mod tests {
             low_battery_threshold: 5,
             ..Default::default()
         };
-        assert!(
-            !mgr.notifications
-                .observe_batteries(&[battery(8)], &cfg, |_, _, _| false)
-        );
-        assert!(
-            mgr.notifications
-                .observe_batteries(&[battery(8)], &cfg, |_, _, _| true)
-        );
-        assert!(
-            !mgr.notifications
-                .observe_batteries(&[battery(8)], &cfg, |_, _, _| true)
-        );
+        assert!(!mgr.notifications.observe_batteries(
+            &[battery(8)],
+            &HashMap::new(),
+            &cfg,
+            |_, _, _| false
+        ));
+        assert!(mgr.notifications.observe_batteries(
+            &[battery(8)],
+            &HashMap::new(),
+            &cfg,
+            |_, _, _| true
+        ));
+        assert!(!mgr.notifications.observe_batteries(
+            &[battery(8)],
+            &HashMap::new(),
+            &cfg,
+            |_, _, _| true
+        ));
     }
 
     #[test]
@@ -781,19 +807,23 @@ mod tests {
         };
         assert!(
             !mgr.notifications
-                .observe_batteries(&[], &cfg, |_, _, _| true)
+                .observe_batteries(&[], &HashMap::new(), &cfg, |_, _, _| true)
         );
         let mut device = battery(50);
         device.percent = None;
         device.status = ChargeStatus::Unknown;
-        assert!(
-            mgr.notifications
-                .observe_batteries(&[device.clone()], &cfg, |_, _, _| true)
-        );
-        assert!(
-            !mgr.notifications
-                .observe_batteries(&[device], &cfg, |_, _, _| true)
-        );
+        assert!(mgr.notifications.observe_batteries(
+            &[device.clone()],
+            &HashMap::new(),
+            &cfg,
+            |_, _, _| true
+        ));
+        assert!(!mgr.notifications.observe_batteries(
+            &[device],
+            &HashMap::new(),
+            &cfg,
+            |_, _, _| true
+        ));
     }
 
     #[test]
@@ -806,20 +836,24 @@ mod tests {
             quiet_in_games: false,
             ..AppConfig::default()
         };
-        assert!(
-            mgr.notifications
-                .observe_batteries(&[battery(9)], &cfg, |_, _, _| true)
-        );
+        assert!(mgr.notifications.observe_batteries(
+            &[battery(9)],
+            &HashMap::new(),
+            &cfg,
+            |_, _, _| true
+        ));
         cfg.low_battery_notify = false;
         let mut charging = battery(10);
         charging.status = ChargeStatus::Charging;
         mgr.notifications
-            .observe_batteries(&[charging], &cfg, |_, _, _| true);
+            .observe_batteries(&[charging], &HashMap::new(), &cfg, |_, _, _| true);
         cfg.low_battery_notify = true;
-        assert!(
-            mgr.notifications
-                .observe_batteries(&[battery(9)], &cfg, |_, _, _| true)
-        );
+        assert!(mgr.notifications.observe_batteries(
+            &[battery(9)],
+            &HashMap::new(),
+            &cfg,
+            |_, _, _| true
+        ));
     }
 
     #[test]
@@ -836,22 +870,26 @@ mod tests {
         };
         let mut dev = battery(70);
         dev.status = ChargeStatus::Charging;
-        assert!(
-            !mgr.notifications
-                .observe_batteries(&[dev.clone()], &cfg, |_, _, _| true)
-        );
+        assert!(!mgr.notifications.observe_batteries(
+            &[dev.clone()],
+            &HashMap::new(),
+            &cfg,
+            |_, _, _| true
+        ));
 
         dev.percent = Some(80);
         let mut titles = Vec::new();
         let mut bodies = Vec::new();
-        assert!(
-            mgr.notifications
-                .observe_batteries(&[dev.clone()], &cfg, |t, b, _| {
-                    titles.push(t.to_string());
-                    bodies.push(b.to_string());
-                    true
-                })
-        );
+        assert!(mgr.notifications.observe_batteries(
+            &[dev.clone()],
+            &HashMap::new(),
+            &cfg,
+            |t, b, _| {
+                titles.push(t.to_string());
+                bodies.push(b.to_string());
+                true
+            }
+        ));
         assert_eq!(titles.len(), 1);
         assert!(titles[0].contains(&format_percent(80)));
         assert!(bodies[0].contains(&format_percent(80)));
@@ -859,30 +897,36 @@ mod tests {
 
         // Staying at 85% while still charging should not re-fire
         dev.percent = Some(85);
-        assert!(
-            !mgr.notifications
-                .observe_batteries(&[dev.clone()], &cfg, |_, _, _| true)
-        );
+        assert!(!mgr.notifications.observe_batteries(
+            &[dev.clone()],
+            &HashMap::new(),
+            &cfg,
+            |_, _, _| true
+        ));
 
         // Discharging down to 74% rearms for the next charge cycle
         dev.status = ChargeStatus::Discharging;
         dev.percent = Some(74);
-        assert!(
-            !mgr.notifications
-                .observe_batteries(&[dev.clone()], &cfg, |_, _, _| true)
-        );
+        assert!(!mgr.notifications.observe_batteries(
+            &[dev.clone()],
+            &HashMap::new(),
+            &cfg,
+            |_, _, _| true
+        ));
 
         dev.status = ChargeStatus::Charging;
         dev.percent = Some(78);
-        assert!(
-            !mgr.notifications
-                .observe_batteries(&[dev.clone()], &cfg, |_, _, _| true)
-        );
+        assert!(!mgr.notifications.observe_batteries(
+            &[dev.clone()],
+            &HashMap::new(),
+            &cfg,
+            |_, _, _| true
+        ));
 
         dev.percent = Some(81);
         assert!(
             mgr.notifications
-                .observe_batteries(&[dev], &cfg, |_, _, _| true)
+                .observe_batteries(&[dev], &HashMap::new(), &cfg, |_, _, _| true)
         );
     }
 
@@ -1050,6 +1094,8 @@ mod tests {
             ("CMD_OPEN_CUSTOM_DEVICES", CMD_OPEN_CUSTOM_DEVICES),
             ("CMD_TOGGLE_RTSS_OSD", CMD_TOGGLE_RTSS_OSD),
             ("CMD_TOGGLE_HWINFO_SENSORS", CMD_TOGGLE_HWINFO_SENSORS),
+            ("CMD_TOGGLE_ABNORMAL_DRAIN", CMD_TOGGLE_ABNORMAL_DRAIN),
+            ("CMD_OPEN_DEVICE_CHART", CMD_OPEN_DEVICE_CHART),
             ("CMD_TOGGLE_ADDON_LOOK", CMD_TOGGLE_ADDON_LOOK),
         ];
         let ranges: &[(&str, u32, u32)] = &[
@@ -1122,10 +1168,78 @@ mod tests {
                     ChargeStatus::Charging
                 };
                 assert_eq!(
-                    alerts.observe_batteries(std::slice::from_ref(&dev), &cfg, |_, _, _| true),
+                    alerts.observe_batteries(
+                        std::slice::from_ref(&dev),
+                        &HashMap::new(),
+                        &cfg,
+                        |_, _, _| true
+                    ),
                     expected
                 );
             }
         }
+    }
+
+    #[test]
+    fn abnormal_drain_alert_fires_once_respects_quiet_and_rearms_on_charge() {
+        let mut alerts = notifications::BatteryNotifications::default();
+        let cfg = AppConfig {
+            connect_notify: false,
+            low_battery_notify: false,
+            full_battery_notify: false,
+            abnormal_drain_notify: true,
+            quiet_in_games: false,
+            ..Default::default()
+        };
+        let dev = battery(65);
+        let mut stats = HashMap::new();
+        stats.insert(
+            dev.id.clone(),
+            crate::history::DeviceStats {
+                abnormal_drain: Some((10.0, 2.0)),
+                ..Default::default()
+            },
+        );
+        // Suppressed while quiet.
+        assert!(!alerts.observe(
+            std::slice::from_ref(&dev),
+            &stats,
+            &cfg,
+            true,
+            |_, _, _| panic!("quiet")
+        ));
+        // Fires once when not quiet.
+        assert!(alerts.observe(
+            std::slice::from_ref(&dev),
+            &stats,
+            &cfg,
+            false,
+            |_, _, _| true
+        ));
+        // Does not repeat within cooldown.
+        assert!(!alerts.observe(
+            std::slice::from_ref(&dev),
+            &stats,
+            &cfg,
+            false,
+            |_, _, _| true
+        ));
+        // Charging clears cooldown and rearms.
+        let mut charging = dev.clone();
+        charging.status = ChargeStatus::Charging;
+        assert!(!alerts.observe(
+            std::slice::from_ref(&charging),
+            &stats,
+            &cfg,
+            false,
+            |_, _, _| true
+        ));
+        assert!(alerts.observe(
+            std::slice::from_ref(&dev),
+            &stats,
+            &cfg,
+            false,
+            |_, _, _| true
+        ));
     }
 }

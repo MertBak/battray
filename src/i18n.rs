@@ -241,6 +241,13 @@ pub struct Strings {
     pub export_json_label: &'static str,
     pub rtss_osd_label: &'static str,
     pub hwinfo_sensors_label: &'static str,
+    pub abnormal_drain_label: &'static str,
+    pub abnormal_drain_title: &'static str,
+    pub btn_chart: &'static str,
+    pub chart_no_data: &'static str,
+    pub chart_now: &'static str,
+    pub chart_drain_rate_label: &'static str,
+    pub chart_daily_label: &'static str,
     pub life_suffix: &'static str,
     pub theme_label: &'static str,
     pub taskbar_tone_label: &'static str,
@@ -457,6 +464,13 @@ const TR: Strings = Strings {
     export_json_label: "status.json (OBS / Deck)",
     rtss_osd_label: "RTSS Katmanı",
     hwinfo_sensors_label: "HWiNFO / AIDA64 Sensörü",
+    abnormal_drain_label: "Anormal Tüketim Uyarısı",
+    abnormal_drain_title: "Anormal Pil Tüketimi",
+    btn_chart: "Grafik ↗",
+    chart_no_data: "Henüz yeterli geçmiş yok",
+    chart_now: "Şimdi",
+    chart_drain_rate_label: "Tüketim Hızı",
+    chart_daily_label: "Günlük Tüketim",
     life_suffix: "sa ömür",
     theme_label: "Tema",
     taskbar_tone_label: "Simge Rengi",
@@ -656,6 +670,13 @@ const EN: Strings = Strings {
     export_json_label: "Export status.json (OBS)",
     rtss_osd_label: "Show in RTSS Overlay",
     hwinfo_sensors_label: "HWiNFO / AIDA64 Sensors",
+    abnormal_drain_label: "Abnormal Drain Alert",
+    abnormal_drain_title: "High Battery Drain",
+    btn_chart: "Chart ↗",
+    chart_no_data: "Not enough history yet",
+    chart_now: "Now",
+    chart_drain_rate_label: "Drain Rate",
+    chart_daily_label: "Daily Usage",
     life_suffix: "h life",
     theme_label: "Theme",
     taskbar_tone_label: "Icon Color",
@@ -855,6 +876,13 @@ const DE: Strings = Strings {
     export_json_label: "status.json (OBS / Deck)",
     rtss_osd_label: "RTSS-Overlay",
     hwinfo_sensors_label: "HWiNFO / AIDA64-Sensoren",
+    abnormal_drain_label: "Hoher Verbrauch",
+    abnormal_drain_title: "Hoher Akkuverbrauch",
+    btn_chart: "Grafik ↗",
+    chart_no_data: "Noch zu wenig Verlauf",
+    chart_now: "Jetzt",
+    chart_drain_rate_label: "Verbrauchsrate",
+    chart_daily_label: "Tagesverbrauch",
     life_suffix: "Std.",
     theme_label: "Design",
     taskbar_tone_label: "Symbolfarbe",
@@ -1054,6 +1082,13 @@ const ES: Strings = Strings {
     export_json_label: "Exportar status.json",
     rtss_osd_label: "Superposición RTSS",
     hwinfo_sensors_label: "Sensores HWiNFO / AIDA64",
+    abnormal_drain_label: "Consumo anormal",
+    abnormal_drain_title: "Consumo alto de batería",
+    btn_chart: "Gráfico ↗",
+    chart_no_data: "Aún no hay suficiente historial",
+    chart_now: "Ahora",
+    chart_drain_rate_label: "Tasa de consumo",
+    chart_daily_label: "Uso diario",
     life_suffix: "h vida",
     theme_label: "Tema",
     taskbar_tone_label: "Color icono",
@@ -1253,6 +1288,13 @@ const RU: Strings = Strings {
     export_json_label: "Экспорт status.json",
     rtss_osd_label: "Оверлей RTSS",
     hwinfo_sensors_label: "Сенсоры HWiNFO / AIDA64",
+    abnormal_drain_label: "Аномальный разряд",
+    abnormal_drain_title: "Высокий расход заряда",
+    btn_chart: "График ↗",
+    chart_no_data: "Недостаточно данных",
+    chart_now: "Сейчас",
+    chart_drain_rate_label: "Скорость разряда",
+    chart_daily_label: "За день",
     life_suffix: "ч",
     theme_label: "Тема",
     taskbar_tone_label: "Цвет значка",
@@ -1452,6 +1494,13 @@ const JA: Strings = Strings {
     export_json_label: "status.json 出力 (OBS)",
     rtss_osd_label: "RTSS オーバーレイ",
     hwinfo_sensors_label: "HWiNFO / AIDA64 センサー",
+    abnormal_drain_label: "異常消費アラート",
+    abnormal_drain_title: "バッテリー異常消費",
+    btn_chart: "グラフ ↗",
+    chart_no_data: "履歴がまだ十分ではありません",
+    chart_now: "現在",
+    chart_drain_rate_label: "消費ペース",
+    chart_daily_label: "1日の消費",
     life_suffix: "時間",
     theme_label: "テーマ",
     taskbar_tone_label: "アイコン色",
@@ -1651,6 +1700,13 @@ const ZH: Strings = Strings {
     export_json_label: "导出 status.json（OBS）",
     rtss_osd_label: "RTSS 叠加层",
     hwinfo_sensors_label: "HWiNFO / AIDA64 传感器",
+    abnormal_drain_label: "异常耗电提醒",
+    abnormal_drain_title: "电量消耗异常",
+    btn_chart: "图表 ↗",
+    chart_no_data: "历史数据尚不足",
+    chart_now: "现在",
+    chart_drain_rate_label: "耗电速率",
+    chart_daily_label: "日均耗电",
     life_suffix: "小时续航",
     theme_label: "主题",
     taskbar_tone_label: "图标颜色",
@@ -1850,6 +1906,13 @@ const FR: Strings = Strings {
     export_json_label: "Exporter status.json (OBS)",
     rtss_osd_label: "Superposition RTSS",
     hwinfo_sensors_label: "Capteurs HWiNFO / AIDA64",
+    abnormal_drain_label: "Décharge anormale",
+    abnormal_drain_title: "Décharge rapide",
+    btn_chart: "Graph. ↗",
+    chart_no_data: "Historique insuffisant",
+    chart_now: "Maint.",
+    chart_drain_rate_label: "Rythme",
+    chart_daily_label: "Par jour",
     life_suffix: "h d'autonomie",
     theme_label: "Thème",
     taskbar_tone_label: "Couleur icône",
@@ -2049,6 +2112,13 @@ const KO: Strings = Strings {
     export_json_label: "status.json 내보내기 (OBS)",
     rtss_osd_label: "RTSS 오버레이",
     hwinfo_sensors_label: "HWiNFO / AIDA64 센서",
+    abnormal_drain_label: "비정상 소모 알림",
+    abnormal_drain_title: "배터리 급속 소모",
+    btn_chart: "그래프 ↗",
+    chart_no_data: "기록이 아직 부족합니다",
+    chart_now: "지금",
+    chart_drain_rate_label: "소모 속도",
+    chart_daily_label: "일일 소모",
     life_suffix: "시간 사용",
     theme_label: "테마",
     taskbar_tone_label: "아이콘 색상",
@@ -2248,6 +2318,13 @@ const PT: Strings = Strings {
     export_json_label: "Exportar status.json (OBS)",
     rtss_osd_label: "Sobreposição RTSS",
     hwinfo_sensors_label: "Sensores HWiNFO / AIDA64",
+    abnormal_drain_label: "Consumo anormal",
+    abnormal_drain_title: "Consumo alto de bateria",
+    btn_chart: "Gráfico ↗",
+    chart_no_data: "Histórico insuficiente",
+    chart_now: "Agora",
+    chart_drain_rate_label: "Taxa de consumo",
+    chart_daily_label: "Uso diário",
     life_suffix: "h úteis",
     theme_label: "Tema",
     taskbar_tone_label: "Cor do Ícone",
@@ -2447,6 +2524,13 @@ const PL: Strings = Strings {
     export_json_label: "Eksport status.json (OBS)",
     rtss_osd_label: "Nakładka RTSS",
     hwinfo_sensors_label: "Czujniki HWiNFO / AIDA64",
+    abnormal_drain_label: "Nadmierne zużycie",
+    abnormal_drain_title: "Szybkie rozładowanie",
+    btn_chart: "Wykres ↗",
+    chart_no_data: "Za mało danych historii",
+    chart_now: "Teraz",
+    chart_drain_rate_label: "Tempo zużycia",
+    chart_daily_label: "Zużycie dzienne",
     life_suffix: "h pracy",
     theme_label: "Motyw",
     taskbar_tone_label: "Kolor ikony",
@@ -2698,6 +2782,26 @@ pub fn format_charge_target_body_for(l: Lang, target: u8) -> String {
 
 pub fn format_charge_target_body(target: u8) -> String {
     format_charge_target_body_for(lang(), target)
+}
+
+pub(crate) fn format_abnormal_drain_body_for(l: Lang, recent: f32, baseline: f32) -> String {
+    match l {
+        Lang::Tr => format!("~{recent:.1}%/sa tükeniyor (normal ~{baseline:.1}%/sa)"),
+        Lang::En => format!("Draining ~{recent:.1}%/h (normal ~{baseline:.1}%/h)"),
+        Lang::De => format!("Entlädt ~{recent:.1}%/Std. (normal ~{baseline:.1}%/Std.)"),
+        Lang::Es => format!("Bajando ~{recent:.1}%/h (normal ~{baseline:.1}%/h)"),
+        Lang::Ru => format!("Разряд ~{recent:.1}%/ч (обычно ~{baseline:.1}%/ч)"),
+        Lang::Ja => format!("約{recent:.1}%/時で減少中 (通常 約{baseline:.1}%/時)"),
+        Lang::Zh => format!("当前约 {recent:.1}%/小时 (正常约 {baseline:.1}%/小时)"),
+        Lang::Fr => format!("Décharge ~{recent:.1}%/h (normal ~{baseline:.1}%/h)"),
+        Lang::Ko => format!("약 {recent:.1}%/시간 소모 중 (보통 약 {baseline:.1}%/시간)"),
+        Lang::Pt => format!("Caindo ~{recent:.1}%/h (normal ~{baseline:.1}%/h)"),
+        Lang::Pl => format!("Spadek ~{recent:.1}%/h (norma ~{baseline:.1}%/h)"),
+    }
+}
+
+pub fn format_abnormal_drain_body(recent: f32, baseline: f32) -> String {
+    format_abnormal_drain_body_for(lang(), recent, baseline)
 }
 
 pub fn connection_label(connection: ConnectionType) -> &'static str {
@@ -3168,6 +3272,29 @@ mod tests {
                 format_percent_for(l, 80)
             );
             assert!(!body.contains("100"), "body {body:?} still has 100");
+        }
+    }
+
+    #[test]
+    fn abnormal_drain_body_contains_both_rates_in_all_languages() {
+        for l in [
+            Lang::Tr,
+            Lang::En,
+            Lang::De,
+            Lang::Es,
+            Lang::Ru,
+            Lang::Ja,
+            Lang::Zh,
+            Lang::Fr,
+            Lang::Ko,
+            Lang::Pt,
+            Lang::Pl,
+        ] {
+            let body = format_abnormal_drain_body_for(l, 10.4, 2.1);
+            assert!(
+                body.contains("10.4") && body.contains("2.1"),
+                "language body missing rates: {body:?}"
+            );
         }
     }
 }

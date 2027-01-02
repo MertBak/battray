@@ -254,7 +254,7 @@ const CHART_RANGE_PILL_W: i32 = 96;
 /// Smallest font size the card meta row may shrink to before giving up.
 const META_SHRINK_FLOOR_PX: i32 = 8;
 
-fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+pub(crate) fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
 
@@ -270,7 +270,7 @@ pub(crate) struct ThemeColors {
     pub(crate) card_border: COLORREF,
     pub(crate) text_primary: COLORREF,
     pub(crate) text_secondary: COLORREF,
-    text_muted: COLORREF,
+    pub(crate) text_muted: COLORREF,
     track_bg: COLORREF,
     pub(crate) divider: COLORREF,
     pub(crate) btn_hover: COLORREF,
@@ -926,7 +926,11 @@ fn charging_started(previous: &[DeviceBattery], current: &[DeviceBattery]) -> bo
     })
 }
 
-fn blend_color(from: COLORREF, to: COLORREF, amount: f32) -> COLORREF {
+pub(crate) fn surface_theme(pref: ThemePref, accent: AccentPref) -> ThemeColors {
+    palette::for_surface(pref, accent)
+}
+
+pub(crate) fn blend_color(from: COLORREF, to: COLORREF, amount: f32) -> COLORREF {
     let channel = |shift: u32| {
         let a = ((from >> shift) & 255) as f32;
         let b = ((to >> shift) & 255) as f32;
@@ -1505,6 +1509,7 @@ fn settings_content_height(state: &PopupState, s: &impl Fn(i32) -> i32) -> i32 {
                 + s(30) // low sound
                 + s(30) // repeat critical
                 + s(30) // connect notify
+                + s(30) // abnormal drain notify
                 + s(14) // divider gap
                 + s(32) // custom sound
                 + s(32) // low action
@@ -2064,7 +2069,7 @@ fn poll_glass_state(hwnd: HWND, state: &mut PopupState) {
     }
 }
 
-fn pt_in_rect(r: &RECT, x: i32, y: i32) -> bool {
+pub(crate) fn pt_in_rect(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
@@ -2279,7 +2284,13 @@ unsafe extern "system" fn popup_wnd_proc(
                     state.show_week = !state.show_week;
                     unsafe { InvalidateRect(hwnd, null(), 0) };
                 }
-                HoverTarget::ChartSample(_) => {}
+                HoverTarget::ChartSample(_) => {
+                    if let Some(exp_id) = state.expanded_device_id.as_deref()
+                        && let Some(idx) = state.devices.iter().position(|d| d.id == exp_id)
+                    {
+                        post_device_action(state, idx, crate::tray::CMD_OPEN_DEVICE_CHART);
+                    }
+                }
                 HoverTarget::SettingsTab(tab) => {
                     if state.settings_tab != tab {
                         state.settings_tab = tab;
@@ -2525,7 +2536,7 @@ pub(crate) fn ui_font_face(theme: &ThemeColors, configured: &str) -> String {
     }
 }
 
-fn create_ui_font(
+pub(crate) fn create_ui_font(
     face: &str,
     height_px: i32,
     weight: i32,
@@ -2533,7 +2544,7 @@ fn create_ui_font(
     crate::font::create(face, height_px, weight, CLEARTYPE_QUALITY as u32)
 }
 
-unsafe fn draw_text(hdc: HDC, text: &str, rect: &mut RECT, color: COLORREF, flags: u32) {
+pub(crate) unsafe fn draw_text(hdc: HDC, text: &str, rect: &mut RECT, color: COLORREF, flags: u32) {
     let w = to_wide(text);
     unsafe {
         SetTextColor(hdc, color);
@@ -2695,7 +2706,7 @@ fn draw_fluent_toggle(
     canvas.fill_round_rect(&thumb_rc, s(2) as f32, thumb_col);
 }
 
-unsafe fn draw_pill_btn(
+pub(crate) unsafe fn draw_pill_btn(
     canvas: &mut PopupCanvas<'_>,
     r: &RECT,
     label: &str,

@@ -26,6 +26,9 @@ pub enum BatteryHealthTrend {
 pub struct DeviceStats {
     pub samples_24h: Vec<(u64, u8)>,
     pub samples_7d: Vec<(u64, u8)>,
+    pub samples_24h_detail: Vec<(u64, u8)>,
+    pub samples_7d_detail: Vec<(u64, u8)>,
+    pub charge_events_7d: Vec<u64>,
     pub sampled_at_unix: u64,
     pub weekly_charges: u16,
     pub avg_charge_days: Option<f32>,
@@ -34,6 +37,8 @@ pub struct DeviceStats {
     pub health_trend: Option<BatteryHealthTrend>,
     pub initial_drain_pct_per_hour: Option<f32>,
     pub current_drain_pct_per_hour: Option<f32>,
+    pub recent_drain_pct_per_hour: Option<f32>,
+    pub abnormal_drain: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -736,11 +741,9 @@ impl BatteryHistory {
             .copied()
             .filter(|&t| (cutoff_30d..=now_unix).contains(&t))
             .collect();
-        let weekly_charges = events
-            .iter()
-            .filter(|&&t| t >= cutoff_7d)
-            .count()
-            .min(u16::MAX as usize) as u16;
+        let charge_events_7d: Vec<u64> =
+            events.iter().copied().filter(|&t| t >= cutoff_7d).collect();
+        let weekly_charges = charge_events_7d.len().min(u16::MAX as usize) as u16;
         let avg_charge_days = compute_avg_charge_days(&events);
         let eff_rate = entry
             .drain_pct_per_hour
@@ -751,9 +754,13 @@ impl BatteryHistory {
             entry.drain_pct_per_hour,
             entry.baseline_obs_count,
         ));
+        let (recent_drain_pct_per_hour, abnormal_drain) = detect_abnormal_drain(entry, now_unix);
         DeviceStats {
             samples_24h: downsample_points(&raw_24h, 24),
             samples_7d: downsample_points(&raw_7d, 28),
+            samples_24h_detail: downsample_points(&raw_24h, 96),
+            samples_7d_detail: downsample_points(&raw_7d, 168),
+            charge_events_7d,
             sampled_at_unix: now_unix,
             weekly_charges,
             avg_charge_days,
@@ -762,8 +769,64 @@ impl BatteryHistory {
             health_trend,
             initial_drain_pct_per_hour: entry.initial_drain_pct_per_hour,
             current_drain_pct_per_hour: entry.drain_pct_per_hour,
+            recent_drain_pct_per_hour,
+            abnormal_drain,
         }
     }
+}
+
+fn detect_abnormal_drain(
+    entry: &DeviceHistoryEntry,
+    now_unix: u64,
+) -> (Option<f32>, Option<(f32, f32)>) {
+    let start = entry
+        .samples
+        .iter()
+        .rposition(|&(ts, _)| ts < entry.last_charged_unix)
+        .map_or(0, |index| {
+            (index + 1).min(entry.samples.len().saturating_sub(1))
+        });
+    let current_cycle = &entry.samples[start..];
+    let eligible = rate_samples(current_cycle, entry.rate_blocked_through);
+    let cutoff = now_unix.saturating_sub(6 * 3600);
+    let window: Vec<(u64, u8)> = eligible
+        .iter()
+        .copied()
+        .filter(|&(t, _)| (cutoff..=now_unix).contains(&t))
+        .collect();
+    if window.len() < 2 {
+        return (None, None);
+    }
+    let mut tail_start = window.len() - 1;
+    while tail_start > 0 && window[tail_start - 1].1 >= window[tail_start].1 {
+        tail_start -= 1;
+    }
+    let tail = &window[tail_start..];
+    if tail.len() < 2 {
+        return (None, None);
+    }
+    let first = tail[0];
+    let last = tail[tail.len() - 1];
+    let elapsed = last.0.saturating_sub(first.0);
+    let drop = first.1.saturating_sub(last.1);
+    if elapsed < 1800 || drop < 6 {
+        return (None, None);
+    }
+    let recent = ((drop as f64) * 3600.0 / (elapsed as f64)) as f32;
+    if !(MIN_RATE_PCT_PER_HR..=MAX_RATE_PCT_PER_HR).contains(&recent) {
+        return (None, None);
+    }
+    let abnormal = if entry.baseline_obs_count >= 5
+        && let Some(baseline) = entry.initial_drain_pct_per_hour
+        && baseline >= MIN_RATE_PCT_PER_HR
+        && recent >= baseline * 2.0
+        && (recent - baseline) >= 2.0
+    {
+        Some((recent, baseline))
+    } else {
+        None
+    };
+    (Some(recent), abnormal)
 }
 
 pub(crate) fn compute_health_trend(
@@ -1792,5 +1855,51 @@ mod tests {
         assert!(!history.reset_device("hid:a"));
         assert!(!history.entries.contains_key("device:hid:a"));
         assert!(history.entries.contains_key("device:hid:b"));
+    }
+
+    #[test]
+    fn abnormal_drain_detects_double_rate_and_ignores_short_or_uncalibrated_drops() {
+        let now = 100_000u64;
+        // Triggers: baseline 2.0%/h, obs_count 5, 10% drop over 1h -> 10.0%/h (>=2x and >=+2%/h).
+        let triggered = DeviceHistoryEntry {
+            last_charged_unix: now - 7200,
+            drain_pct_per_hour: Some(2.0),
+            initial_drain_pct_per_hour: Some(2.0),
+            baseline_obs_count: 5,
+            samples: vec![(now - 3600, 80), (now - 1800, 75), (now, 70)],
+            ..Default::default()
+        };
+        let (recent, abn) = detect_abnormal_drain(&triggered, now);
+        assert_eq!(recent, Some(10.0));
+        assert_eq!(abn, Some((10.0, 2.0)));
+
+        // Uncalibrated (baseline_obs_count < 5): reports recent rate but does not alert.
+        let mut uncal = triggered.clone();
+        uncal.baseline_obs_count = 4;
+        let (recent, abn) = detect_abnormal_drain(&uncal, now);
+        assert_eq!(recent, Some(10.0));
+        assert_eq!(abn, None);
+
+        // Too short (< 30 min): ignored.
+        let mut short = triggered.clone();
+        short.samples = vec![(now - 1200, 80), (now, 70)];
+        assert_eq!(detect_abnormal_drain(&short, now), (None, None));
+
+        // Too small drop (< 6%): ignored.
+        let mut small_drop = triggered.clone();
+        small_drop.samples = vec![(now - 3600, 80), (now, 75)];
+        assert_eq!(detect_abnormal_drain(&small_drop, now), (None, None));
+
+        // More than 2x baseline but delta < 2.0%/h (0.5 -> 1.1): does not alert.
+        let low_delta = DeviceHistoryEntry {
+            last_charged_unix: now - 30_000,
+            initial_drain_pct_per_hour: Some(0.5),
+            baseline_obs_count: 5,
+            samples: vec![(now - 21_600, 80), (now, 73)],
+            ..Default::default()
+        };
+        let (recent, abn) = detect_abnormal_drain(&low_delta, now);
+        assert!(recent.is_some_and(|r| r > 1.0 && r < 2.0));
+        assert_eq!(abn, None);
     }
 }

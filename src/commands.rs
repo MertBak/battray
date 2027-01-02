@@ -207,6 +207,9 @@ impl AppState {
                 self.sync_poll_control(false);
             }
             CMD_TOGGLE_CONNECT_NOTIFY => self.config.connect_notify = !self.config.connect_notify,
+            tray::CMD_TOGGLE_ABNORMAL_DRAIN => {
+                self.config.abnormal_drain_notify = !self.config.abnormal_drain_notify;
+            }
             CMD_TOGGLE_REPEAT_CRITICAL => {
                 self.config.repeat_critical_notify = !self.config.repeat_critical_notify;
             }
@@ -310,6 +313,28 @@ impl AppState {
                 if let Some(id) = device_id {
                     polling::reset_device_history(&self.shared, id);
                     self.apply_latest_to_ui();
+                }
+            }
+            tray::CMD_OPEN_DEVICE_CHART => {
+                if let Some(id) = device_id {
+                    if let Some(popup) = &mut self.popup {
+                        popup.hide();
+                    }
+                    let (devices, stats) = {
+                        let (devices, _) = self.latest_all_devices();
+                        let stats = self
+                            .shared
+                            .0
+                            .lock()
+                            .ok()
+                            .map(|ctrl| ctrl.latest_stats.clone())
+                            .unwrap_or_default();
+                        (devices, stats)
+                    };
+                    if let Some(dev) = devices.iter().find(|d| d.id == id) {
+                        self.chart_window
+                            .open_for(dev, stats.get(&dev.id), &self.config);
+                    }
                 }
             }
             tray::CMD_DISCONNECT_BT_DEVICE => {

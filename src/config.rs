@@ -444,6 +444,7 @@ pub struct AppConfig {
     pub custom_sound_path: String,
     pub low_battery_command: String,
     pub connect_notify: bool,
+    pub abnormal_drain_notify: bool,
     pub repeat_critical_notify: bool,
     pub show_system_battery: bool,
     pub last_seen_version: String,
@@ -515,6 +516,7 @@ impl Default for AppConfig {
             custom_sound_path: String::new(),
             low_battery_command: String::new(),
             connect_notify: true,
+            abnormal_drain_notify: true,
             repeat_critical_notify: true,
             show_system_battery: false,
             last_seen_version: String::new(),
@@ -953,6 +955,9 @@ impl AppConfig {
                         .to_string();
                 }
                 "connect_notify" => cfg.connect_notify = v == "1" || v.eq_ignore_ascii_case("true"),
+                "abnormal_drain_notify" => {
+                    cfg.abnormal_drain_notify = v == "1" || v.eq_ignore_ascii_case("true")
+                }
                 "repeat_critical_notify" => {
                     cfg.repeat_critical_notify = v == "1" || v.eq_ignore_ascii_case("true")
                 }
@@ -1246,6 +1251,10 @@ impl AppConfig {
         out.push_str(&format!(
             "connect_notify={}\n",
             if self.connect_notify { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
+            "abnormal_drain_notify={}\n",
+            if self.abnormal_drain_notify { 1 } else { 0 }
         ));
         out.push_str(&format!(
             "repeat_critical_notify={}\n",
@@ -1628,6 +1637,7 @@ mod tests {
             low_battery_command: r"C:\Scripts\low.ps1".into(),
             full_battery_target: 80,
             connect_notify: false,
+            abnormal_drain_notify: false,
             repeat_critical_notify: false,
             show_system_battery: true,
             last_seen_version: "2.1.0".into(),
@@ -1662,6 +1672,7 @@ mod tests {
         assert_eq!(parsed.low_battery_command, r"C:\Scripts\low.ps1");
         assert_eq!(parsed.full_battery_target, 80);
         assert!(!parsed.connect_notify);
+        assert!(!parsed.abnormal_drain_notify);
         assert!(!parsed.repeat_critical_notify);
         assert!(parsed.show_system_battery);
         assert_eq!(parsed.last_seen_version, "2.1.0");

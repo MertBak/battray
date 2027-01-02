@@ -1704,6 +1704,16 @@ unsafe fn paint_notifications_tab<S: Fn(i32) -> i32>(
             true,
             &mut state.setting_hits,
         );
+        y = ctx.draw_toggle_row(
+            canvas,
+            y,
+            30,
+            s_tr.abnormal_drain_label,
+            state.config.abnormal_drain_notify,
+            crate::tray::CMD_TOGGLE_ABNORMAL_DRAIN,
+            true,
+            &mut state.setting_hits,
+        );
     }
 
     canvas.fill_rect(

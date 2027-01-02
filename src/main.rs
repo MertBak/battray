@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod addon_look;
+mod chart_window;
 mod commands;
 mod config;
 mod crash_log;
@@ -82,7 +83,11 @@ use popup::{
     WM_APP_POPUP_REFRESH, WM_APP_POPUP_TOGGLE_BAR,
 };
 use providers::DevicePoller;
-use status_export::{StatusExport, devices_to_json};
+use status_export::{
+    StatusExport, devices_to_json, filter_status_devices, format_status_lines,
+    load_fresh_status_json, parse_status_args, pick_status_percent, snapshots_from_devices,
+    snapshots_to_json,
+};
 use taskbar_bar::{
     TaskbarWidget, WM_APP_BAR_DRAG, WM_APP_BAR_FOLLOW, WM_APP_BAR_LEFT_CLICK,
     WM_APP_BAR_MIDDLE_CLICK, WM_APP_BAR_PROTOCOL, WM_APP_BAR_RIGHT_CLICK,
@@ -203,6 +208,7 @@ struct AppState {
     status_export: StatusExport,
     rtss_osd: rtss::RtssOsd,
     sensor_export: sensors::SensorExport,
+    chart_window: chart_window::ChartWindow,
 }
 
 struct HostState {
@@ -247,6 +253,7 @@ impl AppState {
         self.exiting = true;
         self.rtss_osd.clear();
         self.sensor_export.clear_on_exit();
+        self.chart_window.close();
         if let Some(ref mut bar) = self.bar {
             bar.hide();
             bar.shutdown_protocol();
@@ -498,12 +505,17 @@ impl AppState {
             bar.update(&self.config, &bar_devs);
         }
         let hide_icons = self.hide_tray_icons();
-        if self
-            .tray
-            .sync(&visible, &self.config, hide_icons, updated != "--:--:--")
-        {
+        if self.tray.sync(
+            &visible,
+            &stats,
+            &self.config,
+            hide_icons,
+            updated != "--:--:--",
+        ) {
             self.last_balloon_release_url = None;
         }
+        self.chart_window
+            .update_data(&visible, &stats, &self.config);
         if let Some(ref mut popup) = self.popup {
             popup.update_data(
                 &visible,
@@ -566,6 +578,10 @@ fn run_cli_help() {
     println!("  battray.exe                  Launch BatTray in the Windows taskbar");
     println!(
         "  battray.exe --probe [--json]  Scan connected wireless devices (human-readable or JSON)"
+    );
+    println!("  battray.exe --status [--json] [--percent] [--device <name>] [--fresh]");
+    println!(
+        "                               Print battery status (reads fresh status.json or polls live)"
     );
     println!(
         "  battray.exe --dump-hid       List connected HID devices (VID:PID, UsagePage, report sizes) for bug reports"
@@ -808,6 +824,52 @@ fn run_cli_diagnostics() {
     print!("{}", format_diagnostics(&cfg, &devices, &report));
 }
 
+fn run_cli_status(args: &[String]) -> bool {
+    attach_cli_console();
+    let cli = parse_status_args(args);
+    let cfg = load_cli_config();
+    let max_age = cfg.poll_interval_secs.saturating_mul(2).max(300);
+    let cached = if !cli.fresh && cfg.export_status_json {
+        config::config_path()
+            .map(|p| p.with_file_name("status.json"))
+            .and_then(|path| load_fresh_status_json(&path, max_age))
+    } else {
+        None
+    };
+    let (updated, devices) = match cached {
+        Some(pair) => pair,
+        None => {
+            let mut poller = DevicePoller::new_ephemeral();
+            let mut devs = poller.poll_all_with_flags(
+                cfg.show_system_battery,
+                cfg.probe_unknown_devices,
+                &cfg.paused_devices,
+                &cfg.disabled_providers,
+            );
+            apply_user_device_prefs(&mut devs, &cfg);
+            devs.retain(|d| !cfg.hidden_devices.contains(&d.id));
+            (local_time_hms(), snapshots_from_devices(&devs))
+        }
+    };
+    let filtered = filter_status_devices(&devices, cli.device.as_deref());
+    if cli.device.is_some() && filtered.is_empty() {
+        return false;
+    }
+    if cli.json {
+        print!("{}", snapshots_to_json(&filtered, &updated));
+        return true;
+    }
+    if cli.percent {
+        if let Some(p) = pick_status_percent(&filtered) {
+            println!("{p}");
+            return true;
+        }
+        return false;
+    }
+    print!("{}", format_status_lines(&filtered));
+    true
+}
+
 fn run_cli_probe(as_json: bool) {
     attach_cli_console();
     let cfg = load_cli_config();
@@ -869,6 +931,7 @@ fn main() {
     let wait_instance = wait_update || wait_restart;
     if !args.is_empty() && !wait_instance {
         let mut handled_cli = false;
+        let has_status = args.iter().any(|a| a == "--status");
         let has_probe = args.iter().any(|a| a == "--probe");
         let has_json = args.iter().any(|a| a == "--json");
         let has_dump = args.iter().any(|a| a == "--dump-hid");
@@ -900,11 +963,17 @@ fn main() {
                     run_cli_diagnostics();
                     return;
                 }
-                "--probe" | "--dump-hid" | "--json" => handled_cli = true,
+                "--status" | "--probe" | "--dump-hid" | "--json" => handled_cli = true,
                 _ => {}
             }
         }
         if handled_cli {
+            if has_status {
+                if !run_cli_status(&args) {
+                    std::process::exit(1);
+                }
+                return;
+            }
             if has_probe || has_json {
                 run_cli_probe(has_json);
             }
@@ -1049,7 +1118,13 @@ fn main() {
             bar.as_ref().is_some_and(TaskbarWidget::is_visible),
             hotkey_registered,
         );
-        tray.sync(&[], &config, hide_icons, false);
+        tray.sync(
+            &[],
+            &std::collections::HashMap::new(),
+            &config,
+            hide_icons,
+            false,
+        );
         if config.global_hotkey_enabled && !hotkey_registered {
             let s = tr();
             tray.show_info_balloon(s.hotkey_label, s.hotkey_failed);
@@ -1104,6 +1179,7 @@ fn main() {
             status_export: StatusExport::default(),
             rtss_osd: rtss::RtssOsd::default(),
             sensor_export: sensors::SensorExport::default(),
+            chart_window: chart_window::ChartWindow::new(),
         };
 
         if version_changed || app.config.autostart_initialized != was_initialized {
@@ -1160,6 +1236,7 @@ fn main() {
         host.app.borrow_mut().status_export.clear();
         host.app.borrow_mut().rtss_osd.clear();
         host.app.borrow_mut().sensor_export.clear_on_exit();
+        host.app.borrow_mut().chart_window.close();
         sync_global_hotkey(hwnd, false);
         KillTimer(hwnd, TIMER_BAR_ANCHOR);
         KillTimer(hwnd, TIMER_BAR_SETTLE);
@@ -1537,7 +1614,13 @@ fn dispatch_host_message(
                         .into_iter()
                         .filter(|d| !app.config.hidden_devices.contains(&d.id))
                         .collect::<Vec<_>>();
-                    app.tray.sync(&visible, &app.config, hide_icons, false);
+                    app.tray.sync(
+                        &visible,
+                        &std::collections::HashMap::new(),
+                        &app.config,
+                        hide_icons,
+                        false,
+                    );
                 }
                 let idle_mins = app.config.bt_idle_disconnect_mins;
                 let track_gamepad = idle_mins > 0
